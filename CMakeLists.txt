@@ -54,6 +54,11 @@ set(SFML_BUILD_EXAMPLES OFF CACHE BOOL "Disable SFML examples" FORCE)
 # same target
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-march=native>")
 
+# Math functions don't set errno, in all targets as in the simulation's -ffast-math code: with LTO,
+# every unit's declaration of sqrt is replaced by the first one linked, and one that may set errno
+# keeps the simulation's force loops from vectorizing
+add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-math-errno>")
+
 # Add third-party directories
 add_subdirectory(${THIRD_PARTY_DIR}/csv-parser)
 # csv-parser builds itself with --coverage in Debug builds, so its users must link the runtime
