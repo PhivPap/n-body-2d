@@ -1,4 +1,4 @@
-# n-body-2d
+# n-body
 
 A real-time 2D gravitational N-body simulator, written in C++20 and CUDA and drawn with SFML 3. It
 handles anything from three stars on a figure-eight orbit to two galaxies of a million stars
@@ -69,8 +69,8 @@ scenarios.
 ## Run
 
 ```sh
-./build/n-body-2d                                # the scenario hub
-./build/n-body-2d scenarios/solar-system.json    # a scenario
+./build/n-body                                # the scenario hub
+./build/n-body scenarios/solar-system.json    # a scenario
 ```
 
 Without a config, the window opens on the **scenario hub**, which lists the scenarios in
@@ -227,7 +227,7 @@ pip install numpy scipy
 python3 scripts/scenario-generator.py --list                   # list them
 python3 scripts/scenario-generator.py                          # all of them (~4 min, 330 MB)
 python3 scripts/scenario-generator.py saturn-rings 'galaxy-*'  # or just some
-./build/n-body-2d scenarios/saturn-rings.json
+./build/n-body scenarios/saturn-rings.json
 ```
 
 With [uv](https://docs.astral.sh/uv/) installed, `uv run scripts/scenario-generator.py` installs

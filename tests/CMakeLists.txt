@@ -74,7 +74,7 @@ if(Python3_Interpreter_FOUND)
 endif()
 if(Python3_Interpreter_FOUND AND NOT python_modules_missing)
     set(generator ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/scripts/scenario-generator.py --verify
-            --out-dir ${CMAKE_CURRENT_BINARY_DIR}/scenarios --simulator $<TARGET_FILE:n-body-2d>)
+            --out-dir ${CMAKE_CURRENT_BINARY_DIR}/scenarios --simulator $<TARGET_FILE:n-body>)
     set(scenarios three-body-figure-eight solar-system)
     # Unoptimized, the Solar System's 8 million steps take minutes
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")

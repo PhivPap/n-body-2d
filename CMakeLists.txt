@@ -1,7 +1,7 @@
 # Top-level CMakeLists.txt
 
 cmake_minimum_required(VERSION 3.24)
-project(n-body-2d)
+project(n-body)
 
 # Set the C++ standard
 set(CMAKE_CXX_STANDARD 20)

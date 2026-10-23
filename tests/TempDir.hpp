@@ -24,7 +24,7 @@ private:
         std::random_device random;
         while (true) {
             const auto dir = std::filesystem::temp_directory_path()
-                             / ("n-body-2d-test-" + std::to_string(random()));
+                             / ("n-body-test-" + std::to_string(random()));
             if (std::filesystem::create_directory(dir)) {
                 return dir;
             }

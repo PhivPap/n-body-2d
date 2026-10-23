@@ -49,7 +49,7 @@ static std::optional<fs::path> parse_scenarios_path(const ArgumentParser& argpar
 
 CLArgs::CLArgs(int argc, const char* argv[]) {
     const StopWatch sw;
-    ArgumentParser argparser("n-body-2d");
+    ArgumentParser argparser("n-body");
     argparser.add_argument("--verbosity").default_value(std::string{"DEBUG"})
             .help("Specify verbosity: DEBUG/INFO/WARNING/ERROR").metavar("LEVEL").nargs(1);
     argparser.add_argument("--scenarios")

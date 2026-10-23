@@ -163,7 +163,7 @@ void test_subprocess() {
         { Hub::Subprocess process({"sleep", "30"}); }
         CHECK(std::chrono::steady_clock::now() - start < 2s);
     }
-    CHECK_THROWS(Hub::Subprocess({"n-body-2d-no-such-program"}));
+    CHECK_THROWS(Hub::Subprocess({"n-body-no-such-program"}));
 }
 }  // namespace
 

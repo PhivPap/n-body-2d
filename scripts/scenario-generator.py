@@ -3,7 +3,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["numpy", "scipy"]
 # ///
-"""Scenario generator for n-body-2d.
+"""Scenario generator for n-body.
 
 Every scenario writes two files into scenarios/ (at the repo root):
     <name>.csv    initial conditions (id,mass,x,y,vel_x,vel_y in SI units)
@@ -19,7 +19,7 @@ Usage (from anywhere; paths are resolved against the repo root). Needs numpy and
     python3 scripts/scenario-generator.py solar-system 'galaxy-*'
     python3 scripts/scenario-generator.py --scale 0.1 ...    # 10x fewer particles (quick tests)
     python3 scripts/scenario-generator.py --verify solar-system
-    ./build/n-body-2d scenarios/solar-system.json
+    ./build/n-body scenarios/solar-system.json
 
 How the configs are chosen (this mirrors the simulator, see src/Simulation/):
   * Algorithm by body count: All Pairs (exact) up to ALL_PAIRS_MAX_BODIES, the GPU Barnes-Hut
@@ -73,7 +73,7 @@ from scipy.special import ellipe, ellipkm1
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCENARIOS_DIR = Path("scenarios")  # relative to the repo root
-SIMULATOR = REPO_ROOT / "build" / "n-body-2d"
+SIMULATOR = REPO_ROOT / "build" / "n-body"
 
 # ------------------------------------------------------------------------------------------------
 # Units & constants (SI)
