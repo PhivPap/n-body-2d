@@ -65,6 +65,13 @@ if(NBODY_CUDA)
     add_test(NAME degenerate-barnes-hut-gpu COMMAND test-simulation degenerate "Barnes-Hut GPU")
 endif()
 
+# bench speed|accuracy <csv> <algorithm> ...: steps per second and force errors, for measuring
+# (not a test), linked like the simulator
+add_executable(bench ${CMAKE_CURRENT_LIST_DIR}/Bench.cpp)
+target_link_libraries(bench PRIVATE lib-simulation lib-input-output lib-logger argparse
+        nlohmann_json::nlohmann_json)
+target_link_options(bench PRIVATE $<$<CXX_COMPILER_ID:GNU>:-mdaz-ftz>)
+
 # The scenario generator's --verify runs the simulator on a few scenarios and checks that their
 # orbits hold and their energy is conserved. It needs Python 3 with numpy and scipy.
 find_package(Python3 COMPONENTS Interpreter)
