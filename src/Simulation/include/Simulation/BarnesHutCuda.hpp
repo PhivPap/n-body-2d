@@ -4,7 +4,7 @@
 
 // CUDA types, defined by the CUDA headers which host only translation units including this header
 // can't see
-struct double2;
+struct double3;
 struct float4;
 struct CUstream_st;
 struct CUevent_st;
@@ -16,6 +16,7 @@ public:
     struct Frame;
     struct Counters;
     struct TreeNode;
+    struct NodeChildren;
     struct Arrival;
     struct Seed;
 
@@ -35,12 +36,12 @@ private:
     uint64_t queued_steps = 0;
 
     // Bodies in Hilbert order, re-sorted every iteration into the `_alt` buffers
-    double2* pos_d = nullptr;
-    double2* vel_d = nullptr;
+    double3* pos_d = nullptr;
+    double3* vel_d = nullptr;
     float* mass_d = nullptr;  // in units of the total mass
     uint32_t* id_d = nullptr;  // index in `bodies`
-    double2* pos_alt_d = nullptr;
-    double2* vel_alt_d = nullptr;
+    double3* pos_alt_d = nullptr;
+    double3* vel_alt_d = nullptr;
     float* mass_alt_d = nullptr;
     uint32_t* id_alt_d = nullptr;
 
@@ -52,16 +53,18 @@ private:
     void* sort_temp_d = nullptr;
     size_t sort_temp_bytes = 0;
 
-    // Single precision coordinates of the sorted bodies in units of the root cell, two-floats
-    // (hi.x, hi.y, lo.x, lo.y)
-    float4* body_pos_d = nullptr;
+    // Single precision coordinates of the sorted bodies in units of the root cell, two-floats: the
+    // high parts with the mass (hi.x, hi.y, hi.z, mass), the low parts (lo.x, lo.y, lo.z, 0)
+    float4* body_hi_d = nullptr;
+    float4* body_lo_d = nullptr;
     uint8_t* key_delta_d = nullptr;  // common prefix length of neighbouring keys
 
-    // Tree: one node per binary radix tree split, quadtree nodes get a TreeNode
+    // Tree: one node per binary radix tree split, octree nodes get a TreeNode and their children
     Seed* seeds_d = nullptr;
     Arrival* arrivals_d = nullptr;  // two per radix tree node, see build_upper_nodes
     int32_t* merge_bound_d = nullptr;
     TreeNode* nodes_d = nullptr;
+    NodeChildren* children_d = nullptr;
     int32_t* root_d = nullptr;
     float* open_sq_by_level_d = nullptr;
 
@@ -71,8 +74,8 @@ private:
     int32_t* stacks_d = nullptr;         // traversal stacks that outgrow shared memory
 
     // Bodies in their original order, staged for the copy back to `bodies`
-    double2* pos_out_d = nullptr;
-    double2* vel_out_d = nullptr;
+    double3* pos_out_d = nullptr;
+    double3* vel_out_d = nullptr;
 
     void init_device_resources();
     void release_device_resources();

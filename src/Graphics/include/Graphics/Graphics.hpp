@@ -111,9 +111,9 @@ private:
     std::optional<float> locked_white{};  // bodies/px, while the exposure is locked
     bool bloom = graphics_cfg.bloom;
     int stretch_steps = 0;  // faint light lifted STRETCH_FACTOR times a step, not in the config
+    // The bodies' positions and velocities in the x-y plane, copied together every frame: see
+    // copy_bodies()
     std::vector<sf::Vector2<double>> body_positions_cache;
-    // Velocities read right after the positions, for the bodies whose orbits are worked out this
-    // frame: see snapshot_velocities()
     std::vector<sf::Vector2<double>> body_velocities_cache;
     StopWatch sw;
     sf::VertexArray body_vertex_array;
@@ -176,7 +176,7 @@ private:
     bool is_box_selecting() const;
     void cancel_select();
     void update_hover_cursor();
-    void snapshot_velocities();
+    void copy_bodies();
     void update_primaries();
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     float hover_radius() const;

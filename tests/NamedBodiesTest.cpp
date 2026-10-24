@@ -19,8 +19,8 @@ namespace {
 // Bodies with these ids and masses at the origin, at rest
 Bodies make_bodies(std::vector<std::string> ids, std::vector<double> masses) {
     const size_t n = ids.size();
-    return Bodies(std::move(ids), std::move(masses), std::vector<Vector>(n),
-            std::vector<Vector>(n));
+    return Bodies(std::move(ids), std::move(masses), std::vector<sf::Vector3<double>>(n),
+            std::vector<sf::Vector3<double>>(n));
 }
 
 // `count` ids `prefix` + number, of mass `mass`, appended
@@ -281,18 +281,17 @@ void test_place_labels() {
 
 void test_selector() {
     using BodyVertex::highlighted;
-    Bodies bodies({"a", "b", "c", "d"}, {1.0, 3.0, 0.0, 0.0},
-            {{0.0, 0.0}, {10.0, 0.0}, {20.0, 4.0}, {30.0, 8.0}},
-            {{1.0, 0.0}, {0.0, 2.0}, {3.0, 4.0}, {5.0, 6.0}});
-    const std::vector<Vector> positions = {bodies.pos(0), bodies.pos(1), bodies.pos(2),
-            bodies.pos(3)};
+    const Bodies bodies = make_bodies({"a", "b", "c", "d"}, {1.0, 3.0, 0.0, 0.0});
+    // Their positions and velocities in the view's plane, which the selector reads
+    const std::vector<Vector> positions = {{0.0, 0.0}, {10.0, 0.0}, {20.0, 4.0}, {30.0, 8.0}};
+    const std::vector<Vector> velocities = {{1.0, 0.0}, {0.0, 2.0}, {3.0, 4.0}, {5.0, 6.0}};
     sf::VertexArray vertices(sf::PrimitiveType::Points);
     for (const float x : {10.f, 20.f, 30.f, 40.f}) {
         vertices.append({{x, 10.f}});
         BodyVertex::set_group(vertices[vertices.getVertexCount() - 1], x < 25.f ? 0 : 1);
     }
     const std::vector<uint8_t> all_visible = {1, 1};
-    Selector selector(bodies, positions, vertices);
+    Selector selector(bodies, positions, velocities, vertices);
     selector.set_show(true);
 
     selector.select_body(1);
@@ -301,7 +300,7 @@ void test_selector() {
     CHECK(selector.selection_mask() == std::vector<uint8_t>({0, 1, 0, 0}));
     CHECK(selector.selected_body() == 1u);
     CHECK(stats.heaviest == 1);
-    CHECK(stats.center_of_mass == bodies.pos(1) && stats.weighted_velocity == bodies.vel(1));
+    CHECK(stats.center_of_mass == positions[1] && stats.weighted_velocity == velocities[1]);
     CHECK(highlighted(vertices[1]) && !highlighted(vertices[0]));
     CHECK(BodyVertex::group(vertices[1]) == 0 && BodyVertex::group(vertices[2]) == 1);
 
@@ -315,7 +314,7 @@ void test_selector() {
     selector.select_body(2);
     stats = selector.compute_stats();
     CHECK(stats.n == 1 && stats.total_mass == 0.0 && stats.heaviest == 2);
-    CHECK(stats.center_of_mass == bodies.pos(2) && stats.weighted_velocity == bodies.vel(2));
+    CHECK(stats.center_of_mass == positions[2] && stats.weighted_velocity == velocities[2]);
     CHECK(selector.selection_mask() == std::vector<uint8_t>({0, 0, 1, 0}));
     CHECK(!highlighted(vertices[0]) && !highlighted(vertices[1]));
     CHECK(highlighted(vertices[2]) && !highlighted(vertices[3]));

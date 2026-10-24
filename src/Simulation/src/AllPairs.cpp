@@ -24,10 +24,10 @@ void AllPairsSim::update_positions(double drift) {
 // This algorithm only iterates each pair once calculating the accelerations both ways
 void AllPairsSim::update_velocities(double kick) {
     for (uint64_t i = 0; i < bodies.n; i++) {
-        sf::Vector2<double> acc = {0.0, 0.0};
+        sf::Vector3<double> acc = {0.0, 0.0, 0.0};
         const double mass_kick = bodies.mass(i) * kick;
         for (uint64_t j = i + 1; j < bodies.n; j++) {
-            const sf::Vector2<double> p = pull(bodies.pos(i), bodies.pos(j));
+            const sf::Vector3<double> p = pull(bodies.pos(i), bodies.pos(j));
             acc += p * bodies.mass(j);
             bodies.vel(j) -= p * mass_kick;
         }

@@ -11,10 +11,10 @@
 
 
 namespace {
-// Keys hold one 2-bit digit per quadtree level: bodies closer than 2^-KEY_LEVELS of the root cell
+// Keys hold one 3-bit digit per octree level: bodies closer than 2^-KEY_LEVELS of the root cell
 // share a leaf
-constexpr uint32_t KEY_LEVELS = 24;
-constexpr uint32_t KEY_BITS = 2 * KEY_LEVELS;
+constexpr uint32_t KEY_LEVELS = 21;
+constexpr uint32_t KEY_BITS = 3 * KEY_LEVELS;
 // Every thread sorts its bucket of bodies with a least significant digit radix sort
 constexpr uint32_t RADIX_BITS = 8;
 constexpr uint32_t RADIX = 1u << RADIX_BITS;
@@ -28,27 +28,41 @@ constexpr uint64_t MIN_BODIES_PER_THREAD = 400;
 // The threads build subtrees of at most max(bodies / (this * threads), MIN_SUBTREE_SIZE) bodies
 constexpr uint32_t SUBTREES_PER_THREAD = 8;
 constexpr uint32_t MIN_SUBTREE_SIZE = 1024;
-// Every node popped from the walk's stack pushes at most 4 children, a level deeper
-constexpr uint32_t STACK_CAPACITY = 4 * (KEY_LEVELS + 2);
+// Every node popped from the walk's stack pushes at most 8 children, a level deeper
+constexpr uint32_t STACK_CAPACITY = 8 * (KEY_LEVELS + 2);
 
-// Hilbert key of coordinates in [0, 1]^2, as in BarnesHutCuda.cu: each digit picks one of the
-// quadrants of the cell given by the previous digits, along a curve without jumps
-uint64_t hilbert_key(double x, double y) {
+// Hilbert key of coordinates in [0, 1]^3, as in BarnesHutCuda.cu: each digit picks one of the
+// octants of the cell given by the previous digits, along a curve without jumps. Skilling's
+// transform ("Programming the Hilbert curve", 2004) turns the cell's coordinates into the key's
+// digits, branch-free.
+uint64_t hilbert_key(double x, double y, double z) {
     constexpr double CELLS = static_cast<double>(1u << KEY_LEVELS);  // per axis
-    uint32_t ix = static_cast<uint32_t>(std::clamp(x * CELLS, 0.0, CELLS - 1.0));
-    uint32_t iy = static_cast<uint32_t>(std::clamp(y * CELLS, 0.0, CELLS - 1.0));
-    uint64_t key = 0;
-    for (int32_t bit = KEY_LEVELS - 1; bit >= 0; bit--) {
-        const uint32_t rx = (ix >> bit) & 1;
-        const uint32_t ry = (iy >> bit) & 1;
-        key |= static_cast<uint64_t>((3 * rx) ^ ry) << (2 * bit);
-        // Rotate the quadrant so the curve continues where it left off
-        const uint32_t flip = (ry == 0 && rx == 1) ? 0xFFFFFFFF : 0;
-        ix ^= flip;
-        iy ^= flip;
-        if (ry == 0) {
-            std::swap(ix, iy);
+    uint32_t axes[3] = {static_cast<uint32_t>(std::clamp(x * CELLS, 0.0, CELLS - 1.0)),
+            static_cast<uint32_t>(std::clamp(y * CELLS, 0.0, CELLS - 1.0)),
+            static_cast<uint32_t>(std::clamp(z * CELLS, 0.0, CELLS - 1.0))};
+    // From the top bit down, the bits below it are inverted or exchanged between the axes, so that
+    // the curve continues where it left off
+    for (uint32_t bit = 1u << (KEY_LEVELS - 1); bit > 1; bit >>= 1) {
+        const uint32_t lower = bit - 1;
+        for (int i = 0; i < 3; i++) {
+            const uint32_t invert = (axes[i] & bit) ? 0xFFFFFFFF : 0;
+            const uint32_t exchange = (axes[0] ^ axes[i]) & lower & ~invert;
+            axes[0] ^= (lower & invert) | exchange;
+            axes[i] ^= exchange;
         }
+    }
+    // Gray code
+    axes[1] ^= axes[0];
+    axes[2] ^= axes[1];
+    uint32_t flip = 0;
+    for (uint32_t bit = 1u << (KEY_LEVELS - 1); bit > 1; bit >>= 1) {
+        flip ^= (axes[2] & bit) ? bit - 1 : 0;
+    }
+    // A digit holds a bit of each axis: x, y, z
+    uint64_t key = 0;
+    for (int32_t shift = KEY_LEVELS - 1; shift >= 0; shift--) {
+        key = (key << 3) | (((axes[0] ^ flip) >> shift & 1) << 2)
+              | (((axes[1] ^ flip) >> shift & 1) << 1) | ((axes[2] ^ flip) >> shift & 1);
     }
     return key;
 }
@@ -79,22 +93,22 @@ Item* radix_sort(Item* items, Item* scratch, uint32_t count) {
 
 // Number of leading digits two keys share
 uint32_t common_digits(uint64_t a, uint64_t b) {
-    return a == b ? KEY_LEVELS : (std::countl_zero(a ^ b) - (64 - KEY_BITS)) / 2;
+    return a == b ? KEY_LEVELS : (std::countl_zero(a ^ b) - (64 - KEY_BITS)) / 3;
 }
 
 // Splits the sorted keys first..last - 1, which share `level` digits, by their next digit d into
 // bounds[d]..bounds[d + 1] - 1
 void split(const uint64_t* keys, uint32_t first, uint32_t last, uint32_t level,
-        uint32_t (&bounds)[5]) {
-    const uint32_t shift = KEY_BITS - 2 * (level + 1);
-    const uint64_t prefix = keys[first] >> (shift + 2) << (shift + 2);
+        uint32_t (&bounds)[9]) {
+    const uint32_t shift = KEY_BITS - 3 * (level + 1);
+    const uint64_t prefix = keys[first] >> (shift + 3) << (shift + 3);
     bounds[0] = first;
-    for (uint64_t digit = 1; digit < 4; digit++) {
+    for (uint64_t digit = 1; digit < 8; digit++) {
         bounds[digit] = std::lower_bound(keys + bounds[digit - 1], keys + last,
                                 prefix | digit << shift)
                         - keys;
     }
-    bounds[4] = last;
+    bounds[8] = last;
 }
 }  // namespace
 
@@ -203,21 +217,24 @@ void BarnesHut::step(double kick, double drift) {
         return;  // no tree to build
     }
     if (!bounds_known) {
-        bounds = {DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
+        bounds = {DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
         for (uint64_t i = 0; i < bodies.n; i++) {
             const auto& p = bodies.pos(i);
             bounds = {std::min(bounds.min_x, p.x), std::max(bounds.max_x, p.x),
-                    std::min(bounds.min_y, p.y), std::max(bounds.max_y, p.y)};
+                    std::min(bounds.min_y, p.y), std::max(bounds.max_y, p.y),
+                    std::min(bounds.min_z, p.z), std::max(bounds.max_z, p.z)};
         }
         bounds_known = true;
     }
-    // The root cell is the square around the bounding box, of any size if the box is a point
-    root_size = std::max(bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y);
+    // The root cell is the cube around the bounding box, of any size if the box is a point
+    root_size = std::max({bounds.max_x - bounds.min_x, bounds.max_y - bounds.min_y,
+            bounds.max_z - bounds.min_z});
     if (!(root_size > 0.0)) {
         root_size = 1.0;
     }
     root_x = 0.5 * (bounds.min_x + bounds.max_x - root_size);
     root_y = 0.5 * (bounds.min_y + bounds.max_y - root_size);
+    root_z = 0.5 * (bounds.min_z + bounds.max_z - root_size);
 
     sw_sort.resume();
     parallel([this](uint32_t thread) { sort_bodies(thread); });
@@ -233,10 +250,11 @@ void BarnesHut::step(double kick, double drift) {
     sw_walk.pause();
 
     // The threads collected the bounding box of the drifted bodies
-    bounds = {DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
+    bounds = {DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
     for (const Bounds& b : thread_bounds) {
         bounds = {std::min(bounds.min_x, b.min_x), std::max(bounds.max_x, b.max_x),
-                std::min(bounds.min_y, b.min_y), std::max(bounds.max_y, b.max_y)};
+                std::min(bounds.min_y, b.min_y), std::max(bounds.max_y, b.max_y),
+                std::min(bounds.min_z, b.min_z), std::max(bounds.max_z, b.max_z)};
     }
 }
 
@@ -254,7 +272,7 @@ void BarnesHut::sort_bodies(uint32_t thread) {
     const double scale = 1.0 / root_size;
     const auto key_of = [&](uint32_t body) {
         const auto& p = bodies.pos(body);
-        return hilbert_key((p.x - root_x) * scale, (p.y - root_y) * scale);
+        return hilbert_key((p.x - root_x) * scale, (p.y - root_y) * scale, (p.z - root_z) * scale);
     };
 
     // Every thread computes the same splitters, rather than waiting for one to
@@ -349,13 +367,13 @@ int32_t BarnesHut::build_top(uint32_t first, uint32_t last, uint32_t subtree_siz
         return -1 - static_cast<int32_t>(subtrees.size());
     }
     const int32_t index = static_cast<int32_t>(top_nodes.size());
-    top_nodes.push_back({.com_x = 0.0, .com_y = 0.0, .mass = 0.0,
+    top_nodes.push_back({.com_x = 0.0, .com_y = 0.0, .com_z = 0.0, .mass = 0.0,
             .open_sq = open_sq_by_level[level], .first = first, .last = last,
-            .child = {-1, -1, -1, -1}});
-    uint32_t bounds[5];
+            .child = {-1, -1, -1, -1, -1, -1, -1, -1}});
+    uint32_t bounds[9];
     split(keys.data(), first, last, level, bounds);
     int32_t k = 0;
-    for (uint32_t digit = 0; digit < 4; digit++) {
+    for (uint32_t digit = 0; digit < 8; digit++) {
         if (bounds[digit + 1] > bounds[digit]) {
             const int32_t child = build_top(bounds[digit], bounds[digit + 1], subtree_size);
             top_nodes[index].child[k++] = child;  // build_top() may move top_nodes
@@ -372,25 +390,27 @@ int32_t BarnesHut::build_subtree(uint32_t first, uint32_t last, int32_t at) {
     node.open_sq = open_sq_by_level[level];
     node.first = first;
     node.last = last;
-    std::fill_n(node.child, 4, -1);
+    std::fill_n(node.child, 8, -1);
     int32_t next = at + 1;
     if (last - first <= LEAF_SIZE || level == KEY_LEVELS) {
-        double moment_x = 0.0, moment_y = 0.0;
+        double moment_x = 0.0, moment_y = 0.0, moment_z = 0.0;
         node.mass = 0.0;
         for (uint32_t i = first; i < last; i++) {
             node.mass += sorted_mass[i];
             moment_x += sorted_mass[i] * sorted_pos[i].x;
             moment_y += sorted_mass[i] * sorted_pos[i].y;
+            moment_z += sorted_mass[i] * sorted_pos[i].z;
         }
         // A massless node keeps its first body as center of mass, any point of it does
         node.com_x = node.mass > 0.0 ? moment_x / node.mass : sorted_pos[first].x;
         node.com_y = node.mass > 0.0 ? moment_y / node.mass : sorted_pos[first].y;
+        node.com_z = node.mass > 0.0 ? moment_z / node.mass : sorted_pos[first].z;
         return next;
     }
-    uint32_t bounds[5];
+    uint32_t bounds[9];
     split(keys.data(), first, last, level, bounds);
     int32_t k = 0;
-    for (uint32_t digit = 0; digit < 4; digit++) {
+    for (uint32_t digit = 0; digit < 8; digit++) {
         if (bounds[digit + 1] > bounds[digit]) {
             node.child[k++] = next;
             next = build_subtree(bounds[digit], bounds[digit + 1], next);
@@ -401,17 +421,19 @@ int32_t BarnesHut::build_subtree(uint32_t first, uint32_t last, int32_t at) {
 }
 
 void BarnesHut::sum_children(Node& node) const {
-    double moment_x = 0.0, moment_y = 0.0;
+    double moment_x = 0.0, moment_y = 0.0, moment_z = 0.0;
     node.mass = 0.0;
     for (const int32_t child : node.child) {
         if (child >= 0) {
             node.mass += nodes[child].mass;
             moment_x += nodes[child].mass * nodes[child].com_x;
             moment_y += nodes[child].mass * nodes[child].com_y;
+            moment_z += nodes[child].mass * nodes[child].com_z;
         }
     }
     node.com_x = node.mass > 0.0 ? moment_x / node.mass : sorted_pos[node.first].x;
     node.com_y = node.mass > 0.0 ? moment_y / node.mass : sorted_pos[node.first].y;
+    node.com_z = node.mass > 0.0 ? moment_z / node.mass : sorted_pos[node.first].z;
 }
 
 // Each group of GROUP_SIZE consecutive bodies walks the tree once. A node stands in for its bodies
@@ -425,23 +447,28 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
     const double inv_root_sq = 1.0 / (root_size * root_size);
     const double acc_kick = Constants::Simulation::G * kick;
     Interactions& list = interactions[thread];
-    Bounds drifted{DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
+    Bounds drifted{DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
     int32_t stack[STACK_CAPACITY];
     for (uint32_t group = next_item++; group < groups; group = next_item++) {
         const uint32_t first = group * GROUP_SIZE;
         const uint32_t last = std::min(first + GROUP_SIZE, n);
         double min_x = DBL_MAX, max_x = -DBL_MAX, min_y = DBL_MAX, max_y = -DBL_MAX;
+        double min_z = DBL_MAX, max_z = -DBL_MAX;
         for (uint32_t i = first; i < last; i++) {
             min_x = std::min(min_x, sorted_pos[i].x);
             max_x = std::max(max_x, sorted_pos[i].x);
             min_y = std::min(min_y, sorted_pos[i].y);
             max_y = std::max(max_y, sorted_pos[i].y);
+            min_z = std::min(min_z, sorted_pos[i].z);
+            max_z = std::max(max_z, sorted_pos[i].z);
         }
         const double center_x = 0.5 * (min_x + max_x), half_x = 0.5 * (max_x - min_x);
         const double center_y = 0.5 * (min_y + max_y), half_y = 0.5 * (max_y - min_y);
+        const double center_z = 0.5 * (min_z + max_z), half_z = 0.5 * (max_z - min_z);
 
         list.x.clear();
         list.y.clear();
+        list.z.clear();
         list.mass.clear();
         uint32_t stack_size = 0;
         stack[stack_size++] = 0;
@@ -450,9 +477,11 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
             if (node.last <= first || node.first >= last) {
                 const double dx = std::max(std::abs(node.com_x - center_x) - half_x, 0.0);
                 const double dy = std::max(std::abs(node.com_y - center_y) - half_y, 0.0);
-                if ((dx * dx + dy * dy) * inv_root_sq > node.open_sq) {
+                const double dz = std::max(std::abs(node.com_z - center_z) - half_z, 0.0);
+                if ((dx * dx + dy * dy + dz * dz) * inv_root_sq > node.open_sq) {
                     list.x.push_back(node.com_x);
                     list.y.push_back(node.com_y);
+                    list.z.push_back(node.com_z);
                     list.mass.push_back(node.mass);
                     continue;
                 }
@@ -461,11 +490,12 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
                 for (uint32_t i = node.first; i < node.last; i++) {
                     list.x.push_back(sorted_pos[i].x);
                     list.y.push_back(sorted_pos[i].y);
+                    list.z.push_back(sorted_pos[i].z);
                     list.mass.push_back(sorted_mass[i]);
                 }
                 continue;
             }
-            for (int32_t k = 3; k >= 0; k--) {
+            for (int32_t k = 7; k >= 0; k--) {
                 if (node.child[k] >= 0) {
                     stack[stack_size++] = node.child[k];
                 }
@@ -475,24 +505,29 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
         const size_t count = list.mass.size();
         const double* const list_x = list.x.data();
         const double* const list_y = list.y.data();
+        const double* const list_z = list.z.data();
         const double* const list_mass = list.mass.data();
         for (uint32_t i = first; i < last; i++) {
-            const double x = sorted_pos[i].x, y = sorted_pos[i].y;
-            double acc_x = 0.0, acc_y = 0.0;
+            const double x = sorted_pos[i].x, y = sorted_pos[i].y, z = sorted_pos[i].z;
+            double acc_x = 0.0, acc_y = 0.0, acc_z = 0.0;
             for (size_t j = 0; j < count; j++) {
                 const double dx = list_x[j] - x;
                 const double dy = list_y[j] - y;
-                const double inv_dist = 1.0 / std::sqrt(dx * dx + dy * dy + epsilon_squared);
+                const double dz = list_z[j] - z;
+                const double inv_dist =
+                        1.0 / std::sqrt(dx * dx + dy * dy + dz * dz + epsilon_squared);
                 const double f = list_mass[j] * inv_dist * inv_dist * inv_dist;
                 acc_x += dx * f;
                 acc_y += dy * f;
+                acc_z += dz * f;
             }
-            sf::Vector2<double>& vel = bodies.vel(order[i]);
-            sf::Vector2<double>& pos = bodies.pos(order[i]);
-            vel += sf::Vector2<double>(acc_x, acc_y) * acc_kick;
+            sf::Vector3<double>& vel = bodies.vel(order[i]);
+            sf::Vector3<double>& pos = bodies.pos(order[i]);
+            vel += sf::Vector3<double>(acc_x, acc_y, acc_z) * acc_kick;
             pos += vel * drift;
             drifted = {std::min(drifted.min_x, pos.x), std::max(drifted.max_x, pos.x),
-                    std::min(drifted.min_y, pos.y), std::max(drifted.max_y, pos.y)};
+                    std::min(drifted.min_y, pos.y), std::max(drifted.max_y, pos.y),
+                    std::min(drifted.min_z, pos.z), std::max(drifted.max_z, pos.z)};
         }
     }
     thread_bounds[thread] = drifted;

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -17,14 +18,14 @@
 #endif
 
 using SimType = Config::Simulation::SimType;
-using Vector = sf::Vector2<double>;
+using Vector = sf::Vector3<double>;
 
 
 namespace {
 constexpr double G = Constants::Simulation::G;
 constexpr double SOLAR_MASS = 2e30;  // kg
 
-// The random systems: a thousand stars spread over a disk, softened to a fifth of their mean
+// The random systems: a thousand stars spread over a thick disk, softened to a fifth of their mean
 // spacing, with steps of about a thousandth of the disk's dynamical time
 constexpr double DISK_RADIUS = 1e13;  // m
 constexpr double SOFTENING = 1e11;    // m
@@ -63,8 +64,17 @@ void simulate(const Config::Simulation& cfg, Bodies& bodies) {
     sim->rethrow_error();
 }
 
-// `n` stars of 0.5 to 1.5 solar masses spread over a disk, moving in random directions at up to
-// the circular speed at its edge
+// A random direction
+Vector isotropic(std::mt19937_64& rng) {
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    const double cos_theta = 2.0 * uniform(rng) - 1.0;
+    const double sin_theta = std::sqrt(1.0 - cos_theta * cos_theta);
+    const double phi = 2 * std::numbers::pi * uniform(rng);
+    return {sin_theta * std::cos(phi), sin_theta * std::sin(phi), cos_theta};
+}
+
+// `n` stars of 0.5 to 1.5 solar masses spread over a disk a tenth as thick as it is wide, moving
+// in random directions at up to the circular speed at its edge
 Bodies random_bodies(uint32_t n, uint64_t seed) {
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> uniform(0.0, 1.0);
@@ -77,18 +87,36 @@ Bodies random_bodies(uint32_t n, uint64_t seed) {
         mass.push_back((0.5 + uniform(rng)) * SOLAR_MASS);
         const double r = DISK_RADIUS * std::sqrt(uniform(rng));
         const double phi = 2 * std::numbers::pi * uniform(rng);
-        pos.emplace_back(r * std::cos(phi), r * std::sin(phi));
+        pos.emplace_back(r * std::cos(phi), r * std::sin(phi),
+                0.1 * DISK_RADIUS * (uniform(rng) - 0.5));
         const double speed = max_speed * uniform(rng);
-        const double psi = 2 * std::numbers::pi * uniform(rng);
-        vel.emplace_back(speed * std::cos(psi), speed * std::sin(psi));
+        vel.push_back(speed * isotropic(rng));
     }
     return Bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel));
+}
+
+// `n` stars of a solar mass at rest, in a Plummer sphere of scale radius DISK_RADIUS / 4 (cut
+// off at 12 of them): a dense core and a sparse halo, as deep a tree as any axis gives
+Bodies plummer_sphere(uint32_t n, uint64_t seed) {
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> mass_fraction(0.0, 0.99);
+    std::vector<std::string> id;
+    std::vector<Vector> pos;
+    for (uint32_t i = 0; i < n; i++) {
+        id.push_back(std::to_string(i));
+        const double r = 0.25 * DISK_RADIUS
+                         / std::sqrt(std::pow(mass_fraction(rng), -2.0 / 3.0) - 1.0);
+        pos.push_back(r * isotropic(rng));
+    }
+    return Bodies(std::move(id), std::vector<double>(n, SOLAR_MASS), std::move(pos),
+            std::vector<Vector>(n));
 }
 
 bool all_finite(const Bodies& bodies) {
     for (uint64_t i = 0; i < bodies.n; i++) {
         if (!std::isfinite(bodies.pos(i).x) || !std::isfinite(bodies.pos(i).y)
-                || !std::isfinite(bodies.vel(i).x) || !std::isfinite(bodies.vel(i).y)) {
+                || !std::isfinite(bodies.pos(i).z) || !std::isfinite(bodies.vel(i).x)
+                || !std::isfinite(bodies.vel(i).y) || !std::isfinite(bodies.vel(i).z)) {
             return false;
         }
     }
@@ -108,25 +136,31 @@ double relative_difference(const Bodies& initial, const Bodies& reference, const
     return std::max(pos_diff / pos_change, vel_diff / vel_change);
 }
 
-// A massless probe on a circular orbit around a star, at 300 steps per orbit, both moving along at
-// the orbital speed. Leapfrog's orbit is circular again after whole orbits (eccentricity 5e-7
-// after 20, while velocities half a step behind the positions would give 1e-2).
+// A massless probe on a circular orbit around a star, inclined by 30 degrees, at 300 steps per
+// orbit, both moving along at the orbital speed. Leapfrog's orbit is circular again after whole
+// orbits (eccentricity 5e-7 after 20, while velocities half a step behind the positions would give
+// 1e-2), in its plane.
 void test_orbit(SimType simtype) {
     constexpr double RADIUS = 1.5e11;  // m
+    constexpr double INCLINATION = 30.0;  // degrees, about the x axis
     constexpr uint64_t STEPS_PER_ORBIT = 300, ORBITS = 20;
     const double speed = std::sqrt(G * SOLAR_MASS / RADIUS);
     const double period = 2 * std::numbers::pi * RADIUS / speed;
-    Bodies bodies({"star", "probe"}, {SOLAR_MASS, 0.0}, {{0.0, 0.0}, {RADIUS, 0.0}},
-            {{speed, 0.0}, {speed, speed}});
+    const double cos_i = std::cos(INCLINATION * std::numbers::pi / 180.0);
+    const double sin_i = std::sin(INCLINATION * std::numbers::pi / 180.0);
+    Bodies bodies({"star", "probe"}, {SOLAR_MASS, 0.0}, {{0.0, 0.0, 0.0}, {RADIUS, 0.0, 0.0}},
+            {{speed, 0.0, 0.0}, {speed, speed * cos_i, speed * sin_i}});
     simulate(sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS), bodies);
 
     const Vector r = bodies.pos(1) - bodies.pos(0);
     const Vector v = bodies.vel(1) - bodies.vel(0);
-    const double h = r.cross(v);
-    const double eccentricity =
-            (Vector(v.y * h, -v.x * h) / (G * SOLAR_MASS) - r / r.length()).length();
-    fmt::println("Eccentricity after {} orbits: {:.3g}", ORBITS, eccentricity);
+    const Vector h = r.cross(v);
+    const double eccentricity = (v.cross(h) / (G * SOLAR_MASS) - r / r.length()).length();
+    const double inclination = std::acos(h.z / h.length()) * 180.0 / std::numbers::pi;
+    fmt::println("Eccentricity after {} orbits: {:.3g}, inclination {:.9f} degrees", ORBITS,
+            eccentricity, inclination);
     CHECK(eccentricity < 1e-5);
+    CHECK_NEAR(inclination, INCLINATION, 1e-6);
     // The star moved for the whole time
     const double distance = speed * period * ORBITS;
     CHECK_NEAR(bodies.pos(0).x, distance, 1e-9 * distance);
@@ -147,8 +181,9 @@ void test_agreement(SimType simtype) {
     simulate(cfg, bodies);
 
     const double difference = relative_difference(initial, reference, bodies);
-    // The CPU tree only differs by rounding (1e-13). The GPU tree sums single precision forces: it
-    // differs by ~1e-7 (FLT_EPSILON), while theta = 0.1 already makes 3e-5.
+    // The CPU tree only differs by rounding (1e-13). The GPU tree sums single precision forces,
+    // between positions relative to its groups' first bodies: it differs by 6e-7, while theta = 0.1
+    // already makes 1.6e-5.
     const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-6 : 1e-9;
     fmt::println("Difference to All Pairs: {:.3g} (tolerance {:g})", difference, tolerance);
     CHECK(all_finite(bodies));
@@ -187,22 +222,34 @@ void test_pause(SimType simtype) {
     CHECK(difference < 1e-9);
 }
 
-// Massless bodies and bodies in the same place, without softening
+// No bodies or a single one, massless bodies, bodies in the same place, on a line or in a plane,
+// without softening
 void test_degenerate(SimType simtype) {
     const Config::Simulation cfg = sim_config(simtype, 1e4, 20);
+
+    // A single body moves straight on
+    Bodies none({}, {}, {}, {});
+    simulate(cfg, none);
+    Bodies single({"star"}, {SOLAR_MASS}, {{1e11, -2e11, 3e11}}, {{1e3, 2e3, -3e3}});
+    simulate(cfg, single);
+    CHECK(single.vel(0) == Vector(1e3, 2e3, -3e3));
+    CHECK_NEAR(single.pos(0).z, 3e11 - 3e3 * 1e4 * 20, 1e-3);
 
     // A star with two planets in the same place, a massless body on the star and two more in the
     // same place
     Bodies system({"star", "planet-a", "planet-b", "dust-a", "dust-b", "dust-c"},
             {SOLAR_MASS, 6e24, 6e24, 0.0, 0.0, 0.0},
-            {{0.0, 0.0}, {1.5e11, 0.0}, {1.5e11, 0.0}, {0.0, 0.0}, {-1e11, 5e10}, {-1e11, 5e10}},
-            {{0.0, 0.0}, {0.0, 3e4}, {0.0, 3e4}, {0.0, 0.0}, {1e4, 3e4}, {1e4, 3e4}});
+            {{0.0, 0.0, 0.0}, {1.5e11, 0.0, 1e9}, {1.5e11, 0.0, 1e9}, {0.0, 0.0, 0.0},
+                    {-1e11, 5e10, -2e10}, {-1e11, 5e10, -2e10}},
+            {{0.0, 0.0, 0.0}, {0.0, 3e4, 1e3}, {0.0, 3e4, 1e3}, {0.0, 0.0, 0.0},
+                    {1e4, 3e4, 2e3}, {1e4, 3e4, 2e3}});
     simulate(cfg, system);
     CHECK(all_finite(system));
 
     // Massless bodies don't pull each other
-    Bodies massless({"a", "b", "c"}, {0.0, 0.0, 0.0}, {{0.0, 0.0}, {1e11, 0.0}, {1e11, 0.0}},
-            {{1e3, 0.0}, {0.0, 1e3}, {0.0, 1e3}});
+    Bodies massless({"a", "b", "c"}, {0.0, 0.0, 0.0},
+            {{0.0, 0.0, 0.0}, {1e11, 0.0, 1e10}, {1e11, 0.0, 1e10}},
+            {{1e3, 0.0, 0.0}, {0.0, 1e3, 0.0}, {0.0, 1e3, 0.0}});
     const Bodies massless_initial = massless;
     simulate(cfg, massless);
     CHECK(all_finite(massless));
@@ -212,13 +259,97 @@ void test_degenerate(SimType simtype) {
 
     // Neither do bodies in the same place, which stay there
     Bodies coincident({"a", "b", "c"}, {SOLAR_MASS, SOLAR_MASS, 0.0},
-            {{1e11, -1e11}, {1e11, -1e11}, {1e11, -1e11}}, {{0.0, 0.0}, {0.0, 0.0}, {0.0, 0.0}});
+            {{1e11, -1e11, 3e10}, {1e11, -1e11, 3e10}, {1e11, -1e11, 3e10}},
+            {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}});
     const Bodies coincident_initial = coincident;
     simulate(cfg, coincident);
     for (uint64_t i = 0; i < coincident.n; i++) {
         CHECK(coincident.pos(i) == coincident_initial.pos(i));
         CHECK(coincident.vel(i) == coincident_initial.vel(i));
     }
+
+    // Stars on the z axis stay exactly on it, their bounding box being a line
+    Bodies line = random_bodies(10, 3);
+    for (uint64_t i = 0; i < line.n; i++) {
+        line.pos(i).x = line.pos(i).y = line.vel(i).x = line.vel(i).y = 0.0;
+    }
+    simulate(cfg, line);
+    CHECK(all_finite(line));
+    for (uint64_t i = 0; i < line.n; i++) {
+        CHECK(line.pos(i).x == 0.0 && line.pos(i).y == 0.0);
+        CHECK(line.vel(i).x == 0.0 && line.vel(i).y == 0.0);
+    }
+
+    // Stars in the plane z = 3e10 m stay in it, their bounding box being flat. To rounding: the
+    // CPU tree's centers of mass may be an ulp out of it.
+    Bodies plane = random_bodies(50, 4);
+    for (uint64_t i = 0; i < plane.n; i++) {
+        plane.pos(i).z = 3e10;
+        plane.vel(i).z = 0.0;
+    }
+    simulate(cfg, plane);
+    CHECK(all_finite(plane));
+    for (uint64_t i = 0; i < plane.n; i++) {
+        CHECK_NEAR(plane.pos(i).z, 3e10, 1e-3);
+    }
+}
+
+// A system in the plane z = 0 stays exactly in it: every pull lies in the plane, which all three
+// backends keep exactly (the trees' centers of mass too)
+void test_planar(SimType simtype) {
+    Bodies bodies = random_bodies(1000, 5);
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        bodies.pos(i).z = 0.0;
+        bodies.vel(i).z = 0.0;
+    }
+    Config::Simulation cfg = sim_config(simtype, TIMESTEP, 200);
+    cfg.softening_length_m = SOFTENING;
+    cfg.threads = 2;
+    simulate(cfg, bodies);
+
+    uint64_t off_plane = 0;
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        off_plane += bodies.pos(i).z != 0.0 || bodies.vel(i).z != 0.0;
+    }
+    fmt::println("Bodies off the plane after {} steps: {}", cfg.iterations, off_plane);
+    CHECK(all_finite(bodies));
+    CHECK(off_plane == 0);
+}
+
+// Force errors at theta = 0.5 against exact sums, on a spherical system: the trees' errors guard
+// their keys and geometry in all three axes, which theta = 0 can't see. The accelerations come from
+// one step of a second from rest: the velocities after the closing half kick over the timestep,
+// which moves no body by more than a few centimetres, 1e-12 of the softening length.
+void test_accuracy(SimType simtype) {
+    const Bodies initial = plummer_sphere(4096, 6);
+    Config::Simulation cfg = sim_config(simtype, 1.0, 1);
+    cfg.softening_length_m = SOFTENING;
+    cfg.threads = 2;
+    Bodies bodies = initial;
+    simulate(cfg, bodies);
+
+    std::vector<double> errors;
+    for (uint64_t i = 0; i < initial.n; i++) {
+        Vector exact;
+        for (uint64_t j = 0; j < initial.n; j++) {
+            const Vector diff = initial.pos(j) - initial.pos(i);
+            const double softened_dist_sq = diff.lengthSquared() + SOFTENING * SOFTENING;
+            exact += G * initial.mass(j) / (softened_dist_sq * std::sqrt(softened_dist_sq)) * diff;
+        }
+        errors.push_back((bodies.vel(i) / cfg.timestep - exact).length() / exact.length());
+    }
+    std::sort(errors.begin(), errors.end());
+    const double median = errors[errors.size() / 2];
+    const double p99 = errors[errors.size() * 99 / 100];
+    // The CPU tree makes 3.6e-4 and 3.0e-3, the GPU tree (groups of 32 bodies, the CPU's 64)
+    // 5.3e-4 and 4.5e-3. Keys or centers of mass that leave out z make 12 to 700 times more.
+    const double max_median = simtype == SimType::ALL_PAIRS ? 1e-12 : 1e-3;
+    const double max_p99 = simtype == SimType::ALL_PAIRS ? 1e-12 : 1e-2;
+    fmt::println("Force errors: median {:.3g}, 99th percentile {:.3g} (tolerances {:g}, {:g})",
+            median, p99, max_median, max_p99);
+    CHECK(all_finite(bodies));
+    CHECK(median < max_median);
+    CHECK(p99 < max_p99);
 }
 }  // namespace
 
@@ -228,11 +359,13 @@ int main(int argc, const char* argv[]) {
     Log::verbosity = Log::Verbosity::WARNING;
     const std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
             {"agreement", test_agreement}, {"pause", test_pause},
-            {"degenerate", test_degenerate}};
+            {"degenerate", test_degenerate}, {"planar", test_planar},
+            {"accuracy", test_accuracy}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc == 3 ? argv[2] : "";
     if (argc != 3 || !tests.contains(argv[1]) || !algorithm.parse_simtype()) {
-        fmt::println("Usage: {} orbit|agreement|pause|degenerate <algorithm>", argv[0]);
+        fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy <algorithm>",
+                argv[0]);
         return 2;
     }
     try {

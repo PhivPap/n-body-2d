@@ -1804,8 +1804,16 @@ def write_csv(path, b):
 
 
 def read_csv(path):
-    data = np.loadtxt(path, delimiter=",", skiprows=1, usecols=(1, 2, 3, 4, 5), ndmin=2)
+    """The simulator's output (id,mass,x,y,z,vel_x,vel_y,vel_z), or a planar universe
+    (id,mass,x,y,vel_x,vel_y). The scenarios are planar, so their output must stay at z = 0."""
+    with open(path) as f:
+        columns = f.readline().count(",") + 1
+    data = np.loadtxt(path, delimiter=",", skiprows=1, usecols=range(1, columns), ndmin=2)
     ids = np.loadtxt(path, delimiter=",", skiprows=1, usecols=0, dtype=str, ndmin=1)
+    if columns == 8:
+        if data[:, [3, 6]].any():
+            raise ValueError(f"{path}: bodies left the plane z = 0")
+        data = data[:, [0, 1, 2, 4, 5]]
     return Bodies(ids, data[:, 0], data[:, 1:3], data[:, 3:5])
 
 

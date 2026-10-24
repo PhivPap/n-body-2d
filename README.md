@@ -7,7 +7,7 @@ down.
 
 <img width="2516" height="1379" alt="image" src="https://github.com/user-attachments/assets/b7ceffbb-125b-4a91-85f6-2d990c0b97b0" />
 
-- **Three force algorithms:** exact all-pairs summation, a multithreaded CPU Barnes-Hut quadtree,
+- **Three force algorithms:** exact all-pairs summation, a multithreaded CPU Barnes-Hut octree,
   and a GPU Barnes-Hut that runs every step on the graphics card. On an RTX 5070 Ti the GPU
   version simulates a million bodies at several hundred steps per second.
 - **24 ready-made scenarios**, from the Solar System with its moons to Saturn's rings, colliding
@@ -56,12 +56,13 @@ another build type, e.g. `-DCMAKE_BUILD_TYPE=Debug`.
 ctest --test-dir build --output-on-failure   # after building, ~10 s
 ```
 
-The tests check config parsing, CSV files, and the physics of every algorithm: a circular orbit
-stays circular, the Barnes-Hut trees with `theta` 0 match All Pairs, pausing doesn't change the
-result, and massless or coincident bodies are handled. They also check the viewer's orbital
-elements (against the elements the Solar System was generated from), named bodies and labels,
-and the renderer: its colours and tone curve, and its GPU passes, read back from the float
-buffers (`renderer-gl`, skipped without a display).
+The tests check config parsing, CSV files, and the physics of every algorithm: an inclined circular
+orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match All Pairs and at
+0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
+result, and massless, coincident, collinear or coplanar bodies are handled. They also check the
+viewer's orbital elements (against the elements the Solar System was generated from), named bodies
+and labels, and the renderer: its colours and tone curve, and its GPU passes, read back from the
+float buffers (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
 scenarios.
@@ -93,7 +94,8 @@ around the planet, press F to follow it and zoom in with the mouse wheel.
   progress, until it reaches `iterations` or you press Ctrl+C (the hub runs every scenario in its
   window).
 - On exit, the final state of every body is written to the config's `universe_outfile` (here
-  `scenarios/output.csv`, replaced on every run), in the same format as the input.
+  `scenarios/output.csv`, replaced on every run), in the 3D format of
+  [universe files](#universe-files).
 - Paths in a config are relative to the config file, so you can start the simulator from any
   directory.
 - `--verbosity INFO` (or `WARNING`, `ERROR`) prints less; the default is `DEBUG`.
@@ -316,10 +318,14 @@ softening takes one of two keys; keys the simulator doesn't know are ignored.
 
 ## Universe files
 
-A universe is a CSV file with a header line, then one body per line: `id,mass,x,y,vel_x,vel_y`, in
-SI units (kg, m, m/s). Columns are read by position, so the header names don't matter, and `id` is
-any label. Ids must be unique and values finite. Masses can be zero: massless bodies feel gravity
-but don't pull anything.
+A universe is a CSV file with a header line, then one body per line:
+`id,mass,x,y,z,vel_x,vel_y,vel_z`, in SI units (kg, m, m/s). Files in the 2D format,
+`id,mass,x,y,vel_x,vel_y`, load too, with every body in the plane z = 0: the header's column count
+tells them apart, and every line must have as many columns. Columns are read by position, so the
+header names don't matter, and `id` is any label. Ids must be unique and values finite. Masses can
+be zero: massless bodies feel gravity but don't pull anything. The final state is always written
+in the 3D format. For now the window shows the x-y plane (x to the right, y down), where bodies
+off the plane appear at their x and y.
 
 ## Good to know
 

@@ -16,7 +16,7 @@
 #include "Render/RenderGroups.hpp"
 #include "Render/ToneMath.hpp"
 
-using Vector = sf::Vector2<double>;
+using Vector = sf::Vector3<double>;
 using Style = Config::Graphics::GroupStyle;
 
 

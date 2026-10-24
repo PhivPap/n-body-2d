@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <cub/cub.cuh>
 #include <cuda/atomic>
@@ -23,20 +24,21 @@
     } while (0)
 
 // An iteration runs these kernels back to back on `stream`, without waiting on the host:
-//  1. start_iteration:   squares the bodies' bounding box (collected by the previous iteration)
-//                        into the root cell of the quadtree
+//  1. start_iteration:   cubes the bodies' bounding box (collected by the previous iteration) into
+//                        the root cell of the octree
 //  2. compute_keys:      Hilbert key of every body within the root cell
 //  3. CUB radix sort of the keys, then reorder_bodies gathers the bodies into Hilbert order
-//  4. build_lower_nodes, build_upper_nodes: the compressed quadtree of the sorted bodies, from
-//                        their binary radix tree
+//  4. build_lower_nodes, build_upper_nodes: the compressed octree of the sorted bodies, from their
+//                        binary radix tree
 //  5. compute_forces:    every warp walks the tree for a group of 32 consecutive bodies, then
 //                        kicks and drifts them (leapfrog, see Simulation::simulate). A second pass
 //                        retries the bodies of the rare groups that it was faster to give up on.
 //
 // Precision: bodies stay in double precision while the tree and the forces use single precision,
 // as consumer GPUs have a small fraction of their single precision throughput in double. Positions
-// are in units of the root cell as two-floats (hi + lo, ~48 bits), so the separation of close
-// bodies keeps full single precision wherever they are in the root cell. Nodes keep their mass
+// are in units of the root cell as two-floats (hi + lo, ~48 bits), and a group's interactions are
+// taken relative to its first body, so a separation keeps single precision relative to the larger
+// of itself and the group's size wherever the group is in the root cell. Nodes keep their mass
 // moments relative to one of their bodies, and forces are summed with compensation.
 
 namespace {
@@ -44,14 +46,19 @@ constexpr uint32_t BLOCK_SIZE = 256;
 constexpr uint32_t WARP_SIZE = 32;
 constexpr uint32_t FULL_MASK = 0xFFFFFFFF;
 
-// Keys hold KEY_BITS / 2 bits per axis, so cells can be split up to KEY_BITS / 2 times (bodies
-// in the same smallest cell still get separate leaves)
-constexpr int32_t KEY_BITS = 56;
+// Keys hold AXIS_BITS bits per axis, so cells can be split up to AXIS_BITS times (bodies in the
+// same smallest cell still get separate leaves)
+constexpr int32_t KEY_BITS = 63;
+constexpr int32_t AXIS_BITS = KEY_BITS / 3;
 // Equal keys are told apart by up to 32 index bits, so radix tree nodes have < KEY_BITS + 32
-// common bits, i.e. the quadtree has at most (KEY_BITS + 32) / 2 levels below the root
-constexpr int32_t MAX_TREE_DEPTH = (KEY_BITS + 32) / 2 + 1;
+// common bits, i.e. the octree has at most (KEY_BITS + 32) / 3 levels below the root
+constexpr int32_t MAX_TREE_DEPTH = (KEY_BITS + 32) / 3 + 1;
 
-constexpr int32_t EMPTY_CHILD = INT32_MIN;  // TreeNode::child slot without a child
+constexpr int32_t MAX_CHILDREN = 8;
+constexpr int32_t EMPTY_CHILD = INT32_MIN;  // NodeChildren slot without a child
+// An octree level spans 3 radix tree levels: a radix tree node at the level of its parent hands it
+// at most this many children to adopt, see build_lower_nodes
+constexpr int32_t MAX_ADOPTED = 4;
 
 // compute_forces
 constexpr uint32_t FORCE_WARPS = 4;  // warps per block
@@ -59,11 +66,11 @@ constexpr uint32_t FORCE_WARPS = 4;  // warps per block
 constexpr int32_t INTERACTION_BATCH = 64;
 // A traversal step adds at most one interaction per lane
 constexpr int32_t INTERACTION_CAPACITY = INTERACTION_BATCH + WARP_SIZE;
-// The stack is sorted by depth, and every traversal step pushes <= 4 * 32 items of the same or the
-// next depth after popping all deeper ones, so it never holds more than 4 * 32 items per depth.
-// It rarely holds more than a couple hundred though, so it starts in shared memory and only moves
-// to global memory if it might overflow.
-constexpr int32_t STACK_CAPACITY = 4 * WARP_SIZE * MAX_TREE_DEPTH;
+// The stack is sorted by depth, and every traversal step pushes <= 8 * 32 items of the same or the
+// next depth after popping all deeper ones, so it never holds more than 8 * 32 items per depth.
+// It rarely holds more than a few hundred though, so it starts in shared memory and only moves to
+// global memory if it might overflow.
+constexpr int32_t STACK_CAPACITY = MAX_CHILDREN * WARP_SIZE * MAX_TREE_DEPTH;
 constexpr int32_t SHARED_STACK_CAPACITY = 512;
 // A group with more than this many times the previous iteration's average interactions is given
 // up on and its bodies are retried one by one. The rare groups spread around unrelated dense
@@ -75,19 +82,19 @@ constexpr uint32_t MIN_ABANDON_INTERACTIONS = 512;
 constexpr float MIN_SOFTENING_SQ = 1e-24f;
 }  // namespace
 
-// Root cell of the quadtree and the scales between SI and tree units, set by start_iteration
+// Root cell of the octree and the scales between SI and tree units, set by start_iteration
 struct BarnesHutCuda::Frame {
-    double origin_x, origin_y;  // lower left corner of the root cell
-    double scale;               // 1 / root cell size: body tree coordinates are in [0, 1]
-    double acc_factor;          // tree unit accelerations to m/s^2: G * total mass * scale^2
-    float softening_sq;         // in tree units
+    double origin_x, origin_y, origin_z;  // lowest corner of the root cell
+    double scale;        // 1 / root cell size: body tree coordinates are in [0, 1]
+    double acc_factor;   // tree unit accelerations to m/s^2: G * total mass * scale^2
+    float softening_sq;  // in tree units
 };
 
 // Counters of an iteration, set up by start_iteration
 struct BarnesHutCuda::Counters {
-    // Bounding box of the bodies (x min, x max, y min, y max) as order preserving integers (see
-    // Device::ordered), which compute_forces collects for the next iteration
-    unsigned long long bounds[4];
+    // Bounding box of the bodies (x min, x max, y min, y max, z min, z max) as order preserving
+    // integers (see Device::ordered), which compute_forces collects for the next iteration
+    unsigned long long bounds[6];
     uint32_t seed_count;   // see build_upper_nodes
     uint32_t next_group;   // next group a compute_forces warp takes
     uint32_t retry_count;  // bodies of abandoned groups
@@ -97,27 +104,38 @@ struct BarnesHutCuda::Counters {
     unsigned long long groups_done;
 };
 
-// Quadtree node, stored at the index of its binary radix tree node
+// Octree node, stored at the index of its binary radix tree node. Its children are stored apart
+// (NodeChildren), since only the nodes that the walk opens need them: a million 48-byte nodes about
+// fit the GPU's L2 cache, where 80-byte ones made the walk 8-28% slower.
 struct BarnesHutCuda::TreeNode {
-    float4 com;       // center of mass in two-float tree coordinates (hi.x, hi.y, lo.x, lo.y)
-    float mass;       // in units of the total mass
-    float open_sq;    // squared distance from which the node can stand in for its bodies
-    int32_t first;    // bodies first..last (in Hilbert order) are in the node
+    // Center of mass in two-float tree coordinates: the high parts with the mass (in units of the
+    // total mass), the low parts with the squared distance from which the node can stand in for
+    // its bodies
+    float4 com_hi;
+    float4 com_lo;
+    int32_t first;  // bodies first..last (in Hilbert order) are in the node
     int32_t last;
-    int4 child;       // >= 0: tree node, < 0: ~body index, EMPTY_CHILD: none (always the last)
+    int32_t padding[2];
 };
 static_assert(sizeof(BarnesHutCuda::TreeNode) == 48);
 
+// The children of the octree node of the same index: >= 0: tree node, < 0: ~body index,
+// EMPTY_CHILD: none (always after the others)
+struct BarnesHutCuda::NodeChildren {
+    int4 lo;  // children 0-3
+    int4 hi;  // children 4-7
+};
+
 // A radix tree node (or body) for the thread that completes its parent, see build_upper_nodes
 struct BarnesHutCuda::Arrival {
-    int32_t node;      // >= 0: radix tree node, < 0: ~body index
-    int32_t delta;     // common prefix length of the node's keys
-    int32_t child[2];  // the node's radix tree children
+    int32_t node;   // >= 0: radix tree node, < 0: ~body index
+    int32_t delta;  // common prefix length of the node's keys
+    int32_t child[MAX_ADOPTED];  // what its parent adopts at its level, see build_lower_nodes
     float mass;
-    float d_x, d_y;  // first mass moment relative to the node's first body
-    int32_t padding;
+    float d_x, d_y, d_z;  // first mass moment relative to the node's first body
+    int32_t padding[2];
 };
-static_assert(sizeof(BarnesHutCuda::Arrival) == 32);
+static_assert(sizeof(BarnesHutCuda::Arrival) == 48);
 
 // A body or radix tree node whose parent isn't within its warp's bodies, see build_upper_nodes
 struct BarnesHutCuda::Seed {
@@ -129,8 +147,14 @@ struct BarnesHutCuda::Seed {
 using Frame = BarnesHutCuda::Frame;
 using Counters = BarnesHutCuda::Counters;
 using TreeNode = BarnesHutCuda::TreeNode;
+using NodeChildren = BarnesHutCuda::NodeChildren;
 using Arrival = BarnesHutCuda::Arrival;
 using Seed = BarnesHutCuda::Seed;
+
+// `bodies` is copied to and from double3 arrays
+static_assert(sizeof(double3) == sizeof(sf::Vector3<double>)
+              && offsetof(double3, y) == offsetof(sf::Vector3<double>, y)
+              && offsetof(double3, z) == offsetof(sf::Vector3<double>, z));
 
 
 // ---------------------------------------------------------------------------
@@ -159,27 +183,39 @@ __host__ __device__ __forceinline__ double from_ordered(unsigned long long bits)
     return x;
 }
 
-// Hilbert key of tree coordinates in [0, 1]^2. Like a Morton key, every 2 bits pick one of the 4
-// quadrants of the cell given by the previous bits (so key prefixes are quadtree cells), but the
-// curve never jumps between distant cells, which keeps runs of consecutive bodies compact.
-__device__ __forceinline__ uint64_t hilbert_key(double x, double y) {
-    constexpr double CELLS = static_cast<double>(1ull << (KEY_BITS / 2));  // per axis
-    uint32_t ix = static_cast<uint32_t>(fmin(fmax(x * CELLS, 0.0), CELLS - 1.0));
-    uint32_t iy = static_cast<uint32_t>(fmin(fmax(y * CELLS, 0.0), CELLS - 1.0));
-    uint64_t key = 0;
-    for (int32_t bit = KEY_BITS / 2 - 1; bit >= 0; bit--) {
-        const uint32_t rx = (ix >> bit) & 1;
-        const uint32_t ry = (iy >> bit) & 1;
-        key |= static_cast<uint64_t>((3 * rx) ^ ry) << (2 * bit);
-        // Rotate the quadrant so the curve continues where it left off
-        const uint32_t flip = (ry == 0 && rx == 1) ? 0xFFFFFFFF : 0;
-        ix ^= flip;
-        iy ^= flip;
-        if (ry == 0) {
-            const uint32_t tmp = ix;
-            ix = iy;
-            iy = tmp;
+// Hilbert key of tree coordinates in [0, 1]^3. Like a Morton key, every 3 bits pick one of the 8
+// octants of the cell given by the previous bits (so key prefixes are octree cells), but the curve
+// never jumps between distant cells, which keeps runs of consecutive bodies compact. Skilling's
+// transform ("Programming the Hilbert curve", 2004) gives the bits without branches.
+__device__ __forceinline__ uint64_t hilbert_key(double x, double y, double z) {
+    constexpr double CELLS = static_cast<double>(1u << AXIS_BITS);  // per axis
+    uint32_t axes[3] = {static_cast<uint32_t>(fmin(fmax(x * CELLS, 0.0), CELLS - 1.0)),
+            static_cast<uint32_t>(fmin(fmax(y * CELLS, 0.0), CELLS - 1.0)),
+            static_cast<uint32_t>(fmin(fmax(z * CELLS, 0.0), CELLS - 1.0))};
+    // From the top bit down, the bits below it are inverted or exchanged between the axes, so that
+    // the curve continues where it left off
+    for (uint32_t bit = 1u << (AXIS_BITS - 1); bit > 1; bit >>= 1) {
+        const uint32_t lower = bit - 1;
+#pragma unroll
+        for (int32_t i = 0; i < 3; i++) {
+            const uint32_t invert = (axes[i] & bit) ? 0xFFFFFFFF : 0;
+            const uint32_t exchange = (axes[0] ^ axes[i]) & lower & ~invert;
+            axes[0] ^= (lower & invert) | exchange;
+            axes[i] ^= exchange;
         }
+    }
+    // Gray code
+    axes[1] ^= axes[0];
+    axes[2] ^= axes[1];
+    uint32_t flip = 0;
+    for (uint32_t bit = 1u << (AXIS_BITS - 1); bit > 1; bit >>= 1) {
+        flip ^= (axes[2] & bit) ? bit - 1 : 0;
+    }
+    // Every 3 bits hold a bit of each axis: x, y, z
+    uint64_t key = 0;
+    for (int32_t shift = AXIS_BITS - 1; shift >= 0; shift--) {
+        key = (key << 3) | (((axes[0] ^ flip) >> shift & 1) << 2)
+              | (((axes[1] ^ flip) >> shift & 1) << 1) | ((axes[2] ^ flip) >> shift & 1);
     }
     return key;
 }
@@ -190,37 +226,57 @@ __device__ __forceinline__ uint8_t key_delta(uint64_t key, uint64_t next_key, ui
                            : KEY_BITS + __clz(i ^ (i + 1));
 }
 
-__device__ __forceinline__ float4 to_two_float(double x, double y) {
-    const float hi_x = __double2float_rn(x);
-    const float hi_y = __double2float_rn(y);
-    return make_float4(hi_x, hi_y, __double2float_rn(x - hi_x), __double2float_rn(y - hi_y));
+// Two-float coordinates of (x, y, z): the high parts with `mass`, and the low parts
+__device__ __forceinline__ void to_two_float(double x, double y, double z, float mass, float4& hi,
+        float4& lo) {
+    hi = make_float4(__double2float_rn(x), __double2float_rn(y), __double2float_rn(z), mass);
+    lo = make_float4(__double2float_rn(x - hi.x), __double2float_rn(y - hi.y),
+            __double2float_rn(z - hi.z), 0.0f);
 }
 
-// Two-float coordinates p moved by (x, y), without losing precision
-__device__ __forceinline__ float4 add_two_float(const float4& p, float x, float y) {
-    const float hi_x = p.x + x;
-    const float hi_y = p.y + y;
-    const float x_part = hi_x - p.x;
-    const float y_part = hi_y - p.y;
-    const float err_x = (p.x - (hi_x - x_part)) + (x - x_part);
-    const float err_y = (p.y - (hi_y - y_part)) + (y - y_part);
-    return make_float4(hi_x, hi_y, p.z + err_x, p.w + err_y);
+// Rounding error of the float sum s = a + b
+__device__ __forceinline__ float sum_error(float a, float b, float s) {
+    const float b_part = s - a;
+    return (a - (s - b_part)) + (b - b_part);
 }
 
-// Quadtree node of the radix tree node with bodies l..r, from its mass and first mass moment
+// Two-float coordinates (hi, lo) moved by (x, y, z), without losing precision. The w components
+// stay.
+__device__ __forceinline__ void add_two_float(const float4& hi, const float4& lo, float x, float y,
+        float z, float4& out_hi, float4& out_lo) {
+    const float hi_x = hi.x + x;
+    const float hi_y = hi.y + y;
+    const float hi_z = hi.z + z;
+    out_hi = make_float4(hi_x, hi_y, hi_z, hi.w);
+    out_lo = make_float4(lo.x + sum_error(hi.x, x, hi_x), lo.y + sum_error(hi.y, y, hi_y),
+            lo.z + sum_error(hi.z, z, hi_z), lo.w);
+}
+
+// Octree node of the radix tree node with bodies l..r, from its mass and first mass moment
 // relative to its first body
-__device__ __forceinline__ TreeNode quad_node(const float* __restrict__ open_sq_by_level,
-        int32_t l, int32_t r, int32_t level, float m, float d_x, float d_y,
-        const float4& first_pos, const int32_t (&child)[4]) {
+__device__ __forceinline__ TreeNode oct_node(const float* __restrict__ open_sq_by_level,
+        int32_t l, int32_t r, int32_t level, float m, float d_x, float d_y, float d_z,
+        const float4& first_hi, const float4& first_lo) {
     TreeNode t;
     // A massless node keeps its first body as center of mass, any point of it does
-    t.com = m > 0.0f ? add_two_float(first_pos, d_x / m, d_y / m) : first_pos;
-    t.mass = m;
-    t.open_sq = open_sq_by_level[level];
+    if (m > 0.0f) {
+        add_two_float(first_hi, first_lo, d_x / m, d_y / m, d_z / m, t.com_hi, t.com_lo);
+    }
+    else {
+        t.com_hi = first_hi;
+        t.com_lo = first_lo;
+    }
+    t.com_hi.w = m;
+    t.com_lo.w = open_sq_by_level[level];
     t.first = l;
     t.last = r;
-    t.child = make_int4(child[0], child[1], child[2], child[3]);
+    t.padding[0] = t.padding[1] = 0;
     return t;
+}
+
+__device__ __forceinline__ NodeChildren node_children(const int32_t (&child)[MAX_CHILDREN]) {
+    return {make_int4(child[0], child[1], child[2], child[3]),
+            make_int4(child[4], child[5], child[6], child[7])};
 }
 
 // Compensated (Kahan) float sum, as accurate as a double for the few terms it gets
@@ -239,23 +295,27 @@ struct KahanSum {
     }
 };
 
-// Acceleration of a body by the buffered interactions, in tree units
-__device__ __forceinline__ void interact(const float4* list_pos, const float* list_mass,
-        int32_t count, const float4& body, float softening_sq, KahanSum& acc_x, KahanSum& acc_y) {
-    float sum_x = 0.0f, sum_y = 0.0f;
+// Acceleration of a body at (x, y, z) by the buffered interactions (position and mass), positions
+// relative to its group's first body, in tree units
+__device__ __forceinline__ void interact(const float4* list, int32_t count, float x, float y,
+        float z, float softening_sq, KahanSum& acc_x, KahanSum& acc_y, KahanSum& acc_z) {
+    float sum_x = 0.0f, sum_y = 0.0f, sum_z = 0.0f;
 #pragma unroll 4
     for (int32_t i = 0; i < count; i++) {
-        const float4 p = list_pos[i];
-        const float dx = (p.x - body.x) + (p.z - body.z);
-        const float dy = (p.y - body.y) + (p.w - body.w);
-        const float dist_sq = fmaf(dx, dx, fmaf(dy, dy, softening_sq));
+        const float4 item = list[i];
+        const float dx = item.x - x;
+        const float dy = item.y - y;
+        const float dz = item.z - z;
+        const float dist_sq = fmaf(dx, dx, fmaf(dy, dy, fmaf(dz, dz, softening_sq)));
         const float inv_dist = rsqrtf(dist_sq);
-        const float f = list_mass[i] * inv_dist * inv_dist * inv_dist;
+        const float f = item.w * inv_dist * inv_dist * inv_dist;
         sum_x = fmaf(dx, f, sum_x);
         sum_y = fmaf(dy, f, sum_y);
+        sum_z = fmaf(dz, f, sum_z);
     }
     acc_x.add(sum_x);
     acc_y.add(sum_y);
+    acc_z.add(sum_z);
 }
 }  // namespace Device
 
@@ -264,27 +324,30 @@ __device__ __forceinline__ void interact(const float4* list_pos, const float* li
 // Kernels
 // ---------------------------------------------------------------------------
 namespace Kernel {
-// Squares the bounding box of the bodies into the root cell and sets up the iteration's counters
+// Cubes the bounding box of the bodies into the root cell and sets up the iteration's counters
 __global__ void start_iteration(double softening_sq, double g_total_mass, Counters* counters,
         Frame* frame) {
     const double x_min = Device::from_ordered(counters->bounds[0]);
     const double x_max = Device::from_ordered(counters->bounds[1]);
     const double y_min = Device::from_ordered(counters->bounds[2]);
     const double y_max = Device::from_ordered(counters->bounds[3]);
+    const double z_min = Device::from_ordered(counters->bounds[4]);
+    const double z_max = Device::from_ordered(counters->bounds[5]);
     // A degenerate box gets an arbitrary size
-    double size = fmax(x_max - x_min, y_max - y_min);
+    double size = fmax(fmax(x_max - x_min, y_max - y_min), z_max - z_min);
     if (!(size > 0.0)) {
         size = 1.0;
     }
     const double scale = 1.0 / size;
     frame->origin_x = 0.5 * (x_min + x_max - size);
     frame->origin_y = 0.5 * (y_min + y_max - size);
+    frame->origin_z = 0.5 * (z_min + z_max - size);
     frame->scale = scale;
     frame->acc_factor = g_total_mass * scale * scale;
     frame->softening_sq = fmaxf(static_cast<float>(softening_sq * scale * scale), MIN_SOFTENING_SQ);
 
-    counters->bounds[0] = counters->bounds[2] = UINT64_MAX;
-    counters->bounds[1] = counters->bounds[3] = 0;
+    counters->bounds[0] = counters->bounds[2] = counters->bounds[4] = UINT64_MAX;
+    counters->bounds[1] = counters->bounds[3] = counters->bounds[5] = 0;
     counters->seed_count = 0;
     counters->next_group = 0;
     counters->retry_count = 0;
@@ -301,61 +364,69 @@ __global__ void start_iteration(double softening_sq, double g_total_mass, Counte
     counters->groups_done = 0;
 }
 
-__global__ void compute_keys(const double2* __restrict__ pos, uint32_t n,
+__global__ void compute_keys(const double3* __restrict__ pos, uint32_t n,
         const Frame* __restrict__ frame, uint64_t* keys, uint32_t* order) {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) {
         return;
     }
-    const double2 p = pos[i];
+    const double3 p = pos[i];
     const double scale = frame->scale;
-    keys[i] = Device::hilbert_key((p.x - frame->origin_x) * scale, (p.y - frame->origin_y) * scale);
+    keys[i] = Device::hilbert_key((p.x - frame->origin_x) * scale, (p.y - frame->origin_y) * scale,
+            (p.z - frame->origin_z) * scale);
     order[i] = i;
 }
 
 // Gathers the bodies into Hilbert order and prepares the tree build
 __global__ void reorder_bodies(const uint32_t* __restrict__ order,
         const uint64_t* __restrict__ keys, const Frame* __restrict__ frame, uint32_t n,
-        const double2* __restrict__ pos, const double2* __restrict__ vel,
-        const float* __restrict__ mass, const uint32_t* __restrict__ id, double2* pos_out,
-        double2* vel_out, float* mass_out, uint32_t* id_out, float4* body_pos,
+        const double3* __restrict__ pos, const double3* __restrict__ vel,
+        const float* __restrict__ mass, const uint32_t* __restrict__ id, double3* pos_out,
+        double3* vel_out, float* mass_out, uint32_t* id_out, float4* body_hi, float4* body_lo,
         uint8_t* key_delta, int32_t* merge_bound) {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) {
         return;
     }
     const uint32_t src = order[i];
-    const double2 p = pos[src];
+    const double3 p = pos[src];
+    const float m = mass[src];
     pos_out[i] = p;
     vel_out[i] = vel[src];
-    mass_out[i] = mass[src];
+    mass_out[i] = m;
     id_out[i] = id[src];
 
     const double scale = frame->scale;
-    body_pos[i] =
-            Device::to_two_float((p.x - frame->origin_x) * scale, (p.y - frame->origin_y) * scale);
+    float4 hi, lo;
+    Device::to_two_float((p.x - frame->origin_x) * scale, (p.y - frame->origin_y) * scale,
+            (p.z - frame->origin_z) * scale, m, hi, lo);
+    body_hi[i] = hi;
+    body_lo[i] = lo;
     if (i + 1 < n) {
         key_delta[i] = Device::key_delta(keys[i], keys[i + 1], i);
         merge_bound[i] = -1;
     }
 }
 
-// The quadtree comes from the binary radix tree of the sorted keys. Radix node p splits its bodies
+// The octree comes from the binary radix tree of the sorted keys. Radix node p splits its bodies
 // l..r between p and p + 1, so its common prefix length is key_delta[p], and l - 1 and r are the
-// nearest bodies with smaller common prefix lengths with their next. A radix node is a quadtree
-// node if its enclosing quadtree cell (level key_delta / 2) is smaller than its parent's, all
-// others are half cells whose children their parent adopts. This gives the same compressed
-// quadtree as a top-down build (without empty cells and single child chains).
+// nearest bodies with smaller common prefix lengths with their next. A radix node is an octree
+// node if its enclosing octree cell (level key_delta / 3) is smaller than its parent's, all others
+// are parts of cells whose children their parent adopts. An octree level spans 3 radix tree
+// levels, so a node at its parent's level hands over its children, those at its level replaced by
+// theirs: at most MAX_ADOPTED, and an octree node gets at most 8. This gives the same compressed
+// octree as a top-down build (without empty cells and single child chains).
 // Nodes get their mass and first mass moment relative to their first body,
 // d = sum(m * (u - u_first)), which stays as accurate as the node is small in single precision.
 //
 // Most nodes are within the 32 bodies of a warp, which builds them with shuffles here. The bodies
 // and nodes whose parent isn't are the seeds of build_upper_nodes.
 __global__ void build_lower_nodes(uint32_t n, const uint8_t* __restrict__ key_delta,
-        const float4* __restrict__ body_pos, const float* __restrict__ body_mass,
+        const float4* __restrict__ body_hi, const float4* __restrict__ body_lo,
         const float* __restrict__ open_sq_by_level, Counters* counters, Seed* seeds,
-        TreeNode* nodes, int32_t* root) {
+        TreeNode* nodes, NodeChildren* children, int32_t* root) {
     __shared__ TreeNode block_nodes[BLOCK_SIZE];
+    __shared__ NodeChildren block_children[BLOCK_SIZE];
     const int32_t lane = threadIdx.x % WARP_SIZE;
     const uint32_t lanes_before = (1u << lane) - 1;
     const int32_t first_body = blockIdx.x * blockDim.x + threadIdx.x - lane;
@@ -376,8 +447,9 @@ __global__ void build_lower_nodes(uint32_t n, const uint8_t* __restrict__ key_de
     const int32_t body = first_body + lane;
     const int32_t delta = delta_of(body);
     const int32_t delta_before = delta_of(first_body - 1);
-    const float4 pos = body <= last_body ? body_pos[body] : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const float mass = body <= last_body ? body_mass[body] : 0.0f;
+    const float4 zero = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float4 hi = body <= last_body ? body_hi[body] : zero;  // with the mass
+    const float4 lo = body <= last_body ? body_lo[body] : zero;
 
     // The node is local if it is within the warp's bodies: lanes l..r (l = -1, r = WARP_SIZE if
     // it reaches past them)
@@ -400,16 +472,18 @@ __global__ void build_lower_nodes(uint32_t n, const uint8_t* __restrict__ key_de
     // prefix is shortest
     int32_t left_split = 0, right_split = 0;
     int32_t left_delta = INT32_MAX, right_delta = INT32_MAX;
-    const float4 first_pos = shfl_pos(pos, max(l, 0));
-    float m = 0.0f, d_x = 0.0f, d_y = 0.0f;
+    const float4 first_hi = shfl_pos(hi, max(l, 0));
+    const float4 first_lo = shfl_pos(lo, max(l, 0));
+    float m = 0.0f, d_x = 0.0f, d_y = 0.0f, d_z = 0.0f;
     for (int32_t k = 0; k < WARP_SIZE; k++) {
         const int32_t delta_k = __shfl_sync(FULL_MASK, delta, k);
-        const float mass_k = __shfl_sync(FULL_MASK, mass, k);
-        const float4 pos_k = shfl_pos(pos, k);
+        const float4 hi_k = shfl_pos(hi, k);
+        const float4 lo_k = shfl_pos(lo, k);
         if (k >= l && k <= r) {
-            m += mass_k;
-            d_x += mass_k * ((pos_k.x - first_pos.x) + (pos_k.z - first_pos.z));
-            d_y += mass_k * ((pos_k.y - first_pos.y) + (pos_k.w - first_pos.w));
+            m += hi_k.w;
+            d_x += hi_k.w * ((hi_k.x - first_hi.x) + (lo_k.x - first_lo.x));
+            d_y += hi_k.w * ((hi_k.y - first_hi.y) + (lo_k.y - first_lo.y));
+            d_z += hi_k.w * ((hi_k.z - first_hi.z) + (lo_k.z - first_lo.z));
             if (k < lane && delta_k < left_delta) {
                 left_delta = delta_k;
                 left_split = k;
@@ -422,10 +496,41 @@ __global__ void build_lower_nodes(uint32_t n, const uint8_t* __restrict__ key_de
     }
     const int32_t left_child = l == lane ? ~body : first_body + left_split;
     const int32_t right_child = r == lane + 1 ? ~(body + 1) : first_body + right_split;
+    // A child is kept if it is a body or at a deeper level, else its children are adopted
+    const int32_t level = delta / 3;
+    const bool left_kept = left_child < 0 || left_delta / 3 > level;
+    const bool right_kept = right_child < 0 || right_delta / 3 > level;
+
+    // What the lane's node hands its parent if they are at the same level: its kept children, and
+    // the children of the others, which are at a deeper level (a node at its parent's level is a
+    // radix tree level into it at least, so its children at that level are the level's last)
     const int32_t left_grandchildren[2] = {__shfl_sync(FULL_MASK, left_child, left_split),
             __shfl_sync(FULL_MASK, right_child, left_split)};
     const int32_t right_grandchildren[2] = {__shfl_sync(FULL_MASK, left_child, right_split),
             __shfl_sync(FULL_MASK, right_child, right_split)};
+    int32_t adopted[MAX_ADOPTED] = {EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD};
+    int32_t adopted_count = 0;
+    if (left_kept) {
+        adopted[adopted_count++] = left_child;
+    }
+    else {
+        adopted[adopted_count++] = left_grandchildren[0];
+        adopted[adopted_count++] = left_grandchildren[1];
+    }
+    if (right_kept) {
+        adopted[adopted_count++] = right_child;
+    }
+    else {
+        adopted[adopted_count++] = right_grandchildren[0];
+        adopted[adopted_count++] = right_grandchildren[1];
+    }
+    // ... which the lane's octree node adopts from its children at its level
+    int32_t left_adopted[MAX_ADOPTED], right_adopted[MAX_ADOPTED];
+#pragma unroll
+    for (int32_t j = 0; j < MAX_ADOPTED; j++) {
+        left_adopted[j] = __shfl_sync(FULL_MASK, adopted[j], left_split);
+        right_adopted[j] = __shfl_sync(FULL_MASK, adopted[j], right_split);
+    }
 
     // The parent splits at the end with the longer common prefix
     const int32_t delta_end = __shfl_sync(FULL_MASK, delta, min(r, WARP_SIZE - 1));
@@ -442,41 +547,59 @@ __global__ void build_lower_nodes(uint32_t n, const uint8_t* __restrict__ key_de
                                    && leaf_parent_split >= 0;
 
     const bool is_root = first_body + l == 0 && first_body + r == last_body;
-    const int32_t level = delta / 2;
-    if (local && (is_root || level > max(delta_start, delta_end) / 2)) {
-        int32_t child[4] = {EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD};
+    if (local && (is_root || level > max(delta_start, delta_end) / 3)) {
+        int32_t child[MAX_CHILDREN];
+#pragma unroll
+        for (int32_t j = 0; j < MAX_CHILDREN; j++) {
+            child[j] = EMPTY_CHILD;
+        }
         int32_t k = 0;
-        if (left_child < 0 || left_delta / 2 > level) {
+        if (left_kept) {
             child[k++] = left_child;
         }
         else {
-            child[k++] = left_grandchildren[0];
-            child[k++] = left_grandchildren[1];
+#pragma unroll
+            for (int32_t j = 0; j < MAX_ADOPTED; j++) {
+                if (left_adopted[j] != EMPTY_CHILD) {
+                    child[k++] = left_adopted[j];
+                }
+            }
         }
-        if (right_child < 0 || right_delta / 2 > level) {
+        if (right_kept) {
             child[k++] = right_child;
         }
         else {
-            child[k++] = right_grandchildren[0];
-            child[k++] = right_grandchildren[1];
+#pragma unroll
+            for (int32_t j = 0; j < MAX_ADOPTED; j++) {
+                if (right_adopted[j] != EMPTY_CHILD) {
+                    child[k++] = right_adopted[j];
+                }
+            }
         }
-        block_nodes[threadIdx.x] = Device::quad_node(open_sq_by_level, first_body + l,
-                first_body + r, level, m, d_x, d_y, first_pos, child);
+        block_nodes[threadIdx.x] = Device::oct_node(open_sq_by_level, first_body + l,
+                first_body + r, level, m, d_x, d_y, d_z, first_hi, first_lo);
+        block_children[threadIdx.x] = Device::node_children(child);
         if (is_root) {
             *root = body;
         }
     }
-    // The warp's nodes are written together, which is much faster than each lane writing its own.
-    // The slots of nodes that aren't local quadtree nodes get junk, build_upper_nodes overwrites
-    // those it builds.
+    // The warp's nodes and children are written together, which is much faster than each lane
+    // writing its own. The slots of nodes that aren't local octree nodes get junk,
+    // build_upper_nodes overwrites those it builds.
     __syncwarp();
     const auto warp_nodes = reinterpret_cast<const float4*>(&block_nodes[threadIdx.x - lane]);
     const auto nodes_out = reinterpret_cast<float4*>(&nodes[first_body]);
+    const auto warp_children = reinterpret_cast<const int4*>(&block_children[threadIdx.x - lane]);
+    const auto children_out = reinterpret_cast<int4*>(&children[first_body]);
     constexpr int32_t NODE_FLOAT4S = sizeof(TreeNode) / sizeof(float4);
+    constexpr int32_t CHILDREN_INT4S = sizeof(NodeChildren) / sizeof(int4);
     // The last lane's node always reaches past the warp's bodies
     const int32_t node_count = min(static_cast<int32_t>(WARP_SIZE) - 1, last_body - first_body);
     for (int32_t k = lane; k < node_count * NODE_FLOAT4S; k += WARP_SIZE) {
         nodes_out[k] = warp_nodes[k];
+    }
+    for (int32_t k = lane; k < node_count * CHILDREN_INT4S; k += WARP_SIZE) {
+        children_out[k] = warp_children[k];
     }
 
     const bool leaf_seed = body <= last_body && !leaf_parent_local;
@@ -489,13 +612,18 @@ __global__ void build_lower_nodes(uint32_t n, const uint8_t* __restrict__ key_de
     }
     seed_at = __shfl_sync(FULL_MASK, seed_at, 0);
     if (leaf_seed) {
-        seeds[seed_at + __popc(leaf_seeds & lanes_before)] =
-                Seed{{~body, INT32_MAX, {EMPTY_CHILD, EMPTY_CHILD}, mass, 0.0f, 0.0f}, body, body};
+        seeds[seed_at + __popc(leaf_seeds & lanes_before)] = Seed{
+                .arrival = {.node = ~body, .delta = INT32_MAX,
+                        .child = {EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD},
+                        .mass = hi.w},
+                .first = body, .last = body};
     }
     if (node_seed) {
-        seeds[seed_at + __popc(leaf_seeds) + __popc(node_seeds & lanes_before)] =
-                Seed{{body, delta, {left_child, right_child}, m, d_x, d_y}, first_body + l,
-                        first_body + r};
+        seeds[seed_at + __popc(leaf_seeds) + __popc(node_seeds & lanes_before)] = Seed{
+                .arrival = {.node = body, .delta = delta,
+                        .child = {adopted[0], adopted[1], adopted[2], adopted[3]}, .mass = m,
+                        .d_x = d_x, .d_y = d_y, .d_z = d_z},
+                .first = first_body + l, .last = first_body + r};
     }
 }
 
@@ -503,9 +631,10 @@ __global__ void build_lower_nodes(uint32_t n, const uint8_t* __restrict__ key_de
 // child to reach a parent completes it from what the first one left there (Apetrei, "Fast and
 // Simple Agglomerative LBVH Construction", 2014)
 __global__ void build_upper_nodes(uint32_t n, const uint8_t* __restrict__ key_delta,
-        const float4* __restrict__ body_pos, const float* __restrict__ open_sq_by_level,
-        const Counters* __restrict__ counters, const Seed* __restrict__ seeds, Arrival* arrivals,
-        int32_t* merge_bound, TreeNode* nodes, int32_t* root) {
+        const float4* __restrict__ body_hi, const float4* __restrict__ body_lo,
+        const float* __restrict__ open_sq_by_level, const Counters* __restrict__ counters,
+        const Seed* __restrict__ seeds, Arrival* arrivals, int32_t* merge_bound, TreeNode* nodes,
+        NodeChildren* children, int32_t* root) {
     const uint32_t s = blockIdx.x * blockDim.x + threadIdx.x;
     if (s >= counters->seed_count) {
         return;
@@ -537,35 +666,49 @@ __global__ void build_upper_nodes(uint32_t n, const uint8_t* __restrict__ key_de
         const Arrival& right = is_left_child ? sibling : own;
 
         // The right child's moment is relative to its own first body
-        const float4 first_pos = body_pos[l];
-        const float4 split_pos = body_pos[parent + 1];
-        Arrival completed;
-        completed.node = parent;
-        completed.delta = parent_delta;
-        completed.child[0] = left.node;
-        completed.child[1] = right.node;
-        completed.mass = left.mass + right.mass;
+        const float4 first_hi = body_hi[l];
+        const float4 first_lo = body_lo[l];
+        const float4 split_hi = body_hi[parent + 1];
+        const float4 split_lo = body_lo[parent + 1];
+        Arrival completed{.node = parent, .delta = parent_delta, .mass = left.mass + right.mass};
         completed.d_x = left.d_x + right.d_x
-                        + right.mass * ((split_pos.x - first_pos.x) + (split_pos.z - first_pos.z));
+                        + right.mass * ((split_hi.x - first_hi.x) + (split_lo.x - first_lo.x));
         completed.d_y = left.d_y + right.d_y
-                        + right.mass * ((split_pos.y - first_pos.y) + (split_pos.w - first_pos.w));
+                        + right.mass * ((split_hi.y - first_hi.y) + (split_lo.y - first_lo.y));
+        completed.d_z = left.d_z + right.d_z
+                        + right.mass * ((split_hi.z - first_hi.z) + (split_lo.z - first_lo.z));
 
-        const bool is_root = l == 0 && r == last_body;
-        const int32_t level = parent_delta / 2;
-        if (is_root || level > key_delta[parent_is_right(l, r) ? r : l - 1] / 2) {
-            int32_t child[4] = {EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD};
-            int32_t k = 0;
-            for (const Arrival* c : {&left, &right}) {
-                if (c->node < 0 || c->delta / 2 > level) {
-                    child[k++] = c->node;
-                }
-                else {
-                    child[k++] = c->child[0];
-                    child[k++] = c->child[1];
+        // Its children if it is an octree node: the kept ones, and what the others hand over. If
+        // it is at its parent's level, there are at most MAX_ADOPTED, which it hands over in turn.
+        const int32_t level = parent_delta / 3;
+        int32_t child[MAX_CHILDREN];
+#pragma unroll
+        for (int32_t j = 0; j < MAX_CHILDREN; j++) {
+            child[j] = EMPTY_CHILD;
+        }
+        int32_t k = 0;
+        for (const Arrival* c : {&left, &right}) {
+            if (c->node < 0 || c->delta / 3 > level) {
+                child[k++] = c->node;
+            }
+            else {
+                for (int32_t j = 0; j < MAX_ADOPTED; j++) {
+                    if (c->child[j] != EMPTY_CHILD) {
+                        child[k++] = c->child[j];
+                    }
                 }
             }
-            nodes[parent] = Device::quad_node(open_sq_by_level, l, r, level, completed.mass,
-                    completed.d_x, completed.d_y, first_pos, child);
+        }
+#pragma unroll
+        for (int32_t j = 0; j < MAX_ADOPTED; j++) {
+            completed.child[j] = child[j];
+        }
+
+        const bool is_root = l == 0 && r == last_body;
+        if (is_root || level > key_delta[parent_is_right(l, r) ? r : l - 1] / 3) {
+            nodes[parent] = Device::oct_node(open_sq_by_level, l, r, level, completed.mass,
+                    completed.d_x, completed.d_y, completed.d_z, first_hi, first_lo);
+            children[parent] = Device::node_children(child);
         }
         if (is_root) {
             *root = parent;
@@ -582,20 +725,20 @@ __global__ void build_upper_nodes(uint32_t n, const uint8_t* __restrict__ key_de
 // in shared memory, and the whole warp evaluates the buffer once it fills up. Finally every lane
 // integrates its body, and stages it for the copy to the host if pos_out is given.
 __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
-        compute_forces(const TreeNode* __restrict__ nodes, const float4* __restrict__ body_pos,
-                const float* __restrict__ body_mass, const Frame* __restrict__ frame,
+        compute_forces(const TreeNode* __restrict__ nodes,
+                const NodeChildren* __restrict__ children, const float4* __restrict__ body_hi,
+                const float4* __restrict__ body_lo, const Frame* __restrict__ frame,
                 const int32_t* __restrict__ root, const uint32_t* __restrict__ id, uint32_t n,
                 double kick, double drift, bool retry_pass, Counters* counters,
-                uint32_t* retry_bodies, int32_t* stacks, double2* pos, double2* vel,
-                double2* pos_out, double2* vel_out) {
-    __shared__ float4 interaction_pos[FORCE_WARPS][INTERACTION_CAPACITY];
-    __shared__ float interaction_mass[FORCE_WARPS][INTERACTION_CAPACITY];
+                uint32_t* retry_bodies, int32_t* stacks, double3* pos, double3* vel,
+                double3* pos_out, double3* vel_out) {
+    // Positions relative to the group's first body, and masses
+    __shared__ float4 interaction_list[FORCE_WARPS][INTERACTION_CAPACITY];
     __shared__ int32_t shared_stacks[FORCE_WARPS][SHARED_STACK_CAPACITY];
     const uint32_t lane = threadIdx.x % WARP_SIZE;
     const uint32_t warp = threadIdx.x / WARP_SIZE;
     const uint32_t lanes_before = (1u << lane) - 1;
-    float4* const list_pos = interaction_pos[warp];
-    float* const list_mass = interaction_mass[warp];
+    float4* const list = interaction_list[warp];
     int32_t* const global_stack = stacks + (blockIdx.x * FORCE_WARPS + warp) * STACK_CAPACITY;
 
     const float softening_sq = frame->softening_sq;
@@ -621,27 +764,36 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         const int32_t last = retry_pass ? first : min(first + WARP_SIZE, n) - 1;
         // Lanes past the last body repeat it
         const int32_t body = min(first + static_cast<int32_t>(lane), last);
-        const float4 b = body_pos[body];
+        const float4 b_hi = body_hi[body];
+        const float4 b_lo = body_lo[body];
 
-        // Group bounding box, relative to the first body to keep it exact
-        const float ref_x_hi = __shfl_sync(FULL_MASK, b.x, 0);
-        const float ref_y_hi = __shfl_sync(FULL_MASK, b.y, 0);
-        const float ref_x_lo = __shfl_sync(FULL_MASK, b.z, 0);
-        const float ref_y_lo = __shfl_sync(FULL_MASK, b.w, 0);
-        const float rel_x = (b.x - ref_x_hi) + (b.z - ref_x_lo);
-        const float rel_y = (b.y - ref_y_hi) + (b.w - ref_y_lo);
+        // The group's bounding box, and its bodies and interactions, relative to its first body:
+        // in single precision relative to the group's size
+        const float ref_x_hi = __shfl_sync(FULL_MASK, b_hi.x, 0);
+        const float ref_y_hi = __shfl_sync(FULL_MASK, b_hi.y, 0);
+        const float ref_z_hi = __shfl_sync(FULL_MASK, b_hi.z, 0);
+        const float ref_x_lo = __shfl_sync(FULL_MASK, b_lo.x, 0);
+        const float ref_y_lo = __shfl_sync(FULL_MASK, b_lo.y, 0);
+        const float ref_z_lo = __shfl_sync(FULL_MASK, b_lo.z, 0);
+        const float rel_x = (b_hi.x - ref_x_hi) + (b_lo.x - ref_x_lo);
+        const float rel_y = (b_hi.y - ref_y_hi) + (b_lo.y - ref_y_lo);
+        const float rel_z = (b_hi.z - ref_z_hi) + (b_lo.z - ref_z_lo);
         const auto min_op = [](float a, float b) { return fminf(a, b); };
         const auto max_op = [](float a, float b) { return fmaxf(a, b); };
         const float box_min_x = Device::warp_reduce(rel_x, min_op);
         const float box_max_x = Device::warp_reduce(rel_x, max_op);
         const float box_min_y = Device::warp_reduce(rel_y, min_op);
         const float box_max_y = Device::warp_reduce(rel_y, max_op);
+        const float box_min_z = Device::warp_reduce(rel_z, min_op);
+        const float box_max_z = Device::warp_reduce(rel_z, max_op);
         const float box_center_x = 0.5f * (box_min_x + box_max_x);
         const float box_center_y = 0.5f * (box_min_y + box_max_y);
+        const float box_center_z = 0.5f * (box_min_z + box_max_z);
         const float box_half_x = 0.5f * (box_max_x - box_min_x);
         const float box_half_y = 0.5f * (box_max_y - box_min_y);
+        const float box_half_z = 0.5f * (box_max_z - box_min_z);
 
-        Device::KahanSum acc_x, acc_y;
+        Device::KahanSum acc_x, acc_y, acc_z;
         int32_t* stack = shared_stacks[warp];
         int32_t stack_capacity = SHARED_STACK_CAPACITY;
         int32_t stack_size = 0;
@@ -657,8 +809,8 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
 
         while (stack_size > 0 && interactions <= abandon_at) {
             const int32_t popped = min(stack_size, static_cast<int32_t>(WARP_SIZE));
-            // Every popped node pushes at most 4 children
-            if (stack_size + 3 * popped > stack_capacity) {
+            // Every popped node pushes at most MAX_CHILDREN children
+            if (stack_size + (MAX_CHILDREN - 1) * popped > stack_capacity) {
                 for (int32_t k = lane; k < stack_size; k += WARP_SIZE) {
                     global_stack[k] = stack[k];
                 }
@@ -674,25 +826,29 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
             __syncwarp();  // the pushes below overwrite the popped items
             bool accept = item < 0 && item != EMPTY_CHILD;
             bool open = item >= 0;
-            TreeNode t;
-            t.first = 0;
-            t.last = -1;
-            t.child = make_int4(EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD);
+            // The item's center of mass and mass, and a node's opening distance and bodies
+            float4 com_hi = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            float4 com_lo = com_hi;
+            int32_t item_first = 0, item_last = -1;
             if (open) {
-                t = nodes[item];
+                const TreeNode t = nodes[item];
+                com_hi = t.com_hi;
+                com_lo = t.com_lo;
+                item_first = t.first;
+                item_last = t.last;
             }
             else if (accept) {
-                t.com = body_pos[~item];
-                t.mass = body_mass[~item];
+                com_hi = body_hi[~item];
+                com_lo = body_lo[~item];
             }
-            const float dx = fmaxf(
-                    fabsf((t.com.x - ref_x_hi) + (t.com.z - ref_x_lo) - box_center_x) - box_half_x,
-                    0.0f);
-            const float dy = fmaxf(
-                    fabsf((t.com.y - ref_y_hi) + (t.com.w - ref_y_lo) - box_center_y) - box_half_y,
-                    0.0f);
-            const bool disjoint = t.last < first || t.first > last;
-            if (open && disjoint && dx * dx + dy * dy > t.open_sq) {
+            const float item_x = (com_hi.x - ref_x_hi) + (com_lo.x - ref_x_lo);
+            const float item_y = (com_hi.y - ref_y_hi) + (com_lo.y - ref_y_lo);
+            const float item_z = (com_hi.z - ref_z_hi) + (com_lo.z - ref_z_lo);
+            const float dx = fmaxf(fabsf(item_x - box_center_x) - box_half_x, 0.0f);
+            const float dy = fmaxf(fabsf(item_y - box_center_y) - box_half_y, 0.0f);
+            const float dz = fmaxf(fabsf(item_z - box_center_z) - box_half_z, 0.0f);
+            const bool disjoint = item_last < first || item_first > last;
+            if (open && disjoint && dx * dx + dy * dy + dz * dz > com_lo.w) {
                 accept = true;
                 open = false;
             }
@@ -702,38 +858,50 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
             const uint32_t accepted = __ballot_sync(FULL_MASK, accept);
             if (accept) {
                 const int32_t list_at = list_size + __popc(accepted & lanes_before);
-                list_pos[list_at] = t.com;
-                list_mass[list_at] = t.mass;
+                list[list_at] = make_float4(item_x, item_y, item_z, com_hi.w);
             }
             list_size += __popc(accepted);
             interactions += __popc(accepted);
 
-            const int4 c = t.child;
-            const uint32_t push_count = open ? (c.x != EMPTY_CHILD) + (c.y != EMPTY_CHILD)
-                                                       + (c.z != EMPTY_CHILD) + (c.w != EMPTY_CHILD)
-                                             : 0;
-            // push_count is 0, 2, 3 or 4, sum its bits across the warp
+            int4 children_lo = make_int4(EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD, EMPTY_CHILD);
+            int4 children_hi = children_lo;
+            if (open) {
+                const NodeChildren c = children[item];
+                children_lo = c.lo;
+                children_hi = c.hi;
+            }
+            const uint32_t push_count =
+                    open ? (children_lo.x != EMPTY_CHILD) + (children_lo.y != EMPTY_CHILD)
+                                   + (children_lo.z != EMPTY_CHILD) + (children_lo.w != EMPTY_CHILD)
+                                   + (children_hi.x != EMPTY_CHILD) + (children_hi.y != EMPTY_CHILD)
+                                   + (children_hi.z != EMPTY_CHILD) + (children_hi.w != EMPTY_CHILD)
+                         : 0;
+            // push_count is 0 or 2 to 8, sum its bits across the warp
             const uint32_t pushes_1 = __ballot_sync(FULL_MASK, push_count & 1);
             const uint32_t pushes_2 = __ballot_sync(FULL_MASK, push_count & 2);
             const uint32_t pushes_4 = __ballot_sync(FULL_MASK, push_count & 4);
+            const uint32_t pushes_8 = __ballot_sync(FULL_MASK, push_count & 8);
             if (open) {
                 int32_t* const push_at = stack + stack_size + __popc(pushes_1 & lanes_before)
                                          + 2 * __popc(pushes_2 & lanes_before)
-                                         + 4 * __popc(pushes_4 & lanes_before);
-                push_at[0] = c.x;
-                push_at[1] = c.y;
-                if (push_count > 2) {
-                    push_at[2] = c.z;
-                }
-                if (push_count > 3) {
-                    push_at[3] = c.w;
+                                         + 4 * __popc(pushes_4 & lanes_before)
+                                         + 8 * __popc(pushes_8 & lanes_before);
+                const int32_t child[MAX_CHILDREN] = {children_lo.x, children_lo.y, children_lo.z,
+                        children_lo.w, children_hi.x, children_hi.y, children_hi.z, children_hi.w};
+#pragma unroll
+                for (int32_t j = 0; j < MAX_CHILDREN; j++) {
+                    if (j < static_cast<int32_t>(push_count)) {
+                        push_at[j] = child[j];
+                    }
                 }
             }
-            stack_size += __popc(pushes_1) + 2 * __popc(pushes_2) + 4 * __popc(pushes_4);
+            stack_size += __popc(pushes_1) + 2 * __popc(pushes_2) + 4 * __popc(pushes_4)
+                          + 8 * __popc(pushes_8);
             __syncwarp();
 
             if (list_size >= INTERACTION_BATCH) {
-                Device::interact(list_pos, list_mass, list_size, b, softening_sq, acc_x, acc_y);
+                Device::interact(list, list_size, rel_x, rel_y, rel_z, softening_sq, acc_x, acc_y,
+                        acc_z);
                 list_size = 0;
                 __syncwarp();
             }
@@ -752,18 +920,21 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         }
         warp_interactions += interactions;
         warp_groups++;
-        Device::interact(list_pos, list_mass, list_size, b, softening_sq, acc_x, acc_y);
+        Device::interact(list, list_size, rel_x, rel_y, rel_z, softening_sq, acc_x, acc_y, acc_z);
         __syncwarp();
 
         using Bits = unsigned long long;
-        Bits x_min = UINT64_MAX, x_max = 0, y_min = UINT64_MAX, y_max = 0;
+        Bits x_min = UINT64_MAX, x_max = 0, y_min = UINT64_MAX, y_max = 0, z_min = UINT64_MAX,
+             z_max = 0;
         if (first + static_cast<int32_t>(lane) <= last) {
-            double2 v = vel[body];
-            double2 x = pos[body];
+            double3 v = vel[body];
+            double3 x = pos[body];
             v.x += acc_x.value() * acc_kick;
             v.y += acc_y.value() * acc_kick;
+            v.z += acc_z.value() * acc_kick;
             x.x += v.x * drift;
             x.y += v.y * drift;
+            x.z += v.z * drift;
             vel[body] = v;
             pos[body] = x;
             if (pos_out) {
@@ -772,6 +943,7 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
             }
             x_min = x_max = Device::ordered(x.x);
             y_min = y_max = Device::ordered(x.y);
+            z_min = z_max = Device::ordered(x.z);
         }
         // Bounding box for the next iteration
         const auto bits_min = [](Bits a, Bits b) { return min(a, b); };
@@ -780,11 +952,15 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         x_max = Device::warp_reduce(x_max, bits_max);
         y_min = Device::warp_reduce(y_min, bits_min);
         y_max = Device::warp_reduce(y_max, bits_max);
+        z_min = Device::warp_reduce(z_min, bits_min);
+        z_max = Device::warp_reduce(z_max, bits_max);
         if (lane == 0) {
             atomicMin(&counters->bounds[0], x_min);
             atomicMax(&counters->bounds[1], x_max);
             atomicMin(&counters->bounds[2], y_min);
             atomicMax(&counters->bounds[3], y_max);
+            atomicMin(&counters->bounds[4], z_min);
+            atomicMax(&counters->bounds[5], z_max);
         }
     }
     // Retried bodies are cheaper than groups, they would lower the bar
@@ -795,8 +971,8 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
 }
 
 // Scatters the sorted bodies back to their original order for the copy to the host
-__global__ void unsort_bodies(const double2* __restrict__ pos, const double2* __restrict__ vel,
-        const uint32_t* __restrict__ id, uint32_t n, double2* pos_out, double2* vel_out) {
+__global__ void unsort_bodies(const double3* __restrict__ pos, const double3* __restrict__ vel,
+        const uint32_t* __restrict__ id, uint32_t n, double3* pos_out, double3* vel_out) {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) {
         const uint32_t dst = id[i];
@@ -811,6 +987,10 @@ __global__ void unsort_bodies(const double2* __restrict__ pos, const double2* __
 // Host side
 // ===========================================================================
 
+// Device memory: 465 bytes per body. The bodies take 160 (in Hilbert order, in the previous order
+// and staged for the copy back), the sort 24 (and CUB's temporary storage), two-float positions
+// 32, the tree 80 (nodes and their children), its build 165 (seeds, arrivals, prefix lengths and
+// merge bounds) and the retried bodies 4. The traversal stacks add 32 KB per resident warp.
 void BarnesHutCuda::init_device_resources() {
     const auto alloc = [](auto*& ptr, size_t count) {
         CUDA_CHECK(cudaMalloc(&ptr, sizeof(*ptr) * std::max<size_t>(count, 1)));
@@ -844,12 +1024,14 @@ void BarnesHutCuda::init_device_resources() {
     alloc(keys_alt_d, n);
     alloc(order_d, n);
     alloc(order_alt_d, n);
-    alloc(body_pos_d, n);
+    alloc(body_hi_d, n);
+    alloc(body_lo_d, n);
     alloc(key_delta_d, n);
     alloc(seeds_d, n);
     alloc(arrivals_d, 2 * static_cast<size_t>(n));
     alloc(merge_bound_d, n);
     alloc(nodes_d, n);
+    alloc(children_d, n);
     alloc(root_d, 1);
     alloc(open_sq_by_level_d, MAX_TREE_DEPTH);
     alloc(frame_d, 1);
@@ -862,23 +1044,25 @@ void BarnesHutCuda::init_device_resources() {
             order_d, order_alt_d, n, 0, KEY_BITS));
     CUDA_CHECK(cudaMalloc(&sort_temp_d, sort_temp_bytes));
 
-    // Nodes of level l have cells of side 2^-l, levels past KEY_BITS / 2 only split equal keys
+    // Nodes of level l have cells of side 2^-l, levels past AXIS_BITS only split equal keys
     float open_sq_by_level[MAX_TREE_DEPTH];
     for (int32_t level = 0; level < MAX_TREE_DEPTH; level++) {
-        const double open_sq = std::ldexp(inv_theta_sq, -2 * std::min(level, KEY_BITS / 2));
+        const double open_sq = std::ldexp(inv_theta_sq, -2 * std::min(level, AXIS_BITS));
         open_sq_by_level[level] = static_cast<float>(std::min<double>(open_sq, FLT_MAX));
     }
     CUDA_CHECK(cudaMemcpy(open_sq_by_level_d, open_sq_by_level, sizeof(open_sq_by_level),
             cudaMemcpyHostToDevice));
 
     // compute_forces collects the bounding box for the next iteration, the first one's is set here
-    Counters counters{.bounds = {UINT64_MAX, 0, UINT64_MAX, 0}};
+    Counters counters{.bounds = {UINT64_MAX, 0, UINT64_MAX, 0, UINT64_MAX, 0}};
     for (uint64_t i = 0; i < bodies.n; i++) {
         const auto& p = bodies.pos(i);
         counters.bounds[0] = std::min(counters.bounds[0], Device::ordered(p.x));
         counters.bounds[1] = std::max(counters.bounds[1], Device::ordered(p.x));
         counters.bounds[2] = std::min(counters.bounds[2], Device::ordered(p.y));
         counters.bounds[3] = std::max(counters.bounds[3], Device::ordered(p.y));
+        counters.bounds[4] = std::min(counters.bounds[4], Device::ordered(p.z));
+        counters.bounds[5] = std::max(counters.bounds[5], Device::ordered(p.z));
     }
     CUDA_CHECK(cudaMemcpy(counters_d, &counters, sizeof(Counters), cudaMemcpyHostToDevice));
 
@@ -894,8 +1078,8 @@ void BarnesHutCuda::init_device_resources() {
         mass[i] = static_cast<float>(bodies.mass(i) / total_mass);
         id[i] = i;
     }
-    CUDA_CHECK(cudaMemcpy(pos_d, bodies.pos_data(), sizeof(double2) * n, cudaMemcpyHostToDevice));
-    CUDA_CHECK(cudaMemcpy(vel_d, bodies.vel_data(), sizeof(double2) * n, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(pos_d, bodies.pos_data(), sizeof(double3) * n, cudaMemcpyHostToDevice));
+    CUDA_CHECK(cudaMemcpy(vel_d, bodies.vel_data(), sizeof(double3) * n, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(mass_d, mass.data(), sizeof(float) * n, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(id_d, id.data(), sizeof(uint32_t) * n, cudaMemcpyHostToDevice));
 
@@ -904,9 +1088,9 @@ void BarnesHutCuda::init_device_resources() {
     }
     // Page-locked `bodies` lets the copies back run alongside the simulation
     host_bodies_pinned =
-            cudaHostRegister(bodies.pos_data(), sizeof(double2) * n, cudaHostRegisterDefault)
+            cudaHostRegister(bodies.pos_data(), sizeof(double3) * n, cudaHostRegisterDefault)
                     == cudaSuccess
-            && cudaHostRegister(bodies.vel_data(), sizeof(double2) * n, cudaHostRegisterDefault)
+            && cudaHostRegister(bodies.vel_data(), sizeof(double3) * n, cudaHostRegisterDefault)
                        == cudaSuccess;
     if (!host_bodies_pinned) {
         Log::warning("Could not page-lock the bodies, copying them back will stall the GPU");
@@ -929,9 +1113,9 @@ void BarnesHutCuda::release_device_resources() {
     }
     for (void* ptr : std::initializer_list<void*>{pos_d, vel_d, mass_d, id_d, pos_alt_d, vel_alt_d,
                  mass_alt_d, id_alt_d, keys_d, keys_alt_d, order_d, order_alt_d, sort_temp_d,
-                 body_pos_d, key_delta_d, seeds_d, arrivals_d, merge_bound_d, nodes_d, root_d,
-                 open_sq_by_level_d, frame_d, counters_d, retry_bodies_d, stacks_d, pos_out_d,
-                 vel_out_d}) {
+                 body_hi_d, body_lo_d, key_delta_d, seeds_d, arrivals_d, merge_bound_d, nodes_d,
+                 children_d, root_d, open_sq_by_level_d, frame_d, counters_d, retry_bodies_d,
+                 stacks_d, pos_out_d, vel_out_d}) {
         if (ptr) {
             check(cudaFree(ptr));
         }
@@ -963,27 +1147,27 @@ void BarnesHutCuda::step(double kick, double drift) {
     CUDA_CHECK(cub::DeviceRadixSort::SortPairs(sort_temp_d, sort_temp_bytes, keys_d, keys_alt_d,
             order_d, order_alt_d, n, 0, KEY_BITS, stream));
     Kernel::reorder_bodies<<<grid, BLOCK_SIZE, 0, stream>>>(order_alt_d, keys_alt_d, frame_d, n,
-            pos_d, vel_d, mass_d, id_d, pos_alt_d, vel_alt_d, mass_alt_d, id_alt_d, body_pos_d,
-            key_delta_d, merge_bound_d);
+            pos_d, vel_d, mass_d, id_d, pos_alt_d, vel_alt_d, mass_alt_d, id_alt_d, body_hi_d,
+            body_lo_d, key_delta_d, merge_bound_d);
     std::swap(pos_d, pos_alt_d);
     std::swap(vel_d, vel_alt_d);
     std::swap(mass_d, mass_alt_d);
     std::swap(id_d, id_alt_d);
 
     if (n > 1) {
-        Kernel::build_lower_nodes<<<grid, BLOCK_SIZE, 0, stream>>>(n, key_delta_d, body_pos_d,
-                mass_d, open_sq_by_level_d, counters_d, seeds_d, nodes_d, root_d);
-        Kernel::build_upper_nodes<<<grid, BLOCK_SIZE, 0, stream>>>(n, key_delta_d, body_pos_d,
-                open_sq_by_level_d, counters_d, seeds_d, arrivals_d, merge_bound_d, nodes_d,
-                root_d);
+        Kernel::build_lower_nodes<<<grid, BLOCK_SIZE, 0, stream>>>(n, key_delta_d, body_hi_d,
+                body_lo_d, open_sq_by_level_d, counters_d, seeds_d, nodes_d, children_d, root_d);
+        Kernel::build_upper_nodes<<<grid, BLOCK_SIZE, 0, stream>>>(n, key_delta_d, body_hi_d,
+                body_lo_d, open_sq_by_level_d, counters_d, seeds_d, arrivals_d, merge_bound_d,
+                nodes_d, children_d, root_d);
     }
     // Stage the bodies for the copy to the host, unless the previous copy is still in flight
     const bool copy = cudaEventQuery(copy_done) == cudaSuccess;
     for (const bool retry_pass : {false, true}) {
         Kernel::compute_forces<<<force_blocks, FORCE_WARPS * WARP_SIZE, 0, stream>>>(nodes_d,
-                body_pos_d, mass_d, frame_d, root_d, id_d, n, kick, drift, retry_pass,
-                counters_d, retry_bodies_d, stacks_d, pos_d, vel_d, copy ? pos_out_d : nullptr,
-                copy ? vel_out_d : nullptr);
+                children_d, body_hi_d, body_lo_d, frame_d, root_d, id_d, n, kick, drift,
+                retry_pass, counters_d, retry_bodies_d, stacks_d, pos_d, vel_d,
+                copy ? pos_out_d : nullptr, copy ? vel_out_d : nullptr);
     }
     CUDA_CHECK(cudaGetLastError());
     if (copy) {
@@ -1002,9 +1186,9 @@ void BarnesHutCuda::step(double kick, double drift) {
 void BarnesHutCuda::copy_bodies_to_host_async() {
     CUDA_CHECK(cudaEventRecord(copy_done, stream));
     CUDA_CHECK(cudaStreamWaitEvent(copy_stream, copy_done));
-    CUDA_CHECK(cudaMemcpyAsync(bodies.pos_data(), pos_out_d, sizeof(double2) * n,
+    CUDA_CHECK(cudaMemcpyAsync(bodies.pos_data(), pos_out_d, sizeof(double3) * n,
             cudaMemcpyDeviceToHost, copy_stream));
-    CUDA_CHECK(cudaMemcpyAsync(bodies.vel_data(), vel_out_d, sizeof(double2) * n,
+    CUDA_CHECK(cudaMemcpyAsync(bodies.vel_data(), vel_out_d, sizeof(double3) * n,
             cudaMemcpyDeviceToHost, copy_stream));
     CUDA_CHECK(cudaEventRecord(copy_done, copy_stream));
 }
@@ -1024,9 +1208,9 @@ void BarnesHutCuda::sync_bodies_to_host() {
     Kernel::unsort_bodies<<<(n + BLOCK_SIZE - 1) / BLOCK_SIZE, BLOCK_SIZE, 0, stream>>>(pos_d,
             vel_d, id_d, n, pos_out_d, vel_out_d);
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaMemcpyAsync(bodies.pos_data(), pos_out_d, sizeof(double2) * n,
+    CUDA_CHECK(cudaMemcpyAsync(bodies.pos_data(), pos_out_d, sizeof(double3) * n,
             cudaMemcpyDeviceToHost, stream));
-    CUDA_CHECK(cudaMemcpyAsync(bodies.vel_data(), vel_out_d, sizeof(double2) * n,
+    CUDA_CHECK(cudaMemcpyAsync(bodies.vel_data(), vel_out_d, sizeof(double3) * n,
             cudaMemcpyDeviceToHost, stream));
     CUDA_CHECK(cudaStreamSynchronize(stream));
 }

@@ -17,7 +17,7 @@
 #endif
 
 using SimType = Config::Simulation::SimType;
-using Vector = sf::Vector2<double>;
+using Vector = sf::Vector3<double>;
 using json = nlohmann::ordered_json;
 
 
@@ -161,11 +161,12 @@ json measure_speed(const Config::Simulation& cfg, const Bodies& initial, double 
 json measure_accuracy(const Config::Simulation& cfg, const Bodies& initial, uint64_t samples) {
     Vector min = initial.pos(0), max = initial.pos(0);
     for (uint64_t i = 1; i < initial.n; i++) {
-        min = {std::min(min.x, initial.pos(i).x), std::min(min.y, initial.pos(i).y)};
-        max = {std::max(max.x, initial.pos(i).x), std::max(max.y, initial.pos(i).y)};
+        const Vector& p = initial.pos(i);
+        min = {std::min(min.x, p.x), std::min(min.y, p.y), std::min(min.z, p.z)};
+        max = {std::max(max.x, p.x), std::max(max.y, p.y), std::max(max.z, p.z)};
     }
-    const double max_displacement =
-            MAX_DISPLACEMENT_FRACTION * std::max(max.x - min.x, max.y - min.y);
+    const double max_displacement = MAX_DISPLACEMENT_FRACTION
+                                    * std::max({max.x - min.x, max.y - min.y, max.z - min.z});
 
     // A displacement is half the timestep squared times the acceleration: the first step measures
     // the largest acceleration, and its timestep shrinks until no body moves too far

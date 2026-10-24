@@ -8,7 +8,7 @@
 
 
 // Barnes-Hut on the CPU, along the lines of BarnesHutCuda: every step sorts the bodies along a
-// Hilbert curve, builds the quadtree from their sorted keys, and lets groups of consecutive bodies
+// Hilbert curve, builds the octree from their sorted keys, and lets groups of consecutive bodies
 // walk it together. The simulation thread and `threads` - 1 workers share each part of a step.
 class BarnesHut : public Simulation {
 public:
@@ -16,13 +16,13 @@ public:
     ~BarnesHut() override;
 
 private:
-    // Quadtree node of the sorted bodies first..last - 1
+    // Octree node of the sorted bodies first..last - 1
     struct Node {
-        double com_x, com_y;  // center of mass
+        double com_x, com_y, com_z;  // center of mass
         double mass;
         double open_sq;  // squared distance (in root cells) from which it stands in for its bodies
         uint32_t first, last;
-        int32_t child[4];  // -1: none, a leaf has none
+        int32_t child[8];  // -1: none, a leaf has none
     };
     // Bodies first..last - 1, whose subtree a thread builds from nodes[node]
     struct Subtree {
@@ -30,10 +30,10 @@ private:
         int32_t node;
     };
     struct alignas(64) Bounds {
-        double min_x, max_x, min_y, max_y;
+        double min_x, max_x, min_y, max_y, min_z, max_z;
     };
     struct alignas(64) Interactions {  // per thread, so on separate cache lines
-        std::vector<double> x, y, mass;
+        std::vector<double> x, y, z, mass;
     };
     struct SortItem {
         uint64_t key;
@@ -50,16 +50,16 @@ private:
     std::exception_ptr task_error;
     std::atomic<uint32_t> next_item;  // work items handed out to the threads one by one
 
-    // Root cell: the square around the bodies' bounding box, which the previous step collected
+    // Root cell: the cube around the bodies' bounding box, which the previous step collected
     Bounds bounds{};
     bool bounds_known = false;
     std::vector<Bounds> thread_bounds;
-    double root_x = 0.0, root_y = 0.0, root_size = 1.0;
+    double root_x = 0.0, root_y = 0.0, root_z = 0.0, root_size = 1.0;
 
     // Bodies in Hilbert order: their index in `bodies`, key, position and mass
     std::vector<uint32_t> order;
     std::vector<uint64_t> keys;
-    std::vector<sf::Vector2<double>> sorted_pos;
+    std::vector<sf::Vector3<double>> sorted_pos;
     std::vector<double> sorted_mass;
     // Sort: the bodies go to one bucket per thread, of the keys between two splitters
     std::vector<uint64_t> splitters;  // per thread, the same

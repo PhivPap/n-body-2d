@@ -760,12 +760,19 @@ struct Golden {
 // bodies, counted by distance, include Uranus, which the generator orders by semi-major axis.
 void test_golden(const char* csv_path) {
     const Bodies bodies = IO::parse_csv(csv_path, false);
+    // In the x-y plane, as the view shows them
+    std::vector<Vec> positions, velocities;
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        positions.emplace_back(bodies.pos(i).x, bodies.pos(i).y);
+        velocities.emplace_back(bodies.vel(i).x, bodies.vel(i).y);
+    }
+    const Vec* const pos = positions.data();
+    const Vec* const vel = velocities.data();
     using namespace Constants::Graphics;
     const std::vector<uint32_t> named = find_named_bodies(bodies, NAMED_GROUP_MAX_SIZE,
             NAMED_SEQUENCE_MAX_SIZE, NAMED_BODIES_MAX);
     CHECK(named.size() == 44);
-    const std::vector<int32_t> primaries =
-            Orbit::find_primaries(named, bodies.mass_data(), bodies.pos_data());
+    const std::vector<int32_t> primaries = Orbit::find_primaries(named, bodies.mass_data(), pos);
     const auto index = [&bodies](const std::string& id) {
         for (uint32_t i = 0; i < bodies.n; i++) {
             if (bodies.id(i) == id) {
@@ -782,7 +789,7 @@ void test_golden(const char* csv_path) {
     const auto satellite_ids = [&](const std::string& id) {
         std::vector<std::string> ids;
         for (const uint32_t satellite : Orbit::find_satellites(rank(id), named, primaries,
-                     bodies.mass_data(), bodies.pos_data())) {
+                     bodies.mass_data(), pos)) {
             ids.push_back(bodies.id(named[satellite]));
         }
         std::sort(ids.begin(), ids.end());
@@ -801,11 +808,10 @@ void test_golden(const char* csv_path) {
             members.push_back(index(id));
             excluded[rank(id)] = 1;
         }
-        const Orbit::Target target = Orbit::barycentre(members, bodies.mass_data(),
-                bodies.pos_data(), bodies.vel_data());
+        const Orbit::Target target = Orbit::barycentre(members, bodies.mass_data(), pos, vel);
         Result result;
         result.attractor = Orbit::find_attractor(target, named, primaries, bodies.mass_data(),
-                bodies.pos_data(), bodies.vel_data(), excluded);
+                pos, vel, excluded);
         if (result.attractor) {
             result.elements = Orbit::elements(target.pos - result.attractor->pos,
                     target.vel - result.attractor->vel, G * (target.mass + result.attractor->mass));
@@ -815,7 +821,7 @@ void test_golden(const char* csv_path) {
     // A single body, as the inspector shows it: with its satellites
     const auto body_orbit = [&](const std::string& id) {
         return Orbit::body_orbit(index(id), rank(id), named, primaries, bodies.mass_data(),
-                bodies.pos_data(), bodies.vel_data());
+                pos, vel);
     };
     const auto inspect_body = [&](const std::string& id) {
         const auto orbit = body_orbit(id);
@@ -914,7 +920,7 @@ void test_golden(const char* csv_path) {
         const Result result = inspect({id});
         return result.elements
                && Orbit::retrograde(result.elements->angular_momentum, *result.attractor, named,
-                       primaries, bodies.pos_data(), bodies.vel_data());
+                       primaries, pos, vel);
     };
     CHECK(angular_momentum("Triton") < 0.0 && retrograde("Triton"));
     CHECK(angular_momentum("Earth") > 0.0 && !retrograde("Earth"));

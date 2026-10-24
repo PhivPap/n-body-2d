@@ -7,7 +7,7 @@
 #include "Logger/Logger.hpp"
 
 Bodies::Bodies(std::vector<std::string>&& id, std::vector<double>&& mass,
-        std::vector<sf::Vector2<double>>&& pos, std::vector<sf::Vector2<double>>&& vel)
+        std::vector<sf::Vector3<double>>&& pos, std::vector<sf::Vector3<double>>&& vel)
         : n(id.size()), id_(std::move(id)), mass_(std::move(mass)), pos_(std::move(pos)),
           vel_(std::move(vel)) {
     assert(id_.size() == n);
@@ -34,8 +34,9 @@ bool Bodies::validate() const {
     uint64_t invalid = 0;
     for (uint64_t i = 0; i < n; i++) {
         const bool finite = std::isfinite(mass(i)) && std::isfinite(pos(i).x)
-                            && std::isfinite(pos(i).y) && std::isfinite(vel(i).x)
-                            && std::isfinite(vel(i).y);
+                            && std::isfinite(pos(i).y) && std::isfinite(pos(i).z)
+                            && std::isfinite(vel(i).x) && std::isfinite(vel(i).y)
+                            && std::isfinite(vel(i).z);
         if (!finite || mass(i) < 0) {
             if (invalid++ < MAX_LOGGED) {
                 Log::error("Body #{} `{}` has a negative mass or a value that isn't finite", i,

@@ -18,7 +18,9 @@ public:
     };
 
     Selector() = delete;
-    Selector(const Bodies& bodies, const std::vector<sf::Vector2<double>>& body_positions_cache, 
+    // The caches hold the bodies' positions and velocities in the view's plane
+    Selector(const Bodies& bodies, const std::vector<sf::Vector2<double>>& body_positions_cache,
+            const std::vector<sf::Vector2<double>>& body_velocities_cache,
             sf::VertexArray& body_vertex_array);
     // The bodies in `region` whose render group (BodyVertex) is visible: `group_visible` by group
     void select(const sf::Rect<float>& region, const std::vector<uint8_t>& group_visible);
@@ -33,6 +35,7 @@ public:
 private:
     const Bodies& bodies;
     const std::vector<sf::Vector2<double>>& body_positions_cache;
+    const std::vector<sf::Vector2<double>>& body_velocities_cache;
     sf::VertexArray& body_vertex_array;
     std::vector<uint32_t> selected_body_indices;
     std::vector<uint8_t> mask;

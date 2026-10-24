@@ -86,7 +86,7 @@ void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
         : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
           window(window), vp(sf::Vector2f(window.getSize()), graphics_cfg.pixel_scale),
-          selector(bodies, body_positions_cache, body_vertex_array),
+          selector(bodies, body_positions_cache, body_velocities_cache, body_vertex_array),
           apsis_label(Text::font(), "", Constants::Graphics::APSIS_CHARACTER_SIZE) {
     window.setFramerateLimit(graphics_cfg.fps);
     window.setVerticalSyncEnabled(graphics_cfg.vsync_enabled);
@@ -107,11 +107,12 @@ void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
         Log::warning("Config::Graphics::render::groups: no body has the id or id group {}", keys);
     }
     // The velocity frame without a followed selection: the barycentre's, of all the bodies
+    copy_bodies();
     if (bodies.n > 0) {
         std::vector<uint32_t> all(bodies.n);
         std::iota(all.begin(), all.end(), 0u);
-        barycentre_velocity = Orbit::barycentre(all, bodies.mass_data(), bodies.pos_data(),
-                bodies.vel_data()).vel;
+        barycentre_velocity = Orbit::barycentre(all, bodies.mass_data(),
+                body_positions_cache.data(), body_velocities_cache.data()).vel;
     }
     update_marker_colors();
 
@@ -222,18 +223,17 @@ void Graphics::update_hover_cursor() {
     }
 }
 
-// The velocities of the bodies whose orbits the frame works out, read right after the positions:
-// at a million steps a second, a moon's velocity read a few hundred microseconds later is some
-// way further round its orbit, which then looks eccentric. The named bodies' (the attractors' and
-// A's) and the selected body's; update_hover() reads the hovered body's, which only the tooltip's
-// distance and speed show. While the simulation runs, velocities still lag positions by half a
-// step, which the elements reflect slightly.
-void Graphics::snapshot_velocities() {
-    for (const uint32_t index : named_bodies.indices()) {
-        body_velocities_cache[index] = bodies.vel(index);
-    }
-    if (const auto selected = selector.selected_body()) {
-        body_velocities_cache[*selected] = bodies.vel(*selected);
+// The bodies' positions and velocities in the x-y plane, which the view shows from -z. A body's
+// velocity is read right after its position: at a million steps a second, a moon's velocity read
+// a few hundred microseconds later is some way further round its orbit, which then looks
+// eccentric. While the simulation runs, velocities still lag positions by half a step, which the
+// elements reflect slightly.
+void Graphics::copy_bodies() {
+    const sf::Vector3<double>* positions = bodies.pos_data();
+    const sf::Vector3<double>* velocities = bodies.vel_data();
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        body_positions_cache[i] = {positions[i].x, positions[i].y};
+        body_velocities_cache[i] = {velocities[i].x, velocities[i].y};
     }
 }
 
@@ -243,9 +243,7 @@ void Graphics::update_primaries() {
             body_positions_cache.data());
 }
 
-// A body's orbit, with its satellites, for a named, selected or hovered body: those whose
-// velocities the frame read (snapshot_velocities()). Primaries are only refreshed while orbits
-// are worked out.
+// A body's orbit, with its satellites. Primaries are only refreshed while orbits are worked out.
 std::optional<Orbit::BodyOrbit> Graphics::body_orbit(uint32_t index) {
     primaries_update_rate_limiter.try_call(std::bind(&Graphics::update_primaries, this));
     return Orbit::body_orbit(index, named_bodies.rank(index), named_bodies.indices(), primaries,
@@ -308,13 +306,9 @@ std::optional<uint32_t> Graphics::pick_body(sf::Vector2f point,
     return marker;
 }
 
-// The body under the hover cursor. Its velocity is read now if snapshot_velocities() didn't.
+// The body under the hover cursor
 void Graphics::update_hover(std::optional<uint32_t> heaviest_near_cursor) {
     hovered_body = hover_cursor ? pick_body(*hover_cursor, heaviest_near_cursor) : std::nullopt;
-    if (hovered_body && !named_bodies.rank(*hovered_body)
-            && hovered_body != selector.selected_body()) {
-        body_velocities_cache[*hovered_body] = bodies.vel(*hovered_body);
-    }
 }
 
 // This calculation guarantees:
@@ -367,14 +361,14 @@ sf::Vector2<double> Graphics::reference_velocity() const {
                                                      : barycentre_velocity;
 }
 
-// Speed and Doppler: the bodies' velocities in their vertices, read live like their positions, in
-// a loop of its own so that transform_bodies() stays vectorized
+// Speed and Doppler: the bodies' velocities in their vertices, in a loop of its own so that
+// transform_bodies() stays vectorized
 void Graphics::write_velocities() {
     if (bodies.n == 0) {
         return;
     }
     const sf::Vector2<double> reference = reference_velocity();
-    const sf::Vector2<double>* velocities = bodies.vel_data();
+    const sf::Vector2<double>* velocities = body_velocities_cache.data();
     sf::Vertex* vertices = &body_vertex_array[0];
     for (uint64_t i = 0; i < bodies.n; i++) {
         vertices[i].texCoords = sf::Vector2f(velocities[i] - reference);
@@ -721,7 +715,7 @@ void Graphics::draw_tooltip() {
                 Ui::row("Rel. speed", InspectorFormat::speed(orbit->elements.speed));
             }
             else {
-                Ui::row("Speed", InspectorFormat::speed(bodies.vel(index).length()));
+                Ui::row("Speed", InspectorFormat::speed(body_velocities_cache[index].length()));
             }
             Ui::end_rows();
         }
@@ -1103,9 +1097,7 @@ void Graphics::draw_frame() {
     pan_if_view_grabbed();
     update_select_drag();
     update_hover_cursor();
-    std::memcpy(body_positions_cache.data(), bodies.pos_data(),
-            bodies.n * sizeof(sf::Vector2<double>));
-    snapshot_velocities();
+    copy_bodies();
     update_selection_tracking();
     update_hover(transform_bodies());
     update_selection_orbit();
