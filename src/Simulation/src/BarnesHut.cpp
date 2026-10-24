@@ -34,7 +34,8 @@ constexpr uint32_t STACK_CAPACITY = 8 * (KEY_LEVELS + 2);
 // Hilbert key of coordinates in [0, 1]^3, as in BarnesHutCuda.cu: each digit picks one of the
 // octants of the cell given by the previous digits, along a curve without jumps. Skilling's
 // transform ("Programming the Hilbert curve", 2004) turns the cell's coordinates into the key's
-// digits, branch-free.
+// digits, branch-free and with its loops unrolled, so that the loop computing the keys vectorizes
+// (GCC vectorizes a loop over the bits otherwise: 7x slower).
 uint64_t hilbert_key(double x, double y, double z) {
     constexpr double CELLS = static_cast<double>(1u << KEY_LEVELS);  // per axis
     uint32_t axes[3] = {static_cast<uint32_t>(std::clamp(x * CELLS, 0.0, CELLS - 1.0)),
@@ -42,6 +43,7 @@ uint64_t hilbert_key(double x, double y, double z) {
             static_cast<uint32_t>(std::clamp(z * CELLS, 0.0, CELLS - 1.0))};
     // From the top bit down, the bits below it are inverted or exchanged between the axes, so that
     // the curve continues where it left off
+#pragma GCC unroll KEY_LEVELS
     for (uint32_t bit = 1u << (KEY_LEVELS - 1); bit > 1; bit >>= 1) {
         const uint32_t lower = bit - 1;
         for (int i = 0; i < 3; i++) {
@@ -55,11 +57,13 @@ uint64_t hilbert_key(double x, double y, double z) {
     axes[1] ^= axes[0];
     axes[2] ^= axes[1];
     uint32_t flip = 0;
+#pragma GCC unroll KEY_LEVELS
     for (uint32_t bit = 1u << (KEY_LEVELS - 1); bit > 1; bit >>= 1) {
         flip ^= (axes[2] & bit) ? bit - 1 : 0;
     }
     // A digit holds a bit of each axis: x, y, z
     uint64_t key = 0;
+#pragma GCC unroll KEY_LEVELS
     for (int32_t shift = KEY_LEVELS - 1; shift >= 0; shift--) {
         key = (key << 3) | (((axes[0] ^ flip) >> shift & 1) << 2)
               | (((axes[1] ^ flip) >> shift & 1) << 1) | ((axes[2] ^ flip) >> shift & 1);
