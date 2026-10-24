@@ -96,14 +96,16 @@ std::vector<Vector> exact_accelerations(const Bodies& bodies, const std::vector<
         threads.emplace_back([&, t] {
             for (size_t s = t; s < sample.size(); s += n_threads) {
                 const uint64_t i = sample[s];
+                Vector a;
                 for (uint64_t j = 0; j < bodies.n; j++) {
                     if (j != i) {
                         const Vector diff = bodies.pos(j) - bodies.pos(i);
                         const double softened_dist_sq = diff.lengthSquared() + epsilon_squared;
-                        acc[s] += G * bodies.mass(j)
-                                  / (softened_dist_sq * std::sqrt(softened_dist_sq)) * diff;
+                        a += G * bodies.mass(j) / (softened_dist_sq * std::sqrt(softened_dist_sq))
+                             * diff;
                     }
                 }
+                acc[s] = a;
             }
         });
     }
