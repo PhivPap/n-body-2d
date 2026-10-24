@@ -32,14 +32,17 @@
 //                        binary radix tree
 //  5. compute_forces:    every warp walks the tree for a group of 32 consecutive bodies, then
 //                        kicks and drifts them (leapfrog, see Simulation::simulate). A second pass
-//                        retries the bodies of the rare groups that it was faster to give up on.
+//                        retries one by one the bodies of the rare groups that it was faster to
+//                        give up on, or that are too spread out for their closest bodies.
 //
 // Precision: bodies stay in double precision while the tree and the forces use single precision,
 // as consumer GPUs have a small fraction of their single precision throughput in double. Positions
 // are in units of the root cell as two-floats (hi + lo, ~48 bits), and a group's interactions are
 // taken relative to its first body, so a separation keeps single precision relative to the larger
-// of itself and the group's size wherever the group is in the root cell. Nodes keep their mass
-// moments relative to one of their bodies, and forces are summed with compensation.
+// of itself and the group's size wherever the group is in the root cell. Groups much wider than
+// the cell their closest consecutive bodies share are retried body by body, whose separations keep
+// single precision relative to themselves (see SPREAD_FACTOR). Nodes keep their mass moments
+// relative to one of their bodies, and forces are summed with compensation.
 
 namespace {
 constexpr uint32_t BLOCK_SIZE = 256;
@@ -77,6 +80,11 @@ constexpr int32_t SHARED_STACK_CAPACITY = 512;
 // regions would take long enough to stall the whole pass otherwise.
 constexpr uint32_t ABANDON_FACTOR = 2;
 constexpr uint32_t MIN_ABANDON_INTERACTIONS = 512;
+// A group wider than this many times the cell that its closest consecutive bodies share (counting
+// the bodies before and after it) is retried body by body. Its separations would only keep single
+// precision relative to its size: in a sparse system that put the pull of a planet on its moon a
+// few percent out (the Solar System's Deimos 2%). Retrying them costs 0-1%, 1-2% at 1.5k bodies.
+constexpr float SPREAD_FACTOR = 1024.0f;
 // Smallest squared softening length in units of the root cell. Keeps a body's interaction with
 // itself (zero separation) finite without softening, and is far below any resolvable separation.
 constexpr float MIN_SOFTENING_SQ = 1e-24f;
@@ -728,10 +736,10 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         compute_forces(const TreeNode* __restrict__ nodes,
                 const NodeChildren* __restrict__ children, const float4* __restrict__ body_hi,
                 const float4* __restrict__ body_lo, const Frame* __restrict__ frame,
-                const int32_t* __restrict__ root, const uint32_t* __restrict__ id, uint32_t n,
-                double kick, double drift, bool retry_pass, Counters* counters,
-                uint32_t* retry_bodies, int32_t* stacks, double3* pos, double3* vel,
-                double3* pos_out, double3* vel_out) {
+                const int32_t* __restrict__ root, const uint8_t* __restrict__ key_delta,
+                const uint32_t* __restrict__ id, uint32_t n, double kick, double drift,
+                bool retry_pass, Counters* counters, uint32_t* retry_bodies, int32_t* stacks,
+                double3* pos, double3* vel, double3* pos_out, double3* vel_out) {
     // Positions relative to the group's first body, and masses
     __shared__ float4 interaction_list[FORCE_WARPS][INTERACTION_CAPACITY];
     __shared__ int32_t shared_stacks[FORCE_WARPS][SHARED_STACK_CAPACITY];
@@ -744,7 +752,8 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
     const float softening_sq = frame->softening_sq;
     const double acc_kick = frame->acc_factor * kick;
     const int32_t root_node = n > 1 ? *root : -1;
-    // The retry pass takes the bodies of abandoned groups one by one, and never abandons them
+    // The retry pass takes the bodies of abandoned and spread out groups one by one, and never
+    // abandons them
     const uint32_t groups = retry_pass ? counters->retry_count : (n + WARP_SIZE - 1) / WARP_SIZE;
     uint32_t* const next_group = retry_pass ? &counters->next_retry : &counters->next_group;
     const uint32_t abandon_at = retry_pass ? UINT32_MAX : counters->abandon_at;
@@ -792,6 +801,19 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         const float box_half_x = 0.5f * (box_max_x - box_min_x);
         const float box_half_y = 0.5f * (box_max_y - box_min_y);
         const float box_half_z = 0.5f * (box_max_z - box_min_z);
+        // A group much wider than the cell that its closest consecutive bodies share (the longest
+        // common prefix of consecutive keys from first - 1 to last + 1) is retried body by body
+        bool spread = false;
+        if (!retry_pass) {
+            const int32_t pair = first - 1 + static_cast<int32_t>(lane);  // and the next body
+            int32_t common = pair >= 0 && pair < last ? key_delta[pair] : 0;
+            if (lane == 0 && last + 1 < static_cast<int32_t>(n)) {
+                common = max(common, static_cast<int32_t>(key_delta[last]));
+            }
+            common = Device::warp_reduce(common, [](int32_t a, int32_t b) { return max(a, b); });
+            const float box_size = 2.0f * fmaxf(fmaxf(box_half_x, box_half_y), box_half_z);
+            spread = box_size > SPREAD_FACTOR * ldexpf(1.0f, -(min(common, KEY_BITS) / 3));
+        }
 
         Device::KahanSum acc_x, acc_y, acc_z;
         int32_t* stack = shared_stacks[warp];
@@ -799,7 +821,7 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         int32_t stack_size = 0;
         int32_t list_size = 0;
         uint32_t interactions = 0;
-        if (root_node >= 0) {
+        if (root_node >= 0 && !spread) {
             if (lane == 0) {
                 stack[0] = root_node;
             }
@@ -907,7 +929,7 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
             }
         }
 
-        if (interactions > abandon_at) {
+        if (spread || interactions > abandon_at) {
             uint32_t retry_at = 0;
             if (lane == 0) {
                 retry_at = atomicAdd(&counters->retry_count, last - first + 1);
@@ -1165,8 +1187,8 @@ void BarnesHutCuda::step(double kick, double drift) {
     const bool copy = cudaEventQuery(copy_done) == cudaSuccess;
     for (const bool retry_pass : {false, true}) {
         Kernel::compute_forces<<<force_blocks, FORCE_WARPS * WARP_SIZE, 0, stream>>>(nodes_d,
-                children_d, body_hi_d, body_lo_d, frame_d, root_d, id_d, n, kick, drift,
-                retry_pass, counters_d, retry_bodies_d, stacks_d, pos_d, vel_d,
+                children_d, body_hi_d, body_lo_d, frame_d, root_d, key_delta_d, id_d, n, kick,
+                drift, retry_pass, counters_d, retry_bodies_d, stacks_d, pos_d, vel_d,
                 copy ? pos_out_d : nullptr, copy ? vel_out_d : nullptr);
     }
     CUDA_CHECK(cudaGetLastError());

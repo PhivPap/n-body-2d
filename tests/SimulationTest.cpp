@@ -112,6 +112,31 @@ Bodies plummer_sphere(uint32_t n, uint64_t seed) {
             std::vector<Vector>(n));
 }
 
+// A star with ten planets 0.4 to 40 AU away in all directions, each with three moons 1e7 to 2e9 m
+// from it, at rest: groups of 32 consecutive bodies span the system, while a moon is a millionth
+// of it from its planet
+Bodies moon_system(uint64_t seed) {
+    constexpr double AU = 1.496e11;  // m
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    std::vector<std::string> id = {"star"};
+    std::vector<double> mass = {SOLAR_MASS};
+    std::vector<Vector> pos = {Vector()};
+    for (int planet = 0; planet < 10; planet++) {
+        const Vector at = 0.4 * AU * std::pow(100.0, uniform(rng)) * isotropic(rng);
+        id.push_back("planet-" + std::to_string(planet));
+        mass.push_back(1e24 * std::pow(1e3, uniform(rng)));
+        pos.push_back(at);
+        for (int moon = 0; moon < 3; moon++) {
+            id.push_back("moon-" + std::to_string(planet) + "-" + std::to_string(moon));
+            mass.push_back(1e18 * std::pow(1e5, uniform(rng)));
+            pos.push_back(at + 1e7 * std::pow(200.0, uniform(rng)) * isotropic(rng));
+        }
+    }
+    const size_t n = id.size();
+    return Bodies(std::move(id), std::move(mass), std::move(pos), std::vector<Vector>(n));
+}
+
 bool all_finite(const Bodies& bodies) {
     for (uint64_t i = 0; i < bodies.n; i++) {
         if (!std::isfinite(bodies.pos(i).x) || !std::isfinite(bodies.pos(i).y)
@@ -134,6 +159,27 @@ double relative_difference(const Bodies& initial, const Bodies& reference, const
         vel_change = std::max(vel_change, (reference.vel(i) - initial.vel(i)).length());
     }
     return std::max(pos_diff / pos_change, vel_diff / vel_change);
+}
+
+// Relative errors of the accelerations that one step of `timestep` from rest gave `bodies` (their
+// velocities over the timestep) against exact sums with the same softening, smallest first
+std::vector<double> force_errors(const Bodies& initial, const Bodies& bodies, double timestep,
+        double softening) {
+    std::vector<double> errors;
+    for (uint64_t i = 0; i < initial.n; i++) {
+        Vector exact;
+        for (uint64_t j = 0; j < initial.n; j++) {
+            if (j != i) {
+                const Vector diff = initial.pos(j) - initial.pos(i);
+                const double softened_dist_sq = diff.lengthSquared() + softening * softening;
+                exact += G * initial.mass(j) / (softened_dist_sq * std::sqrt(softened_dist_sq))
+                         * diff;
+            }
+        }
+        errors.push_back((bodies.vel(i) / timestep - exact).length() / exact.length());
+    }
+    std::sort(errors.begin(), errors.end());
+    return errors;
 }
 
 // A massless probe on a circular orbit around a star, inclined by 30 degrees, at 300 steps per
@@ -328,17 +374,7 @@ void test_accuracy(SimType simtype) {
     Bodies bodies = initial;
     simulate(cfg, bodies);
 
-    std::vector<double> errors;
-    for (uint64_t i = 0; i < initial.n; i++) {
-        Vector exact;
-        for (uint64_t j = 0; j < initial.n; j++) {
-            const Vector diff = initial.pos(j) - initial.pos(i);
-            const double softened_dist_sq = diff.lengthSquared() + SOFTENING * SOFTENING;
-            exact += G * initial.mass(j) / (softened_dist_sq * std::sqrt(softened_dist_sq)) * diff;
-        }
-        errors.push_back((bodies.vel(i) / cfg.timestep - exact).length() / exact.length());
-    }
-    std::sort(errors.begin(), errors.end());
+    const std::vector<double> errors = force_errors(initial, bodies, cfg.timestep, SOFTENING);
     const double median = errors[errors.size() / 2];
     const double p99 = errors[errors.size() * 99 / 100];
     // The CPU tree makes 3.6e-4 and 3.0e-3, the GPU tree (groups of 32 bodies, the CPU's 64)
@@ -351,6 +387,25 @@ void test_accuracy(SimType simtype) {
     CHECK(median < max_median);
     CHECK(p99 < max_p99);
 }
+
+// Moons close to their planets in a sparse system, without softening: theta = 0 gives every pull
+// to rounding, in single precision relative to the separation on the GPU, although its groups of
+// consecutive bodies span the system (their separations relative to the group's size put the
+// moons' pulls 3e-2 out). One step of a microsecond from rest, which moves no body by more than
+// 1e-12 m (a millisecond's moved some by an ulp of their positions, 3e-12 out).
+void test_moons(SimType simtype) {
+    const Bodies initial = moon_system(7);
+    Config::Simulation cfg = sim_config(simtype, 1e-6, 1);
+    cfg.theta = 0.0;
+    Bodies bodies = initial;
+    simulate(cfg, bodies);
+
+    const double max_error = force_errors(initial, bodies, cfg.timestep, 0.0).back();
+    const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-5 : 1e-12;
+    fmt::println("Largest force error: {:.3g} (tolerance {:g})", max_error, tolerance);
+    CHECK(all_finite(bodies));
+    CHECK(max_error < tolerance);
+}
 }  // namespace
 
 
@@ -360,11 +415,11 @@ int main(int argc, const char* argv[]) {
     const std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
             {"agreement", test_agreement}, {"pause", test_pause},
             {"degenerate", test_degenerate}, {"planar", test_planar},
-            {"accuracy", test_accuracy}};
+            {"accuracy", test_accuracy}, {"moons", test_moons}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc == 3 ? argv[2] : "";
     if (argc != 3 || !tests.contains(argv[1]) || !algorithm.parse_simtype()) {
-        fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy <algorithm>",
+        fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons <algorithm>",
                 argv[0]);
         return 2;
     }
