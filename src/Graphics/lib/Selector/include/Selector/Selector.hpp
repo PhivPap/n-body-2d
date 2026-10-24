@@ -12,15 +12,13 @@ public:
     struct SelectionStats {
         uint32_t n;
         double total_mass;
-        sf::Vector2<double> center_of_mass;     // the plain mean position when total_mass == 0
-        sf::Vector2<double> weighted_velocity;  // the plain mean velocity when total_mass == 0
+        sf::Vector3<double> center_of_mass;     // the plain mean position when total_mass == 0
+        sf::Vector3<double> weighted_velocity;  // the plain mean velocity when total_mass == 0
         uint32_t heaviest;                      // the most massive selected body (first on ties)
     };
 
     Selector() = delete;
-    // The caches hold the bodies' positions and velocities in the view's plane
-    Selector(const Bodies& bodies, const std::vector<sf::Vector2<double>>& body_positions_cache,
-            const std::vector<sf::Vector2<double>>& body_velocities_cache,
+    Selector(const Bodies& bodies, const std::vector<sf::Vector3<double>>& body_positions_cache,
             sf::VertexArray& body_vertex_array);
     // The bodies in `region` whose render group (BodyVertex) is visible: `group_visible` by group
     void select(const sf::Rect<float>& region, const std::vector<uint8_t>& group_visible);
@@ -34,8 +32,7 @@ public:
 
 private:
     const Bodies& bodies;
-    const std::vector<sf::Vector2<double>>& body_positions_cache;
-    const std::vector<sf::Vector2<double>>& body_velocities_cache;
+    const std::vector<sf::Vector3<double>>& body_positions_cache;
     sf::VertexArray& body_vertex_array;
     std::vector<uint32_t> selected_body_indices;
     std::vector<uint8_t> mask;

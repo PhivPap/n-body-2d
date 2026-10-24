@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
@@ -56,7 +57,7 @@ constexpr Range<float> GROUP_BRIGHTNESS_RANGE = {0.f, 16.f};
 constexpr uint16_t CONFIG_PANEL_WIDTH = 340;
 constexpr uint16_t STATS_PANEL_WIDTH = 340;
 constexpr uint16_t COMMANDS_PANEL_WIDTH = 370;
-constexpr uint16_t INSPECTOR_PANEL_WIDTH = 430;  // fits a position in km: 52 characters
+constexpr uint16_t INSPECTOR_PANEL_WIDTH = 540;  // fits a 3D position in km: 54 characters
 constexpr auto STATS_UPDATE_TIMER = std::chrono::milliseconds(8);
 // Named bodies: those whose id group (the id without a trailing number) has at most
 // NAMED_GROUP_MAX_SIZE members, and at most NAMED_SEQUENCE_MAX_SIZE if they are numbered in
@@ -85,18 +86,24 @@ constexpr float HOVER_MARGIN_PX = 3.f;
 constexpr uint64_t HOVER_CHUNK_SIZE = 64;
 constexpr sf::Color HOVER_COLOR(255, 220, 0, 220);
 constexpr float CLICK_MAX_DRAG_PX = 3.f;
+// Bodies' window positions stop OFF_SCREEN_PX out along x and y, where those the projection can't
+// show (behind the near plane) go too: never drawn, hovered, selected or labelled, and too far for
+// a trail segment from anywhere on screen
+constexpr float OFF_SCREEN_PX = 1e7f;
 constexpr auto PRIMARIES_UPDATE_TIMER = std::chrono::milliseconds(250);
 constexpr float TOOLTIP_OFFSET_PX = 16.f;  // from the cursor, beyond a hovered body's reach
 constexpr sf::Color ORBIT_COLOR(100, 180, 255, 220);
 constexpr sf::Color NAMED_ORBIT_COLOR(190, 190, 190, 150);  // every named body's orbit (A)
 constexpr float ORBIT_DASH_PX = 8.f;
 constexpr float ORBIT_GAP_PX = 6.f;
-// Orbits are drawn within ORBIT_TOLERANCE_PX of the true conic, in ORBIT_INITIAL_SEGMENTS pieces
-// split in halves at most ORBIT_MAX_DEPTH times, and clipped to the window grown by
-// ORBIT_CLIP_MARGIN_PX
+// Orbits are drawn within ORBIT_TOLERANCE_PX of the projected conic: its anomaly's range is split
+// in halves, skipping those that can't reach the window, into ORBIT_INITIAL_SEGMENTS pieces before
+// chords are kept, then at most ORBIT_MAX_DEPTH times more, into at most ORBIT_MAX_SEGMENTS chords
+// clipped to the window grown by ORBIT_CLIP_MARGIN_PX
 constexpr double ORBIT_TOLERANCE_PX = 0.5;
 constexpr uint32_t ORBIT_INITIAL_SEGMENTS = 64;
 constexpr uint32_t ORBIT_MAX_DEPTH = 48;
+constexpr uint32_t ORBIT_MAX_SEGMENTS = 16384;
 constexpr double ORBIT_CLIP_MARGIN_PX = 2.0;
 // Open orbits are drawn out to max(OPEN_DISTANCE_FACTOR x the distance,
 // OPEN_PERIAPSIS_FACTOR x the periapsis)
@@ -192,10 +199,12 @@ static_assert(NAMED_MARKER_MIN_EXTRA_PX > 0);
 static_assert(NAMED_MARKER_MIN_EXTRA_PX <= NAMED_MARKER_MAX_EXTRA_PX);
 static_assert(NAMED_MARKER_MASS_DECADES > 0);
 static_assert(HOVER_CHUNK_SIZE > 0);
+static_assert(OFF_SCREEN_PX > SEGMENT_GUARD_PX);
 static_assert(LABEL_MAX_CHARS > 3);  // room for the "..." of a truncated id
 static_assert(ORBIT_DASH_PX > 0 && ORBIT_GAP_PX > 0);
 static_assert(ORBIT_TOLERANCE_PX > 0 && ORBIT_CLIP_MARGIN_PX >= 0);
-static_assert(ORBIT_INITIAL_SEGMENTS >= 4);
+static_assert(ORBIT_INITIAL_SEGMENTS >= 4 && std::has_single_bit(ORBIT_INITIAL_SEGMENTS));
+static_assert(ORBIT_MAX_SEGMENTS > 0);
 static_assert(ORBIT_OPEN_DISTANCE_FACTOR > 1 && ORBIT_OPEN_PERIAPSIS_FACTOR > 1);
 static_assert(EXPOSURE_EV_RANGE.first < 0 && EXPOSURE_EV_RANGE.second > 0);
 static_assert(GROUP_BRIGHTNESS_RANGE.first == 0 && GROUP_BRIGHTNESS_RANGE.second > 0);

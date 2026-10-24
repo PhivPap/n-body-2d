@@ -1,6 +1,7 @@
 #include "Orbit/Orbit.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <limits>
@@ -14,13 +15,18 @@ constexpr double PI = std::numbers::pi;
 constexpr double INF = std::numeric_limits<double>::infinity();
 // Below this eccentricity the periapsis direction is noise: the body is taken to be at it
 constexpr double CIRCULAR_ECCENTRICITY = 1e-12;
+// Below this sine of the inclination the ascending node is noise: the orbit is taken to be in the
+// x-y plane
+constexpr double EQUATORIAL_SINE = 1e-12;
 // Lengths along an orbit beyond this many pixels can't place dashes to the pixel in double
 // precision: past it, dashes start wherever a visible stretch of the orbit does
 constexpr double MAX_ANCHORED_ARC_PX = 1e14;
 
-// +1 if the motion is counter-clockwise in world coordinates (clockwise on screen), else -1
-double motion_sign(const Orbit::Elements& el) {
-    return el.angular_momentum >= 0.0 ? 1.0 : -1.0;
+using Point = sf::Vector2<double>;  // a window position [px]
+
+// An angle in [0, 2 pi)
+double full_turn(double angle) {
+    return angle < 0.0 ? angle + 2.0 * PI : angle;
 }
 
 // 1 - e, from p = a (1 - e^2): > 0 for closed orbits, 0 for parabolas, < 0 for open orbits. Unlike
@@ -185,19 +191,22 @@ double radius_at(const Orbit::Elements& el, double nu) {
            / (one_minus_e(el) + 2.0 * el.eccentricity * half_cos * half_cos);
 }
 
-struct Box {
-    Orbit::Vec lo, hi;
+// The direction from the focus to true anomaly nu
+Orbit::Vec direction_at(const Orbit::Elements& el, double nu) {
+    return std::cos(nu) * el.perifocal_p + std::sin(nu) * el.perifocal_q;
+}
 
-    void include(Orbit::Vec point) {
-        lo = {std::min(lo.x, point.x), std::min(lo.y, point.y)};
-        hi = {std::max(hi.x, point.x), std::max(hi.y, point.y)};
-    }
+struct Sphere {
+    Orbit::Vec centre;  // relative to the focus
+    double radius;
 };
 
-// A world box that contains the arc nu0..nu1 (nu0 < nu1): the bounding box of the annular sector
-// between the arc's directions and its smallest and largest radius, which it has at its ends or
-// at an apsis
-Box sector_box(const Orbit::Elements& el, Orbit::Vec focus, double nu0, double nu1) {
+// A sphere that contains the arc nu0..nu1 (nu0 < nu1): around the annular sector between the
+// arc's directions and its smallest and largest radius, which it has at its ends or at an apsis.
+// Centred on the sector's bisector, less than a right angle from its edges, it reaches furthest
+// at the sector's corners. An arc of length L would lie within L / 2 of its chord's midpoint, but
+// arc_length() costs elliptic integrals.
+Sphere sector_sphere(const Orbit::Elements& el, double nu0, double nu1) {
     const double r0 = radius_at(el, nu0), r1 = radius_at(el, nu1);
     double r_lo = std::min(r0, r1), r_hi = std::max(r0, r1);
     if ((nu0 <= 0.0 && nu1 >= 0.0) || (nu0 <= 2.0 * PI && nu1 >= 2.0 * PI)) {
@@ -206,27 +215,23 @@ Box sector_box(const Orbit::Elements& el, Orbit::Vec focus, double nu0, double n
     if (el.closed() && nu0 <= PI && nu1 >= PI) {
         r_hi = el.apoapsis;
     }
-    const double phi0 = el.periapsis_angle + motion_sign(el) * nu0;
-    const double phi1 = el.periapsis_angle + motion_sign(el) * nu1;
-    const double phi_a = std::min(phi0, phi1), phi_b = std::max(phi0, phi1);
-    const auto point = [&](double r, double phi) {
-        return focus + r * Orbit::Vec(std::cos(phi), std::sin(phi));
-    };
-    Box box{point(r_lo, phi_a), point(r_lo, phi_a)};
-    box.include(point(r_lo, phi_b));
-    box.include(point(r_hi, phi_a));
-    box.include(point(r_hi, phi_b));
-    // The sector reaches furthest along an axis at its outer radius
-    for (double k = std::ceil(phi_a / (PI / 2.0)); k * (PI / 2.0) <= phi_b; k++) {
-        box.include(point(r_hi, k * (PI / 2.0)));
+    const double half = 0.5 * (nu1 - nu0);
+    if (half >= PI / 2.0) {
+        return {{}, r_hi};
     }
-    return box;
+    const double c = std::cos(half), s = std::sin(half);
+    const double centre = 0.5 * (r_lo * c + r_hi);  // between the inner chord and the outer arc
+    const auto corner_squared = [&](double r) {
+        return (r * c - centre) * (r * c - centre) + (r * s) * (r * s);
+    };
+    return {centre * direction_at(el, 0.5 * (nu0 + nu1)),
+            std::sqrt(std::max(corner_squared(r_lo), corner_squared(r_hi)))};
 }
 
-// Liang-Barsky: the part of the segment a..b inside the box lo..hi, if any
-std::optional<std::pair<Orbit::Vec, Orbit::Vec>> clip(Orbit::Vec a, Orbit::Vec b, Orbit::Vec lo,
-        Orbit::Vec hi) {
-    const Orbit::Vec d = b - a;
+// Liang-Barsky: the part t0..t1 of the segment a + t (b - a), 0 <= t <= 1, inside the box lo..hi,
+// if any
+std::optional<std::pair<double, double>> clip(Point a, Point b, Point lo, Point hi) {
+    const Point d = b - a;
     double t0 = 0.0, t1 = 1.0;
     // Keeps the part where p t <= q
     const auto keep = [&t0, &t1](double p, double q) {
@@ -243,84 +248,170 @@ std::optional<std::pair<Orbit::Vec, Orbit::Vec>> clip(Orbit::Vec a, Orbit::Vec b
     };
     if (keep(-d.x, a.x - lo.x) && keep(d.x, hi.x - a.x) && keep(-d.y, a.y - lo.y)
             && keep(d.y, hi.y - a.y)) {
-        return std::pair(a + t0 * d, a + t1 * d);
+        return std::pair(t0, t1);
     }
     return std::nullopt;
 }
 
-// Refines the conic's arcs into flat enough chords, skipping arcs that can't reach the window
+// Refines the conic's arcs into chords whose projections are flat enough, skipping arcs that can't
+// reach the window. Positions are in camera coordinates, the orbit's rotated and added to its
+// focus's, which keeps them precise at any zoom.
 class Tracer {
 public:
-    Tracer(const Orbit::Elements& el, Orbit::Vec focus, const ScreenTransform& transform,
+    // Arcs are halved down to INITIAL_DEPTH before chords are kept, and at most to MAX_DEPTH
+    static constexpr uint32_t INITIAL_DEPTH =
+            std::countr_zero(Constants::Graphics::ORBIT_INITIAL_SEGMENTS);
+    static constexpr uint32_t MAX_DEPTH = INITIAL_DEPTH + Constants::Graphics::ORBIT_MAX_DEPTH;
+
+    Tracer(const Orbit::Elements& el, Orbit::Vec focus, const Projection& projection,
             sf::Vector2f window_size, double tolerance_px, double margin_px,
             std::vector<Orbit::Segment>& out)
-            : el(el), focus(focus), transform(transform), lo(-margin_px, -margin_px),
-              hi(Orbit::Vec(window_size) + Orbit::Vec(margin_px, margin_px)),
-              tolerance_px(tolerance_px), out(out) {}
+            : el(el), projection(projection), frustum(projection, Point(window_size), margin_px),
+              focus_camera(projection.to_camera(focus)), lo(-margin_px, -margin_px),
+              hi(Point(window_size) + Point(margin_px, margin_px)), tolerance_px(tolerance_px),
+              out(out), max_size(out.size() + Constants::Graphics::ORBIT_MAX_SEGMENTS) {}
 
-    Orbit::Vec screen_at(double nu) const {
-        return transform.to_screen(focus + el.position_at(nu));
+    Orbit::Vec camera_at(double nu) const {
+        return focus_camera + projection.camera_offset(el.position_at(nu));
     }
 
-    // Whether the ring between the orbit's periapsis and its extent() crosses the window: an orbit
-    // around a body outside the window, or a large one around a body near it, may not reach it
+    // Whether the window, seen on the orbit's plane, reaches past the periapsis: the corners of the
+    // window grown by the margin, where their rays meet the plane, all closer to the focus than the
+    // periapsis can't show the orbit, which keeps out of that circle, as when zoomed in near the
+    // focus of an orbit larger than the view. What the window shows of the plane is the hull of
+    // those points, unless a corner's ray misses the plane, or meets it behind the near plane.
     bool ring_reaches_window() const {
-        const Orbit::Vec centre = transform.to_screen(focus);
-        const Orbit::Vec nearest(std::clamp(centre.x, lo.x, hi.x),
-                std::clamp(centre.y, lo.y, hi.y));
-        const Orbit::Vec farthest(centre.x < 0.5 * (lo.x + hi.x) ? hi.x : lo.x,
-                centre.y < 0.5 * (lo.y + hi.y) ? hi.y : lo.y);
-        const double ppm = transform.pixels_per_meter;
-        return (nearest - centre).length() <= Orbit::extent(el) * ppm
-               && (farthest - centre).length() >= el.periapsis * ppm;
+        const Orbit::Vec normal =
+                projection.camera_offset(el.angular_momentum / el.angular_momentum_norm);
+        const bool perspective = projection.kind == Projection::Kind::PERSPECTIVE;
+        for (const Point corner : {lo, Point(hi.x, lo.y), hi, Point(lo.x, hi.y)}) {
+            const Orbit::Vec across((corner.x - projection.axis_px.x) / projection.scale,
+                    (corner.y - projection.axis_px.y) / projection.scale, 0.0);
+            const Orbit::Vec ray = perspective ? across + Orbit::Vec(0.0, 0.0, 1.0)
+                                               : Orbit::Vec(0.0, 0.0, 1.0);
+            const Orbit::Vec origin = perspective ? Orbit::Vec() : across;
+            const double depth = (focus_camera - origin).dot(normal) / ray.dot(normal);
+            if (!(perspective ? depth >= projection.near_m : std::isfinite(depth))
+                    || !((origin + depth * ray - focus_camera).length() < el.periapsis)) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    // Whether the arc nu0..nu1 may reach the window: false for boxes that aren't finite
-    bool reaches_window(double nu0, double nu1) const {
-        const Box box = sector_box(el, focus, nu0, nu1);
-        const Orbit::Vec box_lo = transform.to_screen(box.lo), box_hi = transform.to_screen(box.hi);
-        return box_hi.x >= lo.x && box_lo.x <= hi.x && box_hi.y >= lo.y && box_lo.y <= hi.y;
-    }
-
-    void refine(double nu0, double nu1, Orbit::Vec p0, Orbit::Vec p1, uint32_t depth) {
-        if (!reaches_window(nu0, nu1)) {
+    // The arc nu0..nu1, whose ends are at c0 and c1. Its bounding sphere is tested against the
+    // frustum until one is wholly inside it (`inside`); `in_front` once one was wholly in front of
+    // the near plane. From INITIAL_DEPTH on, arcs turn little enough for their midpoint to tell
+    // how far their chord is from them on screen (flat()).
+    void refine(double nu0, double nu1, Orbit::Vec c0, Orbit::Vec c1, uint32_t depth,
+            bool inside, bool in_front) {
+        if (out.size() >= max_size) {
             return;
+        }
+        if (!inside) {
+            const Sphere sphere = sector_sphere(el, nu0, nu1);
+            const Orbit::Vec centre = focus_camera + projection.camera_offset(sphere.centre);
+            if (!frustum.reaches(centre, sphere.radius)) {
+                return;
+            }
+            inside = frustum.contains(centre, sphere.radius);
+            in_front = in_front || inside || projection.kind == Projection::Kind::ORTHOGRAPHIC
+                       || centre.z - sphere.radius >= projection.near_m;
         }
         const double nu_mid = 0.5 * (nu0 + nu1);
-        const Orbit::Vec p_mid = screen_at(nu_mid);
-        if (depth >= Constants::Graphics::ORBIT_MAX_DEPTH
-                || (p_mid - 0.5 * (p0 + p1)).length() <= tolerance_px) {
-            keep(nu0, nu1, p0, p1);
+        const Orbit::Vec c_mid = camera_at(nu_mid);
+        if (depth >= INITIAL_DEPTH && (depth >= MAX_DEPTH || flat(c0, c_mid, c1, in_front))) {
+            keep(nu0, nu1, c0, c_mid, c1, in_front);
             return;
         }
-        refine(nu0, nu_mid, p0, p_mid, depth + 1);
-        refine(nu_mid, nu1, p_mid, p1, depth + 1);
+        refine(nu0, nu_mid, c0, c_mid, depth + 1, inside, in_front);
+        refine(nu_mid, nu1, c_mid, c1, depth + 1, inside, in_front);
     }
 
 private:
-    // Keeps a chord's part in the window, with how far along the orbit it starts: on from the
-    // chord before it if they meet, else measured from the periapsis
-    void keep(double nu0, double nu1, Orbit::Vec p0, Orbit::Vec p1) {
+    Point window(Orbit::Vec camera) const {
+        const Orbit::Vec w = projection.camera_to_window(camera);
+        return {w.x, w.y};
+    }
+
+    // Whether the chord of an arc is within the tolerance of it on screen, from how far the
+    // arc's midpoint is from the chord's. In front of the near plane, that is on screen: in
+    // perspective, the depth between them also moves points along the chord, where dashes fall.
+    // Otherwise it is in camera coordinates, which at the near depth and inside the window move a
+    // point by up to about twice as many pixels as the scale over that depth. Halving arcs that
+    // may cross the near plane to MAX_DEPTH instead would take exponentially many halvings for an
+    // orbit along it, whose arcs' spheres all reach in front of it.
+    bool flat(Orbit::Vec c0, Orbit::Vec c_mid, Orbit::Vec c1, bool in_front) const {
+        if (in_front) {
+            return (window(c_mid) - window(0.5 * (c0 + c1))).length() <= tolerance_px;
+        }
+        return 2.0 * (c_mid - 0.5 * (c0 + c1)).length() * projection.scale / projection.near_m
+               <= tolerance_px;
+    }
+
+    // Keeps the chord c0..c1 of the arc nu0..nu1, whose midpoint is at c_mid, cut at the near
+    // plane unless the arc is in front of it, and clipped to the window, with how far along the
+    // orbit its ends are: on from the chord before it if they meet, else measured from the
+    // periapsis. The arc's length comes from the chords to its midpoint and between its ends
+    // (Richardson's extrapolation, exact to the fourth order), so that dashes keep their places
+    // to a fraction of a pixel however the window cuts the orbit into stretches.
+    void keep(double nu0, double nu1, Orbit::Vec c0, Orbit::Vec c_mid, Orbit::Vec c1,
+            bool in_front) {
+        const double reference_scale = projection.reference_scale;
         if (nu0 != last_nu1) {
-            arc_end_px = Orbit::arc_length(el, nu0) * transform.pixels_per_meter;
+            arc_end_px = Orbit::arc_length(el, nu0) * reference_scale;
             if (!(std::abs(arc_end_px) < MAX_ANCHORED_ARC_PX)) {
                 arc_end_px = 0.0;
             }
         }
-        if (const auto clipped = clip(p0, p1, lo, hi)) {
-            out.push_back({sf::Vector2f(clipped->first), sf::Vector2f(clipped->second),
-                    arc_end_px + (clipped->first - p0).length()});
-        }
-        arc_end_px += (p1 - p0).length();
         last_nu1 = nu1;
+        const double arc_px = arc_end_px;
+        const double length_px = (4.0 * ((c_mid - c0).length() + (c1 - c_mid).length())
+                                         - (c1 - c0).length())
+                                 / 3.0 * reference_scale;
+        arc_end_px += length_px;
+        // The part s0..s1 of the chord in front of the near plane
+        double s0 = 0.0, s1 = 1.0;
+        if (!in_front) {
+            const double near = projection.near_m;
+            if (!(c0.z >= near || c1.z >= near)) {
+                return;
+            }
+            if (c0.z < near) {
+                s0 = (near - c0.z) / (c1.z - c0.z);
+            }
+            if (c1.z < near) {
+                s1 = (near - c0.z) / (c1.z - c0.z);
+            }
+        }
+        const Orbit::Vec a = c0 + s0 * (c1 - c0), b = c0 + s1 * (c1 - c0);
+        const Point wa = window(a), wb = window(b);
+        if (const auto clipped = clip(wa, wb, lo, hi)) {
+            // Where the window cuts the chord, t0..t1 of it on screen: in perspective, the inverse
+            // depth varies linearly between its ends on screen, and so does the fraction of the
+            // chord over the depth
+            const bool perspective = projection.kind == Projection::Kind::PERSPECTIVE;
+            const auto inverse_depth = [&](double t) {
+                return perspective ? (1.0 - t) / a.z + t / b.z : 1.0;
+            };
+            const auto arc_at = [&](double t) {
+                const double f = perspective ? t / b.z / inverse_depth(t) : t;
+                return arc_px + length_px * (s0 + (s1 - s0) * f);
+            };
+            const auto [t0, t1] = *clipped;
+            out.push_back({sf::Vector2f(wa + t0 * (wb - wa)), sf::Vector2f(wa + t1 * (wb - wa)),
+                    arc_at(t0), arc_at(t1), inverse_depth(t0) / inverse_depth(t1)});
+        }
     }
 
     const Orbit::Elements& el;
-    const Orbit::Vec focus;
-    const ScreenTransform& transform;
-    const Orbit::Vec lo, hi;  // the window grown by the margin
+    const Projection& projection;
+    const Frustum frustum;
+    const Orbit::Vec focus_camera;
+    const Point lo, hi;  // the window grown by the margin
     const double tolerance_px;
     std::vector<Orbit::Segment>& out;
+    const size_t max_size;
     double last_nu1 = std::numeric_limits<double>::quiet_NaN();  // where the last chord ended
     double arc_end_px = 0.0;                                     // and how far along the orbit
 };
@@ -360,15 +451,14 @@ uint32_t climb_primaries(uint32_t rank, Orbit::Vec target_pos, std::span<const u
 
 namespace Orbit {
 Vec Elements::position_at(double nu) const {
-    const double r = radius_at(*this, nu);
-    const double phi = periapsis_angle + motion_sign(*this) * nu;
-    return {r * std::cos(phi), r * std::sin(phi)};
+    return radius_at(*this, nu) * direction_at(*this, nu);
 }
 
 std::optional<Elements> elements(Vec rel_pos, Vec rel_vel, double mu) {
     const double distance = rel_pos.length();
     if (!(mu > 0.0 && distance > 0.0) || !std::isfinite(mu) || !std::isfinite(distance)
-            || !std::isfinite(rel_vel.x) || !std::isfinite(rel_vel.y)) {
+            || !std::isfinite(rel_vel.x) || !std::isfinite(rel_vel.y)
+            || !std::isfinite(rel_vel.z)) {
         return std::nullopt;
     }
     Elements el;
@@ -377,9 +467,11 @@ std::optional<Elements> elements(Vec rel_pos, Vec rel_vel, double mu) {
     const double speed_squared = rel_vel.lengthSquared();
     el.speed = std::sqrt(speed_squared);
     el.angular_momentum = rel_pos.cross(rel_vel);
+    const double h = el.angular_momentum.length();
+    el.angular_momentum_norm = h;
     const double rv = rel_pos.dot(rel_vel);
     const Vec e_vec = ((speed_squared - mu / distance) * rel_pos - rv * rel_vel) / mu;
-    const double p = el.angular_momentum * el.angular_momentum / mu;
+    const double p = h * h / mu;
     if (!(p > 0.0)) {
         return std::nullopt;
     }
@@ -402,16 +494,28 @@ std::optional<Elements> elements(Vec rel_pos, Vec rel_vel, double mu) {
     el.semi_major_axis = energy == 0.0 ? INF : -mu / (2.0 * energy);
     el.periapsis = p / (1.0 + e);
     el.apoapsis = el.closed() ? el.semi_major_axis * (1.0 + e) : INF;
+    // The perifocal basis in the plane normal to h, which rounding leaves e_vec only nearly in
+    const Vec normal = el.angular_momentum / h;
+    const Vec towards_periapsis = e < CIRCULAR_ECCENTRICITY ? rel_pos : e_vec;
+    const Vec in_plane = towards_periapsis - towards_periapsis.dot(normal) * normal;
+    el.perifocal_p = in_plane / in_plane.length();
+    el.perifocal_q = normal.cross(el.perifocal_p);
     if (e < CIRCULAR_ECCENTRICITY) {
-        el.periapsis_angle = std::atan2(rel_pos.y, rel_pos.x);
         el.true_anomaly = 0.0;
     }
     else {
-        el.periapsis_angle = std::atan2(e_vec.y, e_vec.x);
-        const double cos_w = std::cos(el.periapsis_angle), sin_w = std::sin(el.periapsis_angle);
-        const double nu = motion_sign(el) * std::atan2(cos_w * rel_pos.y - sin_w * rel_pos.x,
-                                                    cos_w * rel_pos.x + sin_w * rel_pos.y);
+        const double nu = std::atan2(rel_pos.dot(el.perifocal_q), rel_pos.dot(el.perifocal_p));
         el.true_anomaly = nu == -PI ? PI : nu;
+    }
+    // The ascending node is where the body rises through the x-y plane: along +z x h, where it
+    // is at true anomaly -(the argument of periapsis)
+    const double h_xy = std::hypot(el.angular_momentum.x, el.angular_momentum.y);
+    el.inclination = std::atan2(h_xy, el.angular_momentum.z);
+    if (h_xy >= EQUATORIAL_SINE * h) {
+        const Vec node = Vec(-el.angular_momentum.y, el.angular_momentum.x, 0.0) / h_xy;
+        el.ascending_node = full_turn(std::atan2(node.y, node.x));
+        el.argument_of_periapsis =
+                full_turn(std::atan2(-node.dot(el.perifocal_q), node.dot(el.perifocal_p)));
     }
     if (el.closed()) {
         const double a = el.semi_major_axis;
@@ -424,10 +528,13 @@ std::optional<Elements> elements(Vec rel_pos, Vec rel_vel, double mu) {
     }
     el.time_to_periapsis = time_to_periapsis(el, rv);
 
-    const bool finite = std::isfinite(el.speed) && std::isfinite(el.angular_momentum)
-                        && std::isfinite(e) && std::isfinite(p) && std::isfinite(el.periapsis)
-                        && std::isfinite(el.periapsis_angle) && std::isfinite(el.true_anomaly)
-                        && std::isfinite(el.excess_speed);
+    const auto finite_vec = [](Vec v) {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+    const bool finite = std::isfinite(el.speed) && std::isfinite(h) && std::isfinite(e)
+                        && std::isfinite(p) && std::isfinite(el.periapsis)
+                        && finite_vec(el.perifocal_p) && finite_vec(el.perifocal_q)
+                        && std::isfinite(el.true_anomaly) && std::isfinite(el.excess_speed);
     const bool closed_finite = std::isfinite(el.semi_major_axis) && std::isfinite(el.apoapsis)
                                && std::isfinite(el.period)
                                && std::isfinite(el.time_to_periapsis);
@@ -600,17 +707,15 @@ std::optional<Attractor> find_attractor(const Target& target, std::span<const ui
     return attractor;
 }
 
-bool retrograde(double angular_momentum, const Attractor& attractor,
+bool retrograde(Vec angular_momentum, const Attractor& attractor,
         std::span<const uint32_t> named, std::span<const int32_t> primaries, const Vec* pos,
         const Vec* vel) {
     const int32_t outer = primaries[attractor.primary_rank];
     if (outer < 0) {
-        return false;
+        return angular_momentum.z < 0.0;
     }
     const uint32_t j = attractor.primary, k = named[outer];
-    const double primary_angular_momentum = (pos[j] - pos[k]).cross(vel[j] - vel[k]);
-    return primary_angular_momentum != 0.0
-           && (primary_angular_momentum > 0.0) != (angular_momentum > 0.0);
+    return (pos[j] - pos[k]).cross(vel[j] - vel[k]).dot(angular_momentum) < 0.0;
 }
 
 std::optional<BodyOrbit> body_orbit(uint32_t index, std::optional<uint32_t> rank,
@@ -640,12 +745,11 @@ std::optional<BodyOrbit> body_orbit(uint32_t index, std::optional<uint32_t> rank
             .satellite_count = static_cast<uint32_t>(members.size() - 1)};
 }
 
-void trace(const Elements& el, Vec focus, const ScreenTransform& transform,
+void trace(const Elements& el, Vec focus, const Projection& projection,
         sf::Vector2f window_size, std::vector<Segment>& out, double tolerance_px,
         double margin_px) {
-    using namespace Constants::Graphics;
     if (!(el.semi_latus_rectum > 0.0) || !std::isfinite(el.semi_latus_rectum)
-            || !(transform.pixels_per_meter > 0.0)) {
+            || !(projection.scale > 0.0) || !(projection.reference_scale > 0.0)) {
         return;
     }
     // Closed orbits from periapsis to periapsis, open ones out to extent(): there, (1 - e) +
@@ -657,22 +761,17 @@ void trace(const Elements& el, Vec focus, const ScreenTransform& transform,
         nu_end = 2.0 * std::acos(std::sqrt(std::clamp(half_cos_squared, 0.0, 1.0)));
         nu_begin = -nu_end;
     }
-
-    Tracer tracer(el, focus, transform, window_size, tolerance_px, margin_px, out);
-    // Zoomed in, most orbits miss the window, and two tests skip them
-    if (!std::isfinite(radius_at(el, nu_end)) || !tracer.ring_reaches_window()
-            || !tracer.reaches_window(nu_begin, nu_end)) {
+    if (!std::isfinite(radius_at(el, nu_end))) {
         return;
     }
-    double nu0 = nu_begin;
-    Vec p0 = tracer.screen_at(nu0);
-    for (uint32_t i = 1; i <= ORBIT_INITIAL_SEGMENTS; i++) {
-        const double nu1 = nu_begin + (nu_end - nu_begin) * i / ORBIT_INITIAL_SEGMENTS;
-        const Vec p1 = tracer.screen_at(nu1);
-        tracer.refine(nu0, nu1, p0, p1, 0);
-        nu0 = nu1;
-        p0 = p1;
+    // Zoomed in, most orbits miss the window: the ring test skips those larger than the view
+    // around a focus near it, and the first halvings those around foci farther away
+    Tracer tracer(el, focus, projection, window_size, tolerance_px, margin_px, out);
+    if (!tracer.ring_reaches_window()) {
+        return;
     }
+    tracer.refine(nu_begin, nu_end, tracer.camera_at(nu_begin), tracer.camera_at(nu_end), 0, false,
+            false);
 }
 
 void append_dashes(std::span<const Segment> segments, float dash_px, float gap_px,
@@ -682,21 +781,28 @@ void append_dashes(std::span<const Segment> segments, float dash_px, float gap_p
     }
     const double period = static_cast<double>(dash_px) + gap_px;
     for (const Segment& segment : segments) {
-        const sf::Vector2f direction = segment.b - segment.a;
-        const double length = Vec(direction).length();
+        // The pattern runs along the orbit: a point a fraction f of the way from `a` to `b` along
+        // it is f r / (1 - f + f r) of the way on screen, r being the depth ratio
+        const double length = segment.arc_b_px - segment.arc_a_px;
         if (!(length > 0.0)) {
             continue;
         }
+        const sf::Vector2f direction = segment.b - segment.a;
+        const double r = segment.depth_ratio;
+        const auto point = [&](double t) {
+            const double f = t / length;
+            return segment.a + direction * static_cast<float>(f * r / (1.0 - f + f * r));
+        };
         const auto append = [&](double t0, double t1) {
-            lines.append({segment.a + direction * static_cast<float>(t0 / length), color});
-            lines.append({segment.a + direction * static_cast<float>(t1 / length), color});
+            lines.append({point(t0), color});
+            lines.append({point(t1), color});
         };
         // Where the segment starts in the pattern: dashes begin at multiples of the period
-        double phase = std::fmod(segment.arc_px, period);
+        double phase = std::fmod(segment.arc_a_px, period);
         if (phase < 0.0) {
             phase += period;
         }
-        double t = 0.0;  // from the segment's start
+        double t = 0.0;  // along the orbit from the segment's start
         while (t < length) {
             if (phase < dash_px) {
                 append(t, std::min(length, t + dash_px - phase));

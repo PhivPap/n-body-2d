@@ -66,10 +66,6 @@ void ViewPort::center_on_coords(sf::Vector2<double> coords) {
     rect.position = coords - (rect.size / 2.0);
 }
 
-sf::Vector2f ViewPort::coords_to_pos_on_viewport(const sf::Vector2<double>& coords) const {
-    return sf::Vector2f(screen_transform().to_screen(coords));
-}
-
 sf::Vector2<double> ViewPort::pos_on_viewport_to_coords(const sf::Vector2f& pos) const {
     const auto relative_pos = pos.componentWiseDiv(window_res);
     return rect.position + rect.size.componentWiseMul(sf::Vector2<double>(relative_pos));
@@ -83,6 +79,11 @@ sf::Rect<double> ViewPort::get_rect() const {
     return rect;
 }
 
-ScreenTransform ViewPort::screen_transform() const {
-    return {rect.position, pixels_per_meter};
+// The view axis meets the window at its top-left corner, whose world x and y are the eye's: a
+// position's window coordinates are its x and y less the corner's, times the pixels per metre
+Projection ViewPort::projection() const {
+    return {.kind = Projection::Kind::ORTHOGRAPHIC, .eye = {rect.position.x, rect.position.y, 0.0},
+            .right = {1.0, 0.0, 0.0}, .down = {0.0, 1.0, 0.0}, .forward = {0.0, 0.0, 1.0},
+            .scale = pixels_per_meter, .axis_px = {0.0, 0.0}, .near_m = 0.0,
+            .reference_scale = pixels_per_meter};
 }

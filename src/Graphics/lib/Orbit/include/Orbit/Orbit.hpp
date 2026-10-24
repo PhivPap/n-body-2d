@@ -5,31 +5,40 @@
 #include <span>
 #include <vector>
 
+#include "Camera/Projection.hpp"
 #include "SFML/Graphics.hpp"
 #include "SFML/System.hpp"
-#include "ViewPort/ViewPort.hpp"
 
 
 // Two-body orbits of bodies around the named bodies they orbit, and the conics they trace on
-// screen. World y maps straight to screen y, which points down, so a positive angular momentum
-// is clockwise on screen.
+// screen through a projection. Orientations are measured against the world's x-y plane:
+// inclinations from +z, longitudes from +x towards +y.
 namespace Orbit {
-using Vec = sf::Vector2<double>;
+using Vec = sf::Vector3<double>;
 
 // Osculating two-body elements of a relative state, for any conic. The energy tells closed orbits
 // from open ones, and e is kept on its side of 1: nearly radial orbits have e = 1 to double
-// precision, and their shape comes from p and a.
+// precision, and their shape comes from p and a. The perifocal basis P, Q spans the orbit's plane.
 struct Elements {
     double mu = 0.0;                 // G (m1 + m2) [m^3/s^2]
     double distance = 0.0;           // |r| [m]
     double speed = 0.0;              // |v| [m/s]
-    double angular_momentum = 0.0;   // h = r.x v.y - r.y v.x [m^2/s]; > 0 is clockwise on screen
+    // h = r x v [m^2/s], normal to the orbit's plane, and |h|
+    Vec angular_momentum;
+    double angular_momentum_norm = 0.0;
     double eccentricity = 0.0;
     double semi_latus_rectum = 0.0;  // p = h^2 / mu = a (1 - e^2) [m]
     double semi_major_axis = 0.0;    // -mu / (2 energy): < 0 for open orbits, inf for parabolas [m]
     double periapsis = 0.0;          // p / (1 + e) [m]
     double apoapsis = 0.0;           // a (1 + e) for closed orbits, else inf [m]
-    double periapsis_angle = 0.0;    // world direction from the focus to the periapsis [rad]
+    Vec perifocal_p;                 // unit, from the focus towards the periapsis
+    Vec perifocal_q;                 // unit, a right angle ahead of P in the direction of motion
+    double inclination = 0.0;        // of the orbit's plane, from +z to h, [0, pi] [rad]
+    // The longitude of the ascending node, where the body rises through the x-y plane, and the
+    // angle from it to the periapsis in the direction of motion, [0, 2 pi) [rad]; neither for an
+    // orbit in the x-y plane
+    std::optional<double> ascending_node;
+    std::optional<double> argument_of_periapsis;
     double true_anomaly = 0.0;       // from the periapsis in the direction of motion, (-pi, pi]
     double period = 0.0;             // closed orbits, else inf [s]
     double time_to_periapsis = 0.0;  // to the next periapsis, inf if leaving on an open orbit [s]
@@ -46,7 +55,8 @@ struct Elements {
 // mu = G (m1 + m2). nullopt unless mu > 0, the distance is > 0, the motion isn't purely radial
 // (which has no conic) and the inputs and results are finite, except for the values that are
 // inf by definition: an open orbit's apoapsis, period and time to a periapsis it passed. A
-// circular orbit's periapsis is where the body is (e < 1e-12, whose periapsis is rounding noise).
+// circular orbit's periapsis is where the body is (e < 1e-12, whose periapsis is rounding noise),
+// and an orbit inclined less than 1e-12 rad from the x-y plane (or from its other side) is in it.
 std::optional<Elements> elements(Vec rel_pos, Vec rel_vel, double mu);
 
 // How far from its focus trace() draws an orbit: its apoapsis, or how far out an open one goes
@@ -122,9 +132,11 @@ std::optional<Attractor> find_attractor(const Target& target, std::span<const ui
         std::span<const uint8_t> excluded);
 
 // Whether a target with `angular_momentum` around `attractor` goes around the other way than the
-// attractor's primary goes around its own primary, like Triton around Neptune. Never for a
-// primary without a primary, such as the Sun.
-bool retrograde(double angular_momentum, const Attractor& attractor,
+// attractor's primary goes around its own primary, its angular momentum more than a right angle
+// from the primary's, like Triton around Neptune. Around a primary without a primary, such as the
+// Sun, whether it goes around the other way than +z turns: inclined more than a right angle, like
+// Halley's comet.
+bool retrograde(Vec angular_momentum, const Attractor& attractor,
         std::span<const uint32_t> named, std::span<const int32_t> primaries, const Vec* pos,
         const Vec* vel);
 
@@ -146,20 +158,27 @@ std::optional<BodyOrbit> body_orbit(uint32_t index, std::optional<uint32_t> rank
 
 struct Segment {
     sf::Vector2f a, b;
-    double arc_px = 0.0;  // how far along the orbit `a` is from the periapsis, in window pixels
+    // How far along the orbit `a` and `b` are from the periapsis: lengths along it in metres, times
+    // the projection's reference scale
+    double arc_a_px = 0.0, arc_b_px = 0.0;
+    // The depth at `b` over the depth at `a` in perspective, else 1: the inverse depth, and the
+    // length along the orbit over the depth, vary linearly between them on screen
+    double depth_ratio = 1.0;
 };
 
-// The conic of `el` around `focus` as window-pixel segments, in order along the orbit from its
-// periapsis (closed orbits) or its incoming end (open ones, out to extent()), refined until the
-// curve is within `tolerance_px` of its chords, and clipped to the window grown by `margin_px`.
-// Where a stretch of them starts, arc_px is arc_length(); along it, the chords add up.
-void trace(const Elements& el, Vec focus, const ScreenTransform& transform,
+// The conic of `el` around `focus` as window-pixel segments through `projection`, in order along
+// the orbit from its periapsis (closed orbits) or its incoming end (open ones, out to extent()),
+// refined until the projected curve is within `tolerance_px` of its chords, and clipped to the
+// near plane and to the window grown by `margin_px`. Where a stretch of them starts, its length
+// along the orbit is arc_length(); along it, the arcs' lengths, from their chords, add up.
+void trace(const Elements& el, Vec focus, const Projection& projection,
         sf::Vector2f window_size, std::vector<Segment>& out, double tolerance_px,
         double margin_px);
 
 // Dashes along segments, as pairs of vertices for sf::PrimitiveType::Lines. They are laid out by
-// the segments' arc_px from the periapsis, so they keep their places on the orbit whatever part of
-// it the window shows: a followed body passes them, as it passes the grid's lines.
+// the segments' lengths along the orbit from its periapsis, so they keep their places on it
+// whatever part of it the window shows and from wherever it is seen: a followed body passes them,
+// as it passes the grid's lines.
 void append_dashes(std::span<const Segment> segments, float dash_px, float gap_px,
         sf::Color color, sf::VertexArray& lines);
 }  // namespace Orbit

@@ -1,6 +1,8 @@
 #include "Panel/InspectorPanel.hpp"
 
 #include <cmath>
+#include <limits>
+#include <numbers>
 
 #include "Constants/Constants.hpp"
 #include "Logger/Distance.hpp"
@@ -26,6 +28,10 @@ std::string mass(double kg) {
     return std::isfinite(kg) ? fmt::format("{:.4g}kg", kg) : "-";
 }
 
+std::string angle(double rad) {
+    return std::isfinite(rad) ? fmt::format("{:.2f}°", rad * 180.0 / std::numbers::pi) : "-";
+}
+
 std::string attractor(std::string_view id, uint32_t inner_count) {
     return inner_count > 0 ? fmt::format("{} (+{} inner)", id, inner_count) : std::string(id);
 }
@@ -35,8 +41,8 @@ std::string attractor(std::string_view id, uint32_t inner_count) {
 namespace {
 using namespace InspectorFormat;
 
-std::string vector(const sf::Vector2<double>& v, std::string (*format)(double)) {
-    return fmt::format("({}, {})", format(v.x), format(v.y));
+std::string vector(const sf::Vector3<double>& v, std::string (*format)(double)) {
+    return fmt::format("({}, {}, {})", format(v.x), format(v.y), format(v.z));
 }
 
 // The rows of a single body's orbit
@@ -64,8 +70,11 @@ void orbit_rows(const InspectorDisplayedData::Orbit& o) {
         Ui::row("Excess speed", speed(*o.excess_speed_m_s));
     }
     Ui::row("Next Pe in", o.time_to_periapsis_s ? time(*o.time_to_periapsis_s) : "passed");
-    Ui::row("Direction", fmt::format("{}{}", o.clockwise ? "clockwise" : "counter-clockwise",
-                                 o.retrograde ? " (retrograde)" : ""));
+    Ui::row("Inclination", angle(o.inclination_rad));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    Ui::row("Node / Arg. Pe", fmt::format("{} / {}", angle(o.ascending_node_rad.value_or(nan)),
+                                      angle(o.argument_of_periapsis_rad.value_or(nan))));
+    Ui::row("Direction", o.retrograde ? "retrograde" : "prograde");
 }
 }  // namespace
 

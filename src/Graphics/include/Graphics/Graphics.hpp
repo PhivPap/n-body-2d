@@ -6,6 +6,7 @@
 #include "ActionLog/ActionLog.hpp"
 #include "Body/Body.hpp"
 #include "BufferedMeanCalculator/BufferedMeanCalculator.hpp"
+#include "Camera/Projection.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "NamedBodies/NamedBodies.hpp"
@@ -111,10 +112,10 @@ private:
     std::optional<float> locked_white{};  // bodies/px, while the exposure is locked
     bool bloom = graphics_cfg.bloom;
     int stretch_steps = 0;  // faint light lifted STRETCH_FACTOR times a step, not in the config
-    // The bodies' positions and velocities in the x-y plane, copied together every frame: see
-    // copy_bodies()
-    std::vector<sf::Vector2<double>> body_positions_cache;
-    std::vector<sf::Vector2<double>> body_velocities_cache;
+    std::vector<sf::Vector3<double>> body_positions_cache;
+    // Velocities read right after the positions, for the bodies whose orbits are worked out this
+    // frame: see snapshot_velocities()
+    std::vector<sf::Vector3<double>> body_velocities_cache;
     StopWatch sw;
     sf::VertexArray body_vertex_array;
     sf::RenderWindow& window;
@@ -122,7 +123,7 @@ private:
     StopWatch frame_sw;  // since the last frame, for the trail fade and the exposure
     // Speed and Doppler: velocities relative to the followed selection's, else to the
     // barycentre's, coloured up to velocity_scale (m/s), measured on screen
-    sf::Vector2<double> barycentre_velocity;
+    sf::Vector3<double> barycentre_velocity;
     float velocity_scale = 1.f;
     bool velocity_scale_known = false;
     RLCaller velocity_scale_rate_limiter{Constants::Graphics::VELOCITY_SCALE_UPDATE_TIMER};
@@ -176,7 +177,7 @@ private:
     bool is_box_selecting() const;
     void cancel_select();
     void update_hover_cursor();
-    void copy_bodies();
+    void snapshot_velocities();
     void update_primaries();
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     float hover_radius() const;
@@ -185,12 +186,12 @@ private:
             std::optional<uint32_t> heaviest_near) const;
     void update_hover(std::optional<uint32_t> heaviest_near_cursor);
     void draw_grid();
-    sf::Vector2<double> reference_velocity() const;
+    sf::Vector3<double> reference_velocity() const;
     void write_velocities();
     void update_velocity_scale();
     void draw_bodies();
     void update_marker_colors();
-    bool append_orbit(const Orbit::BodyOrbit& orbit, const ScreenTransform& transform,
+    bool append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
             sf::Color color, sf::VertexArray& lines);
     void draw_named_orbits();
     void draw_selection_orbit();

@@ -5,12 +5,10 @@
 
 
 Selector::Selector(const Bodies& bodies, 
-        const std::vector<sf::Vector2<double>>& body_positions_cache, 
-        const std::vector<sf::Vector2<double>>& body_velocities_cache,
+        const std::vector<sf::Vector3<double>>& body_positions_cache, 
         sf::VertexArray& body_vertex_array)
         : bodies(bodies), body_positions_cache(body_positions_cache), 
-        body_velocities_cache(body_velocities_cache), body_vertex_array(body_vertex_array),
-        mask(bodies.n, 0) {
+        body_vertex_array(body_vertex_array), mask(bodies.n, 0) {
     assert(body_vertex_array.getVertexCount() == bodies.n);
     selected_body_indices.reserve(bodies.n);
 }
@@ -69,7 +67,7 @@ const std::vector<uint8_t>& Selector::selection_mask() const {
 // precise far from the origin
 Selector::SelectionStats Selector::compute_stats() const {
     const Orbit::Target target = Orbit::barycentre(selected_body_indices, bodies.mass_data(),
-            body_positions_cache.data(), body_velocities_cache.data());
+            body_positions_cache.data(), bodies.vel_data());
     return SelectionStats{
         .n = static_cast<uint32_t>(selected_body_indices.size()),
         .total_mass = target.mass,

@@ -2,6 +2,8 @@
 
 #include <GL/gl.h>
 #include <algorithm>
+#include <cstring>
+#include <limits>
 #include <numbers>
 #include <numeric>
 
@@ -80,13 +82,68 @@ void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
         }
     }
 }
+
+// The window positions of `n` bodies through `projection`, of kind K, which stop OFF_SCREEN_PX out
+// along x and y: bodies behind the near plane go there too (NaN, which the clamp from below takes
+// to -OFF_SCREEN_PX). Chunks of HOVER_CHUNK_SIZE bodies with one within sqrt(radius_squared) of
+// `cursor` (none for a negative radius) are passed to `search`. Each chunk is projected one body
+// per lane into float arrays, tested against the cursor, then interleaved into the vertices:
+// projected straight into them, GCC builds the interleaved pairs and works out the cursor test
+// apart (at 1M bodies, 0.57 ms against 0.45 orthographic, 0.92 against 0.63 in perspective).
+// Clamping, not selecting, what is stored keeps the float conversion out of a branch: a
+// conversion may trap, and the loop wouldn't vectorize.
+template <Projection::Kind K, typename Search>
+void project_bodies(const Projection& projection, const sf::Vector3<double>* positions,
+        sf::Vertex* vertices, uint64_t n, sf::Vector2f cursor, float radius_squared,
+        Search search) {
+    using namespace Constants::Graphics;
+    constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+    // In camera coordinates, scaled
+    const sf::Vector3<double> eye = projection.eye, right = projection.scale * projection.right,
+                              down = projection.scale * projection.down;
+    const sf::Vector3<double> forward = projection.forward;
+    const sf::Vector2<double> axis = projection.axis_px;
+    const double near_m = projection.near_m;
+    alignas(64) float xs[HOVER_CHUNK_SIZE], ys[HOVER_CHUNK_SIZE];
+    for (uint64_t begin = 0; begin < n; begin += HOVER_CHUNK_SIZE) {
+        const uint64_t count = std::min(n - begin, HOVER_CHUNK_SIZE);
+        const sf::Vector3<double>* chunk = positions + begin;
+        for (uint64_t i = 0; i < count; i++) {
+            const sf::Vector3<double> offset = chunk[i] - eye;
+            double x = offset.dot(right), y = offset.dot(down);
+            if constexpr (K == Projection::Kind::PERSPECTIVE) {
+                // NaN behind the near plane: selecting between constants keeps the division, which
+                // may trap, out of a branch
+                const double depth = offset.dot(forward);
+                const double hidden = depth >= near_m ? 0.0 : NaN;
+                x = (x + hidden) / depth;
+                y = (y + hidden) / depth;
+            }
+            xs[i] = std::min(OFF_SCREEN_PX,
+                    std::max(-OFF_SCREEN_PX, static_cast<float>(x + axis.x)));
+            ys[i] = std::min(OFF_SCREEN_PX,
+                    std::max(-OFF_SCREEN_PX, static_cast<float>(y + axis.y)));
+        }
+        bool near = false;
+        for (uint64_t i = 0; i < count; i++) {
+            const float dx = xs[i] - cursor.x, dy = ys[i] - cursor.y;
+            near |= dx * dx + dy * dy < radius_squared;
+        }
+        for (uint64_t i = 0; i < count; i++) {
+            vertices[begin + i].position = {xs[i], ys[i]};
+        }
+        if (near) {
+            search(begin, begin + count);
+        }
+    }
+}
 }  // namespace
 
  Graphics::Graphics(const Config& cfg, const Bodies& bodies, sf::RenderWindow& window)
         : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
           window(window), vp(sf::Vector2f(window.getSize()), graphics_cfg.pixel_scale),
-          selector(bodies, body_positions_cache, body_velocities_cache, body_vertex_array),
+          selector(bodies, body_positions_cache, body_vertex_array),
           apsis_label(Text::font(), "", Constants::Graphics::APSIS_CHARACTER_SIZE) {
     window.setFramerateLimit(graphics_cfg.fps);
     window.setVerticalSyncEnabled(graphics_cfg.vsync_enabled);
@@ -107,12 +164,11 @@ void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
         Log::warning("Config::Graphics::render::groups: no body has the id or id group {}", keys);
     }
     // The velocity frame without a followed selection: the barycentre's, of all the bodies
-    copy_bodies();
     if (bodies.n > 0) {
         std::vector<uint32_t> all(bodies.n);
         std::iota(all.begin(), all.end(), 0u);
-        barycentre_velocity = Orbit::barycentre(all, bodies.mass_data(),
-                body_positions_cache.data(), body_velocities_cache.data()).vel;
+        barycentre_velocity = Orbit::barycentre(all, bodies.mass_data(), bodies.pos_data(),
+                bodies.vel_data()).vel;
     }
     update_marker_colors();
 
@@ -223,17 +279,18 @@ void Graphics::update_hover_cursor() {
     }
 }
 
-// The bodies' positions and velocities in the x-y plane, which the view shows from -z. A body's
-// velocity is read right after its position: at a million steps a second, a moon's velocity read
-// a few hundred microseconds later is some way further round its orbit, which then looks
-// eccentric. While the simulation runs, velocities still lag positions by half a step, which the
-// elements reflect slightly.
-void Graphics::copy_bodies() {
-    const sf::Vector3<double>* positions = bodies.pos_data();
-    const sf::Vector3<double>* velocities = bodies.vel_data();
-    for (uint64_t i = 0; i < bodies.n; i++) {
-        body_positions_cache[i] = {positions[i].x, positions[i].y};
-        body_velocities_cache[i] = {velocities[i].x, velocities[i].y};
+// The velocities of the bodies whose orbits the frame works out, read right after the positions:
+// at a million steps a second, a moon's velocity read a few hundred microseconds later is some
+// way further round its orbit, which then looks eccentric. The named bodies' (the attractors' and
+// A's) and the selected body's; update_hover() reads the hovered body's, which only the tooltip's
+// distance and speed show. While the simulation runs, velocities still lag positions by half a
+// step, which the elements reflect slightly.
+void Graphics::snapshot_velocities() {
+    for (const uint32_t index : named_bodies.indices()) {
+        body_velocities_cache[index] = bodies.vel(index);
+    }
+    if (const auto selected = selector.selected_body()) {
+        body_velocities_cache[*selected] = bodies.vel(*selected);
     }
 }
 
@@ -243,7 +300,9 @@ void Graphics::update_primaries() {
             body_positions_cache.data());
 }
 
-// A body's orbit, with its satellites. Primaries are only refreshed while orbits are worked out.
+// A body's orbit, with its satellites, for a named, selected or hovered body: those whose
+// velocities the frame read (snapshot_velocities()). Primaries are only refreshed while orbits
+// are worked out.
 std::optional<Orbit::BodyOrbit> Graphics::body_orbit(uint32_t index) {
     primaries_update_rate_limiter.try_call(std::bind(&Graphics::update_primaries, this));
     return Orbit::body_orbit(index, named_bodies.rank(index), named_bodies.indices(), primaries,
@@ -257,39 +316,32 @@ float Graphics::hover_radius() const {
 }
 
 // The bodies' window positions, and the heaviest body within hover_radius() of the hover cursor
-// (the nearest of equal masses). A vectorized pass tells whether chunks of bodies have one near
-// the cursor, in world coordinates with a pixel to spare for the rounding of window positions to
-// float, and only those chunks are searched: a search in the pass would keep it from vectorizing.
+// (the nearest of equal masses). The vectorized projection also tells whether chunks of bodies
+// have one near the cursor, with a pixel to spare for the rounding of the search's own sums, and
+// only those chunks are searched: a search in the pass would keep it from vectorizing.
 std::optional<uint32_t> Graphics::transform_bodies() {
+    using Kind = Projection::Kind;
     if (bodies.n == 0) {
         return std::nullopt;
     }
-    const ScreenTransform transform = vp.screen_transform();
-    const sf::Vector2<double>* positions = body_positions_cache.data();
-    sf::Vertex* vertices = &body_vertex_array[0];
-    if (!hover_cursor) {
-        for (uint64_t i = 0; i < bodies.n; i++) {
-            vertices[i].position = sf::Vector2f(transform.to_screen(positions[i]));
-        }
-        return std::nullopt;
-    }
+    const Projection projection = vp.projection();
     const float radius = hover_radius();
-    const sf::Vector2<double> cursor =
-            transform.origin + sf::Vector2<double>(*hover_cursor) / transform.pixels_per_meter;
-    const double world_radius = (radius + 1.0) / transform.pixels_per_meter;
-    const double world_radius_squared = world_radius * world_radius;
+    const sf::Vector2f cursor = hover_cursor.value_or(sf::Vector2f());
+    const float radius_squared = hover_cursor ? (radius + 1.f) * (radius + 1.f) : -1.f;
     HeaviestBody heaviest;
-    for (uint64_t begin = 0; begin < bodies.n; begin += Constants::Graphics::HOVER_CHUNK_SIZE) {
-        const uint64_t end = std::min(bodies.n, begin + Constants::Graphics::HOVER_CHUNK_SIZE);
-        bool near = false;
-        for (uint64_t i = begin; i < end; i++) {
-            vertices[i].position = sf::Vector2f(transform.to_screen(positions[i]));
-            near |= (positions[i] - cursor).lengthSquared() < world_radius_squared;
-        }
-        if (near) {
-            find_bodies_near(heaviest, *hover_cursor, radius, body_vertex_array, bodies.mass_data(),
-                    render_groups.visibility(), begin, end);
-        }
+    const auto search = [&](uint64_t begin, uint64_t end) {
+        find_bodies_near(heaviest, *hover_cursor, radius, body_vertex_array, bodies.mass_data(),
+                render_groups.visibility(), begin, end);
+    };
+    const sf::Vector3<double>* positions = body_positions_cache.data();
+    sf::Vertex* vertices = &body_vertex_array[0];
+    if (projection.kind == Kind::PERSPECTIVE) {
+        project_bodies<Kind::PERSPECTIVE>(projection, positions, vertices, bodies.n, cursor,
+                radius_squared, search);
+    }
+    else {
+        project_bodies<Kind::ORTHOGRAPHIC>(projection, positions, vertices, bodies.n, cursor,
+                radius_squared, search);
     }
     return heaviest.index;
 }
@@ -306,9 +358,13 @@ std::optional<uint32_t> Graphics::pick_body(sf::Vector2f point,
     return marker;
 }
 
-// The body under the hover cursor
+// The body under the hover cursor. Its velocity is read now if snapshot_velocities() didn't.
 void Graphics::update_hover(std::optional<uint32_t> heaviest_near_cursor) {
     hovered_body = hover_cursor ? pick_body(*hover_cursor, heaviest_near_cursor) : std::nullopt;
+    if (hovered_body && !named_bodies.rank(*hovered_body)
+            && hovered_body != selector.selected_body()) {
+        body_velocities_cache[*hovered_body] = bodies.vel(*hovered_body);
+    }
 }
 
 // This calculation guarantees:
@@ -356,22 +412,23 @@ void Graphics::draw_grid() {
 }
 
 // What Speed and Doppler colours are relative to: what the view follows
-sf::Vector2<double> Graphics::reference_velocity() const {
+sf::Vector3<double> Graphics::reference_velocity() const {
     return follow_selected && cached_selection_stats ? cached_selection_stats->weighted_velocity
                                                      : barycentre_velocity;
 }
 
-// Speed and Doppler: the bodies' velocities in their vertices, in a loop of its own so that
-// transform_bodies() stays vectorized
+// Speed and Doppler: the bodies' velocities in the x-y plane in their vertices, read live like
+// their positions, in a loop of its own so that transform_bodies() stays vectorized
 void Graphics::write_velocities() {
     if (bodies.n == 0) {
         return;
     }
-    const sf::Vector2<double> reference = reference_velocity();
-    const sf::Vector2<double>* velocities = body_velocities_cache.data();
+    const sf::Vector3<double> reference = reference_velocity();
+    const sf::Vector3<double>* velocities = bodies.vel_data();
     sf::Vertex* vertices = &body_vertex_array[0];
     for (uint64_t i = 0; i < bodies.n; i++) {
-        vertices[i].texCoords = sf::Vector2f(velocities[i] - reference);
+        vertices[i].texCoords = {static_cast<float>(velocities[i].x - reference.x),
+                static_cast<float>(velocities[i].y - reference.y)};
     }
 }
 
@@ -428,22 +485,22 @@ void Graphics::draw_bodies() {
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
-// velocity (read with their positions), or white
+// velocity in the x-y plane (read with their positions), or white
 void Graphics::update_marker_colors() {
     using namespace Constants::Graphics;
     using ColorMode = Config::Graphics::ColorMode;
     const std::vector<uint32_t>& named = named_bodies.indices();
     marker_colors.assign(named.size(), NAMED_BODY_COLOR);
-    const sf::Vector2<double> reference = reference_velocity();
+    const sf::Vector3<double> reference = reference_velocity();
     for (size_t rank = 0; rank < named.size(); rank++) {
         const uint32_t index = named[rank];
-        const sf::Vector2<double> v = body_velocities_cache[index] - reference;
+        const sf::Vector3<double> v = body_velocities_cache[index] - reference;
         if (color_mode == ColorMode::GROUPS) {
             const RenderGroup& group = render_groups.groups()[render_groups.of_body()[index]];
             marker_colors[rank] = Colors::display_hue(Colors::to_linear(group.color));
         }
         else if (color_mode == ColorMode::SPEED) {
-            const auto t = static_cast<float>(v.length() / velocity_scale);
+            const auto t = static_cast<float>(std::hypot(v.x, v.y) / velocity_scale);
             marker_colors[rank] = Colors::display_hue(Colors::ramp_linear(SPEED_STOPS, t));
         }
         else if (color_mode == ColorMode::DOPPLER) {
@@ -454,17 +511,17 @@ void Graphics::update_marker_colors() {
 }
 
 // Appends an osculating orbit around its attractor's barycentre to `lines`, dashed, unless it is
-// too small to see. It is traced in double precision and clipped to the window, so it stays exact
-// at any zoom.
-bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const ScreenTransform& transform,
+// too small to see at its focus's depth. It is traced in double precision and clipped to the
+// window, so it stays exact at any zoom.
+bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
         sf::Color color, sf::VertexArray& lines) {
     using namespace Constants::Graphics;
     const Orbit::Elements& el = orbit.elements;
-    if (Orbit::extent(el) * transform.pixels_per_meter < ORBIT_MIN_SIZE_PX) {
+    if (Orbit::extent(el) * projection.scale_at(orbit.attractor.pos) < ORBIT_MIN_SIZE_PX) {
         return false;
     }
     orbit_segments.clear();
-    Orbit::trace(el, orbit.attractor.pos, transform, vp.get_window_res(), orbit_segments,
+    Orbit::trace(el, orbit.attractor.pos, projection, vp.get_window_res(), orbit_segments,
             ORBIT_TOLERANCE_PX, ORBIT_CLIP_MARGIN_PX);
     Orbit::append_dashes(orbit_segments, ORBIT_DASH_PX, ORBIT_GAP_PX, color, lines);
     return true;
@@ -477,12 +534,12 @@ void Graphics::draw_named_orbits() {
     }
     const std::optional<uint32_t> selected =
             selection_show_orbit && selection_orbit ? selector.selected_body() : std::nullopt;
-    const ScreenTransform transform = vp.screen_transform();
+    const Projection projection = vp.projection();
     named_orbit_lines.clear();
     for (const uint32_t index : named_bodies.indices()) {
         if (index != selected) {
             if (const auto orbit = body_orbit(index)) {
-                append_orbit(*orbit, transform, Constants::Graphics::NAMED_ORBIT_COLOR,
+                append_orbit(*orbit, projection, Constants::Graphics::NAMED_ORBIT_COLOR,
                         named_orbit_lines);
             }
         }
@@ -498,20 +555,23 @@ void Graphics::draw_selection_orbit() {
     }
     const Orbit::Elements& el = selection_orbit->elements;
     const Orbit::Vec focus = selection_orbit->attractor.pos;
-    const ScreenTransform transform = vp.screen_transform();
+    const Projection projection = vp.projection();
     orbit_lines.clear();
-    if (!append_orbit(*selection_orbit, transform, ORBIT_COLOR, orbit_lines)) {
+    if (!append_orbit(*selection_orbit, projection, ORBIT_COLOR, orbit_lines)) {
         return;
     }
     window.draw(orbit_lines);
     const sf::Vector2f window_size = vp.get_window_res();
 
     const auto draw_apsis = [&](double nu, const char* name) {
-        const Orbit::Vec pos = transform.to_screen(focus + el.position_at(nu));
-        if (pos.x >= 0.0 && pos.x <= window_size.x && pos.y >= 0.0 && pos.y <= window_size.y) {
-            apsis_marker.setPosition(sf::Vector2f(pos));
+        const Orbit::Vec apsis = focus + el.position_at(nu);
+        const Orbit::Vec window_pos = projection.to_window(apsis);
+        const sf::Vector2f pos(static_cast<float>(window_pos.x), static_cast<float>(window_pos.y));
+        if (projection.in_front(apsis) && window_pos.x >= 0.0 && window_pos.x <= window_size.x
+                && window_pos.y >= 0.0 && window_pos.y <= window_size.y) {
+            apsis_marker.setPosition(pos);
             window.draw(apsis_marker);
-            const sf::Vector2f label_pos = sf::Vector2f(pos) + APSIS_LABEL_OFFSET_PX;
+            const sf::Vector2f label_pos = pos + APSIS_LABEL_OFFSET_PX;
             apsis_label.setString(name);
             apsis_label.setPosition({std::round(label_pos.x), std::round(label_pos.y)});
             window.draw(apsis_label);
@@ -544,8 +604,11 @@ void Graphics::update_selection_tracking() {
 
     const auto new_selection_stats = selector.compute_stats();
 
+    // In the view's plane
     if (follow_selected && cached_selection_stats) {
-        vp.pan_coords(new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass);
+        const sf::Vector3<double> moved =
+                new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass;
+        vp.pan_coords({moved.x, moved.y});
     }
 
     cached_selection_stats = new_selection_stats;
@@ -593,7 +656,9 @@ void Graphics::update_inspector_panel() {
             .time_to_periapsis_s = std::isfinite(el.time_to_periapsis)
                                            ? std::optional(el.time_to_periapsis)
                                            : std::nullopt,
-            .clockwise = el.angular_momentum > 0.0,
+            .inclination_rad = el.inclination,
+            .ascending_node_rad = el.ascending_node,
+            .argument_of_periapsis_rad = el.argument_of_periapsis,
             .retrograde = selection_orbit->retrograde,
             .satellite_count = selection_orbit->satellite_count};
 }
@@ -653,13 +718,15 @@ void Graphics::draw_selection_overlay() {
         window.draw(selector);
     }
 
-    if (cached_selection_stats && selection_show_center_of_mass) {
-        const sf::Vector2f CoM_pos =
-                vp.coords_to_pos_on_viewport(cached_selection_stats->center_of_mass);
+    const Projection projection = vp.projection();
+    if (cached_selection_stats && selection_show_center_of_mass
+            && projection.in_front(cached_selection_stats->center_of_mass)) {
+        const sf::Vector3<double> CoM_pos =
+                projection.to_window(cached_selection_stats->center_of_mass);
         const float marker_radius = body_diameter_pixels / 2.0f + 2.0f;
         sf::CircleShape CoM_marker(marker_radius);
         CoM_marker.setOrigin({marker_radius, marker_radius});
-        CoM_marker.setPosition(CoM_pos);
+        CoM_marker.setPosition({static_cast<float>(CoM_pos.x), static_cast<float>(CoM_pos.y)});
         CoM_marker.setFillColor(sf::Color(0, 255, 0, 255));
         window.draw(CoM_marker);
     }
@@ -715,7 +782,7 @@ void Graphics::draw_tooltip() {
                 Ui::row("Rel. speed", InspectorFormat::speed(orbit->elements.speed));
             }
             else {
-                Ui::row("Speed", InspectorFormat::speed(body_velocities_cache[index].length()));
+                Ui::row("Speed", InspectorFormat::speed(bodies.vel(index).length()));
             }
             Ui::end_rows();
         }
@@ -1020,7 +1087,8 @@ void Graphics::show_all_groups() {
 
 void Graphics::center_on_selection_center_of_mass() {
     if (cached_selection_stats) {
-        vp.center_on_coords(cached_selection_stats->center_of_mass);
+        const sf::Vector3<double>& centre = cached_selection_stats->center_of_mass;
+        vp.center_on_coords({centre.x, centre.y});
         reset_trails();  // or every body draws a segment across the jump
         action_log.log("Centered on selection CoM");
     }
@@ -1097,7 +1165,9 @@ void Graphics::draw_frame() {
     pan_if_view_grabbed();
     update_select_drag();
     update_hover_cursor();
-    copy_bodies();
+    std::memcpy(body_positions_cache.data(), bodies.pos_data(),
+            bodies.n * sizeof(sf::Vector3<double>));
+    snapshot_velocities();
     update_selection_tracking();
     update_hover(transform_bodies());
     update_selection_orbit();

@@ -2,6 +2,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -13,9 +14,12 @@
 #include "Orbit/Orbit.hpp"
 
 using Orbit::Vec;
+using Point = sf::Vector2<double>;  // a window position [px]
 
 // Checks that a is within a relative `tolerance` of b
 #define CHECK_REL(a, b, tolerance) CHECK_NEAR((a), (b), (tolerance) * std::abs(b))
+// Checks that vectors a and b are within `tolerance` of each other
+#define CHECK_VEC(a, b, tolerance) CHECK_NEAR(((a) - (b)).length(), 0.0, (tolerance))
 
 
 namespace {
@@ -32,12 +36,72 @@ Orbit::Elements elements(Vec rel_pos, Vec rel_vel, double mu = MU) {
     return el.value_or(Orbit::Elements{});
 }
 
+// A rotation, as the images of the axes
+struct Rotation {
+    Vec x, y, z;
+
+    Vec operator()(Vec v) const {
+        return v.x * x + v.y * y + v.z * z;
+    }
+};
+
+// The rotation that orients an orbit: about z by the longitude of the ascending node, about x by
+// the inclination and about z by the argument of periapsis, which takes x and y to P and Q
+Rotation orientation(double node, double inclination, double argument) {
+    const double cn = std::cos(node), sn = std::sin(node), ci = std::cos(inclination);
+    const double si = std::sin(inclination), ca = std::cos(argument), sa = std::sin(argument);
+    return {{cn * ca - sn * sa * ci, sn * ca + cn * sa * ci, sa * si},
+            {-cn * sa - sn * ca * ci, -sn * sa + cn * ca * ci, ca * si}, {sn * si, -cn * si, ci}};
+}
+
 // The state at true anomaly `nu` on an orbit of eccentricity `e` and semi-latus rectum `p`, with
-// its periapsis along +x, moving counter-clockwise in world coordinates
-std::pair<Vec, Vec> state_at(double e, double p, double nu) {
-    const Vec pos = p / (1.0 + e * std::cos(nu)) * Vec(std::cos(nu), std::sin(nu));
-    const Vec vel = std::sqrt(MU / p) * Vec(-std::sin(nu), e + std::cos(nu));
-    return {pos, vel};
+// its periapsis along +x, moving counter-clockwise in the x-y plane seen from +z, or oriented by
+// `rotation`
+std::pair<Vec, Vec> state_at(double e, double p, double nu,
+        const Rotation& rotation = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}},
+        double mu = MU) {
+    const Vec pos = p / (1.0 + e * std::cos(nu)) * Vec(std::cos(nu), std::sin(nu), 0.0);
+    const Vec vel = std::sqrt(mu / p) * Vec(-std::sin(nu), e + std::cos(nu), 0.0);
+    return {rotation(pos), rotation(vel)};
+}
+
+// The difference of two angles, in [-pi, pi]
+double angle_between(double a, double b) {
+    return std::remainder(a - b, 2.0 * PI);
+}
+
+// The angle of a direction in the x-y plane, from +x towards +y
+double angle_of(Vec direction) {
+    return std::atan2(direction.y, direction.x);
+}
+
+// The window of the tracing tests
+constexpr sf::Vector2f WINDOW(1600.f, 900.f);
+
+// The view's top view: the x-y plane seen from -z, with world `corner` at the window's top-left
+// corner and world +y down the window, as ViewPort makes it
+Projection top_view(Vec corner, double ppm) {
+    return {.kind = Projection::Kind::ORTHOGRAPHIC, .eye = corner, .right = {1.0, 0.0, 0.0},
+            .down = {0.0, 1.0, 0.0}, .forward = {0.0, 0.0, 1.0}, .scale = ppm, .axis_px = {},
+            .near_m = 0.0, .reference_scale = ppm};
+}
+
+// A camera turned around `target` at `distance`, from the azimuth `yaw` (from +x towards +y) and
+// the elevation `pitch`, with a 45 degree vertical field of view and the near plane at 1e-3 of the
+// distance; orthographic projections keep the target's scale
+Projection camera_view(Projection::Kind kind, Vec target, double distance, double yaw,
+        double pitch) {
+    const Vec eye = target
+                    + distance
+                              * Vec(std::cos(pitch) * std::cos(yaw),
+                                      std::cos(pitch) * std::sin(yaw), std::sin(pitch));
+    const Vec forward = (target - eye) / distance, right(-std::sin(yaw), std::cos(yaw), 0.0);
+    const double focal_px = WINDOW.y / 2.0 / std::tan(PI / 8.0);
+    const bool perspective = kind == Projection::Kind::PERSPECTIVE;
+    return {.kind = kind, .eye = eye, .right = right, .down = forward.cross(right),
+            .forward = forward, .scale = perspective ? focal_px : focal_px / distance,
+            .axis_px = Point(WINDOW) / 2.0, .near_m = 1e-3 * distance,
+            .reference_scale = focal_px / distance};
 }
 
 // Time from true anomaly nu0 to nu1 on that orbit: the integral of r^2 / h, by Simpson's rule
@@ -74,41 +138,45 @@ double length_between(double e, double p, double nu0, double nu1) {
 
 void test_circular() {
     const double r = 1.5e11, speed = std::sqrt(MU / r);
-    const Orbit::Elements el = elements({r, 0.0}, {0.0, speed});
+    const Orbit::Elements el = elements({r, 0.0, 0.0}, {0.0, speed, 0.0});
     CHECK(el.eccentricity <= 1e-12);
     CHECK_REL(el.semi_major_axis, r, 1e-12);
     CHECK_REL(el.semi_latus_rectum, r, 1e-12);
     CHECK_REL(el.periapsis, r, 1e-12);
     CHECK_REL(el.apoapsis, r, 1e-12);
     CHECK_REL(el.period, 2.0 * PI * std::sqrt(r * r * r / MU), 1e-12);
-    CHECK(el.angular_momentum > 0.0 && el.closed());
+    CHECK(el.angular_momentum.z > 0.0 && el.closed());
+    CHECK_REL(el.angular_momentum_norm, r * speed, 1e-15);
     CHECK(el.time_to_periapsis >= 0.0 && el.time_to_periapsis <= el.period);
 
-    const Orbit::Elements retrograde = elements({r, 0.0}, {0.0, -speed});
-    CHECK(retrograde.angular_momentum < 0.0);
+    const Orbit::Elements retrograde = elements({r, 0.0, 0.0}, {0.0, -speed, 0.0});
+    CHECK(retrograde.angular_momentum.z < 0.0);
     CHECK_REL(retrograde.semi_major_axis, el.semi_major_axis, 1e-12);
     CHECK_NEAR(retrograde.eccentricity, el.eccentricity, 1e-12);
 }
 
 void test_ellipse() {
     const double q = 1e11, e = 0.5, speed = std::sqrt(MU * (1.0 + e) / q);
-    const Orbit::Elements el = elements({q, 0.0}, {0.0, speed});
+    const Orbit::Elements el = elements({q, 0.0, 0.0}, {0.0, speed, 0.0});
     CHECK_NEAR(el.eccentricity, e, 1e-12);
     CHECK_REL(el.semi_major_axis, 2e11, 1e-12);
     CHECK_REL(el.apoapsis, 3e11, 1e-12);
-    CHECK_NEAR(el.periapsis_angle, 0.0, 1e-12);
+    CHECK_VEC(el.perifocal_p, Vec(1.0, 0.0, 0.0), 1e-12);
+    CHECK_VEC(el.perifocal_q, Vec(0.0, 1.0, 0.0), 1e-12);
     CHECK_NEAR(el.true_anomaly, 0.0, 1e-12);
     CHECK(std::min(el.time_to_periapsis, el.period - el.time_to_periapsis) <= 1e-6 * el.period);
 
     // The same orbit rotated, either way round
     const double theta = 0.5236;
-    const Vec dir(std::cos(theta), std::sin(theta)), normal(-std::sin(theta), std::cos(theta));
+    const Vec dir(std::cos(theta), std::sin(theta), 0.0);
+    const Vec normal(-std::sin(theta), std::cos(theta), 0.0);
     const Orbit::Elements rotated = elements(q * dir, speed * normal);
-    CHECK_NEAR(rotated.periapsis_angle, theta, 1e-12);
+    CHECK_NEAR(angle_of(rotated.perifocal_p), theta, 1e-12);
     CHECK_NEAR(rotated.true_anomaly, 0.0, 1e-12);
     const Orbit::Elements reversed = elements(q * dir, -speed * normal);
-    CHECK(reversed.angular_momentum < 0.0);
-    CHECK_NEAR(reversed.periapsis_angle, theta, 1e-12);
+    CHECK(reversed.angular_momentum.z < 0.0);
+    CHECK_NEAR(angle_of(reversed.perifocal_p), theta, 1e-12);
+    CHECK_VEC(reversed.perifocal_q, -normal, 1e-12);  // ahead in the direction of motion
     CHECK_NEAR(reversed.true_anomaly, 0.0, 1e-12);
 }
 
@@ -128,15 +196,16 @@ void test_from_elements() {
 
     // Retrograde: the true anomaly still grows in the direction of motion
     const auto [pos, vel] = state_at(e, p, 2.0);
-    const Orbit::Elements el = elements({pos.x, -pos.y}, {vel.x, -vel.y});
-    CHECK(el.angular_momentum < 0.0);
+    const Orbit::Elements el = elements({pos.x, -pos.y, 0.0}, {vel.x, -vel.y, 0.0});
+    CHECK(el.angular_momentum.z < 0.0);
     CHECK_NEAR(el.true_anomaly, 2.0, 1e-10);
-    CHECK_NEAR((el.position_at(2.0) - Vec(pos.x, -pos.y)).length(), 0.0, 1e-10 * pos.length());
+    CHECK_NEAR((el.position_at(2.0) - Vec(pos.x, -pos.y, 0.0)).length(), 0.0,
+            1e-10 * pos.length());
 }
 
 void test_hyperbola() {
     const double e = 1.5, q = 1e11, p = q * (1.0 + e);
-    const Orbit::Elements el = elements({q, 0.0}, {0.0, std::sqrt(MU * (1.0 + e) / q)});
+    const Orbit::Elements el = elements({q, 0.0, 0.0}, {0.0, std::sqrt(MU * (1.0 + e) / q), 0.0});
     CHECK(!el.closed());
     CHECK_NEAR(el.eccentricity, e, 1e-12);
     CHECK_REL(el.semi_major_axis, -2e11, 1e-12);
@@ -227,8 +296,8 @@ double radial_fall_time(double r, double a) {
 void test_nearly_radial() {
     const double r = AU;
     for (const double radial_speed : {-1e4, -1e3, 0.0, 1e3}) {
-        const Vec vel(radial_speed, 1e-6);
-        const Orbit::Elements el = elements({r, 0.0}, vel);
+        const Vec vel(radial_speed, 1e-6, 0.0);
+        const Orbit::Elements el = elements({r, 0.0, 0.0}, vel);
         const double energy = vel.lengthSquared() / 2.0 - MU / r, a = -MU / (2.0 * energy);
         CHECK(el.closed() && el.eccentricity < 1.0);
         CHECK_REL(el.semi_major_axis, a, 1e-12);
@@ -239,26 +308,26 @@ void test_nearly_radial() {
         CHECK_REL(el.time_to_periapsis, radial_speed <= 0.0 ? fall : el.period - fall, 1e-8);
     }
     // Falling faster than the escape speed
-    const Orbit::Elements open = elements({r, 0.0}, {-6e4, 1e-6});
+    const Orbit::Elements open = elements({r, 0.0, 0.0}, {-6e4, 1e-6, 0.0});
     const double a = -MU / (2.0 * ((6e4 * 6e4 + 1e-12) / 2.0 - MU / r));
     CHECK(!open.closed() && open.eccentricity > 1.0);
     CHECK_REL(open.semi_major_axis, a, 1e-12);
     CHECK_REL(open.time_to_periapsis, radial_fall_time(r, a), 1e-8);
-    CHECK(elements({r, 0.0}, {6e4, 1e-6}).time_to_periapsis == INF);
+    CHECK(elements({r, 0.0, 0.0}, {6e4, 1e-6, 0.0}).time_to_periapsis == INF);
 
     // Drawn as a line from the focus out to the apoapsis, or as far out as open orbits go, and back
     const double ppm = 1e-9;
-    const ScreenTransform transform{-Vec(800.0, 450.0) / ppm, ppm};
-    for (const Vec vel : {Vec(1e3, 1e-6), Vec(-6e4, 1e-6)}) {
-        const Orbit::Elements el = elements({r, 0.0}, vel);
+    const Projection projection = top_view(-Vec(800.0, 450.0, 0.0) / ppm, ppm);
+    for (const Vec vel : {Vec(1e3, 1e-6, 0.0), Vec(-6e4, 1e-6, 0.0)}) {
+        const Orbit::Elements el = elements({r, 0.0, 0.0}, vel);
         std::vector<Orbit::Segment> segments;
-        Orbit::trace(el, {0.0, 0.0}, transform, {1600.f, 900.f}, segments, 0.5, 2.0);
+        Orbit::trace(el, {}, projection, {1600.f, 900.f}, segments, 0.5, 2.0);
         double length = 0.0, farthest = 0.0;
         for (const auto& segment : segments) {
-            CHECK(std::isfinite(segment.arc_px));
+            CHECK(std::isfinite(segment.arc_a_px) && std::isfinite(segment.arc_b_px));
             for (const sf::Vector2f end : {segment.a, segment.b}) {
                 CHECK(std::isfinite(end.x) && std::isfinite(end.y));
-                farthest = std::max(farthest, (Vec(end) - Vec(800.0, 450.0)).length());
+                farthest = std::max(farthest, (Point(end) - Point(800.0, 450.0)).length());
             }
             length += (segment.b - segment.a).length();
         }
@@ -290,30 +359,174 @@ void test_far_near_parabolic() {
 // At the periapsis, the next one is now, not in -0 s; a circular orbit's is where the body is
 void test_time_to_periapsis_edges() {
     const double q = 1e11;
-    const Orbit::Elements el = elements({q, 0.0}, {0.0, std::sqrt(MU * 1.5 / q)});
+    const Orbit::Elements el = elements({q, 0.0, 0.0}, {0.0, std::sqrt(MU * 1.5 / q), 0.0});
     CHECK(el.time_to_periapsis == 0.0 && !std::signbit(el.time_to_periapsis));
     const double r = 1.5e11, speed = std::sqrt(MU / r);
     for (const double angle : {0.0, 0.3, 1.0, 2.0, -2.5}) {
-        const Vec dir(std::cos(angle), std::sin(angle));
-        const Orbit::Elements circular = elements(r * dir, speed * Vec(-dir.y, dir.x));
+        const Vec dir(std::cos(angle), std::sin(angle), 0.0);
+        const Orbit::Elements circular = elements(r * dir, speed * Vec(-dir.y, dir.x, 0.0));
         CHECK(circular.true_anomaly == 0.0 && circular.time_to_periapsis == 0.0);
-        CHECK_NEAR(circular.periapsis_angle, angle, 1e-15);
+        CHECK_VEC(circular.perifocal_p, dir, 1e-15);
     }
 }
 
 void test_degenerate() {
-    const Vec pos(1.5e11, 0.0), vel(0.0, 3e4);
+    const Vec pos(1.5e11, 0.0, 0.0), vel(0.0, 3e4, 0.0);
     const double nan = std::numeric_limits<double>::quiet_NaN();
-    CHECK(!Orbit::elements({0.0, 0.0}, vel, MU));
+    CHECK(!Orbit::elements({}, vel, MU));
     CHECK(!Orbit::elements(pos, vel, 0.0));
     CHECK(!Orbit::elements(pos, vel, -MU));
     CHECK(!Orbit::elements(pos, vel, nan));
-    CHECK(!Orbit::elements({nan, 0.0}, vel, MU));
-    CHECK(!Orbit::elements(pos, {0.0, nan}, MU));
-    CHECK(!Orbit::elements(pos, {INF, 0.0}, MU));
-    // Radial motion has no conic
-    CHECK(!Orbit::elements(pos, {-3e4, 0.0}, MU));
-    CHECK(!Orbit::elements(pos, {0.0, 0.0}, MU));
+    CHECK(!Orbit::elements({nan, 0.0, 0.0}, vel, MU));
+    CHECK(!Orbit::elements({0.0, 0.0, nan}, vel, MU));
+    CHECK(!Orbit::elements(pos, {0.0, nan, 0.0}, MU));
+    CHECK(!Orbit::elements(pos, {0.0, 0.0, nan}, MU));
+    CHECK(!Orbit::elements(pos, {INF, 0.0, 0.0}, MU));
+    // Radial motion has no conic, along any axis
+    CHECK(!Orbit::elements(pos, {-3e4, 0.0, 0.0}, MU));
+    CHECK(!Orbit::elements(pos, {}, MU));
+    CHECK(!Orbit::elements({0.0, 0.0, 1e11}, {0.0, 0.0, 2e4}, MU));
+}
+
+// What turning a state keeps to about 1e-12: everything; for orbits near e = 1 all but the
+// energy and what it gives (a, the period), whose digits cancel in v^2 / 2 - mu / r; for nearly
+// radial orbits all but what their tiny angular momentum gives (p, the periapsis, the
+// orientation and the anomaly), whose digits cancel in r x v
+enum class Kept { ALL, NOT_ENERGY, NOT_ANGULAR_MOMENTUM };
+
+// Whether a is within a relative `tolerance` of b, or equal to it (infinities)
+bool same(double a, double b, double tolerance) {
+    return a == b || std::abs(a - b) <= tolerance * std::abs(b);
+}
+
+// A state's elements, against those of the same state turned by random rotations: its shape, size,
+// times and anomaly unchanged to `tolerance`, its orientation turned along
+void check_rotated(std::pair<Vec, Vec> state, Kept kept = Kept::ALL, double tolerance = 1e-12) {
+    const auto [pos, vel] = state;
+    const Orbit::Elements flat = elements(pos, vel);
+    std::mt19937_64 random(1);
+    std::uniform_real_distribution<double> turn(0.0, 2.0 * PI), cosine(-1.0, 1.0);
+    for (int k = 0; k < 16; k++) {
+        const Rotation rotation =
+                orientation(turn(random), std::acos(cosine(random)), turn(random));
+        const Orbit::Elements el = elements(rotation(pos), rotation(vel));
+        CHECK_NEAR(el.eccentricity, flat.eccentricity, tolerance);
+        // At a periapsis, the next one is now or a period on
+        CHECK(flat.closed() ? std::abs(std::remainder(el.time_to_periapsis
+                                                              - flat.time_to_periapsis,
+                                      flat.period))
+                                      <= tolerance * flat.period
+                            : same(el.time_to_periapsis, flat.time_to_periapsis,
+                                      kept == Kept::NOT_ENERGY ? 1e-9 : tolerance));
+        if (kept != Kept::NOT_ENERGY) {
+            CHECK(el.closed() == flat.closed());
+            CHECK(same(el.semi_major_axis, flat.semi_major_axis, tolerance));
+            CHECK(same(el.apoapsis, flat.apoapsis, tolerance));
+            CHECK(same(el.period, flat.period, tolerance));
+            CHECK_NEAR(el.excess_speed, flat.excess_speed, tolerance * flat.speed);
+        }
+        if (kept != Kept::NOT_ANGULAR_MOMENTUM) {
+            CHECK_REL(el.semi_latus_rectum, flat.semi_latus_rectum, tolerance);
+            CHECK_REL(el.periapsis, flat.periapsis, tolerance);
+            CHECK_REL(el.angular_momentum_norm, flat.angular_momentum_norm, tolerance);
+            CHECK_VEC(el.angular_momentum, rotation(flat.angular_momentum),
+                    tolerance * flat.angular_momentum_norm);
+            CHECK_VEC(el.perifocal_p, rotation(flat.perifocal_p), tolerance);
+            CHECK_VEC(el.perifocal_q, rotation(flat.perifocal_q), tolerance);
+            CHECK_NEAR(angle_between(el.true_anomaly, flat.true_anomaly), 0.0, tolerance);
+        }
+    }
+}
+
+// The closed-form cases above, turned
+void test_rotated() {
+    const double r = 1.5e11;
+    check_rotated({{r, 0.0, 0.0}, {0.0, std::sqrt(MU / r), 0.0}});
+    for (const double nu : {0.7, 2.0, -1.0, 3.1}) {
+        check_rotated(state_at(0.5, 1.5e11, nu));
+        check_rotated(state_at(0.3, 1.2e11, nu));
+    }
+    for (const double nu : {-1.0, 0.3, 1.0}) {
+        check_rotated(state_at(1.5, 2.5e11, nu));
+    }
+    for (const double nu : {-PI / 2.0, -0.3, -2.5}) {
+        check_rotated(state_at(1.0, 2e11, nu), Kept::NOT_ENERGY);
+    }
+    for (const double e : {1.0 - 1e-9, 1.0 + 1e-9, 1.0 + 1e-5}) {
+        check_rotated(state_at(e, 2e11, -PI / 2.0), Kept::NOT_ENERGY);
+    }
+    for (const double radial_speed : {-1e4, -1e3, 0.0, 1e3, -6e4, 6e4}) {
+        check_rotated({{AU, 0.0, 0.0}, {radial_speed, 1e-6, 0.0}}, Kept::NOT_ANGULAR_MOMENTUM);
+    }
+    // Far out on near parabolic orbits, moving within 0.05 degrees of straight out, r x v loses
+    // four digits of the angular momentum
+    const double p = 1e11;
+    for (const double excess : {5e-7, 2e-6, 1e-3}) {
+        const double e = 1.0 + excess;
+        check_rotated(state_at(e, p, -std::acos((p / (6.7e5 * p) - 1.0) / e)), Kept::ALL, 1e-10);
+    }
+}
+
+// Orbits oriented by known angles: the inclination, the ascending node and the argument of
+// periapsis come out as constructed, and so do the perifocal basis and the true anomaly
+void test_orientation() {
+    const double e = 0.3, p = 1.2e11;
+    const auto check = [&](double node, double inclination, double argument, double nu) {
+        const Rotation rotation = orientation(node, inclination, argument);
+        const auto [pos, vel] = state_at(e, p, nu, rotation);
+        const Orbit::Elements el = elements(pos, vel);
+        CHECK_NEAR(el.inclination, inclination, 1e-12);
+        CHECK_VEC(el.perifocal_p, rotation.x, 1e-12);
+        CHECK_VEC(el.perifocal_q, rotation.y, 1e-12);
+        CHECK_VEC(el.angular_momentum / el.angular_momentum_norm, rotation.z, 1e-12);
+        CHECK_NEAR(angle_between(el.true_anomaly, nu), 0.0, 1e-12);
+        CHECK(el.ascending_node && el.argument_of_periapsis);
+        if (el.ascending_node && el.argument_of_periapsis) {
+            CHECK(*el.ascending_node >= 0.0 && *el.ascending_node < 2.0 * PI);
+            CHECK(*el.argument_of_periapsis >= 0.0 && *el.argument_of_periapsis < 2.0 * PI);
+            // Ill-conditioned close to the x-y plane, by 1 / sin(i)
+            const double tolerance = 1e-14 / std::sin(inclination) + 1e-12;
+            CHECK_NEAR(angle_between(*el.ascending_node, node), 0.0, tolerance);
+            CHECK_NEAR(angle_between(*el.argument_of_periapsis, argument), 0.0, tolerance);
+        }
+    };
+    std::mt19937_64 random(2);
+    std::uniform_real_distribution<double> turn(0.0, 2.0 * PI), cosine(-1.0, 1.0);
+    for (int k = 0; k < 64; k++) {
+        const double node = turn(random), inclination = std::acos(cosine(random));
+        check(node, inclination, turn(random), turn(random) - PI);
+    }
+    // Polar, and retrograde like Triton
+    check(0.6, PI / 2.0, 1.3, 2.2);
+    check(3.9, 157.0 * PI / 180.0, 0.2, -0.8);
+    // Barely out of the x-y plane: its node is still defined
+    check(1.1, 1e-9, 2.0, 0.5);
+}
+
+// Orbits in the x-y plane, either way round, have no ascending node to measure an argument of
+// periapsis from, also if rounding tilts them by less than 1e-12 rad; a circular orbit's
+// periapsis is where the body is, as far from the node as the body
+void test_equatorial() {
+    const double e = 0.3, p = 1.2e11;
+    for (const double inclination : {0.0, PI, 1e-13, PI - 1e-13}) {
+        const Rotation rotation = orientation(0.4, inclination, 1.2);
+        const auto [pos, vel] = state_at(e, p, 0.9, rotation);
+        const Orbit::Elements el = elements(pos, vel);
+        CHECK_NEAR(el.inclination, inclination, 1e-12);
+        CHECK(!el.ascending_node && !el.argument_of_periapsis);
+        CHECK_VEC(el.perifocal_p, rotation.x, 1e-12);
+        CHECK_NEAR(el.true_anomaly, 0.9, 1e-12);
+    }
+    const Orbit::Elements prograde = elements({AU, 0.0, 0.0}, {0.0, 3e4, 0.0});
+    const Orbit::Elements retrograde = elements({AU, 0.0, 0.0}, {0.0, -3e4, 0.0});
+    CHECK(prograde.inclination == 0.0 && retrograde.inclination == PI);
+
+    const auto [pos, vel] = state_at(0.0, p, 0.7, orientation(0.4, 0.5, 1.2));
+    const Orbit::Elements circular = elements(pos, vel);
+    CHECK(circular.eccentricity < 1e-12 && circular.true_anomaly == 0.0);
+    CHECK_VEC(circular.perifocal_p, pos / pos.length(), 1e-15);
+    CHECK(circular.argument_of_periapsis
+            && std::abs(angle_between(*circular.argument_of_periapsis, 1.2 + 0.7)) <= 1e-12);
 }
 
 // A hand-made system, with the bodies' primaries. Positions are all that primaries need.
@@ -331,15 +544,15 @@ struct System {
             pos.push_back(p);
             vel.push_back({});
         };
-        add("Sun", 2e30, {0.0, 0.0});
-        add("Earth", 6e24, {1.5e11, 0.0});
-        add("Moon", 7.3e22, pos[1] + Vec(3.84e8, 0.0));
-        add("Mars", 6.4e23, {-2.28e11, 0.0});
-        add("Phobos", 1.07e16, pos[3] + Vec(0.0, 9.4e6));
-        add("Pluto", 1.3e22, {0.0, 5.9e12});
-        add("Charon", 1.6e21, pos[5] + Vec(1.96e7, 0.0));
-        add("Nix", 4.5e16, pos[5] + Vec(0.0, 4.87e7));
-        add("probe", 0.0, pos[3] + Vec(2e8, 0.0));
+        add("Sun", 2e30, {});
+        add("Earth", 6e24, {1.5e11, 0.0, 0.0});
+        add("Moon", 7.3e22, pos[1] + Vec(3.84e8, 0.0, 0.0));
+        add("Mars", 6.4e23, {-2.28e11, 0.0, 0.0});
+        add("Phobos", 1.07e16, pos[3] + Vec(0.0, 9.4e6, 0.0));
+        add("Pluto", 1.3e22, {0.0, 5.9e12, 0.0});
+        add("Charon", 1.6e21, pos[5] + Vec(1.96e7, 0.0, 0.0));
+        add("Nix", 4.5e16, pos[5] + Vec(0.0, 4.87e7, 0.0));
+        add("probe", 0.0, pos[3] + Vec(2e8, 0.0, 0.0));
         named = {0, 1, 3, 2, 5, 6, 7, 4, 8};  // most massive first
         primaries = Orbit::find_primaries(named, mass.data(), pos.data());
     }
@@ -437,10 +650,10 @@ void test_satellites() {
     CHECK(earth_moon.heaviest == 1);
     CHECK_REL(earth_moon.pos.x, 1.5e11 + 3.84e8 * 7.3e22 / (6e24 + 7.3e22), 1e-15);
     const std::vector<double> massless(2, 0.0);
-    const std::vector<Vec> points = {{1.0, 2.0}, {3.0, 6.0}};
+    const std::vector<Vec> points = {{1.0, 2.0, -3.0}, {3.0, 6.0, 5.0}};
     const Orbit::Target mean = Orbit::barycentre(std::vector<uint32_t>{0, 1}, massless.data(),
             points.data(), points.data());
-    CHECK(mean.mass == 0.0 && mean.pos == Vec(2.0, 4.0) && mean.vel == Vec(2.0, 4.0));
+    CHECK(mean.mass == 0.0 && mean.pos == Vec(2.0, 4.0, 1.0) && mean.vel == Vec(2.0, 4.0, 1.0));
     CHECK(mean.heaviest == 0);
 }
 
@@ -457,14 +670,14 @@ std::vector<uint8_t> mask(size_t size, std::initializer_list<uint32_t> excluded)
 void test_binary_primaries() {
     // A planet around a binary is out of the nearer star's sphere: it orbits both
     const std::vector<double> mass = {1e30, 1e30, 1e20};
-    const std::vector<Vec> pos = {{0.0, 0.0}, {1e11, 0.0}, {5e11, 0.0}}, vel(3);
+    const std::vector<Vec> pos = {{}, {1e11, 0.0, 0.0}, {5e11, 0.0, 0.0}}, vel(3);
     const std::vector<uint32_t> named = {0, 1, 2};
     const auto primaries = Orbit::find_primaries(named, mass.data(), pos.data());
     CHECK(primaries == std::vector<int32_t>({-1, 0, 0}));
     const auto attractor = Orbit::find_attractor({1e20, 2, pos[2], {}}, named, primaries,
             mass.data(), pos.data(), vel.data(), mask(3, {2}));
     CHECK(attractor && attractor->primary == 0 && attractor->inner_count == 1);
-    CHECK(attractor && (attractor->pos - Vec(5e10, 0.0)).length() <= 1e-15 * 5e10);
+    CHECK(attractor && (attractor->pos - Vec(5e10, 0.0, 0.0)).length() <= 1e-15 * 5e10);
     // The stars orbit each other
     const auto first = Orbit::find_attractor({1e30, 0, pos[0], {}}, named, primaries, mass.data(),
             pos.data(), vel.data(), mask(3, {0}));
@@ -476,7 +689,7 @@ void test_binary_primaries() {
     CHECK(Orbit::find_satellites(0, named, primaries, mass.data(), pos.data()).empty());
     CHECK(Orbit::find_satellites(1, named, primaries, mass.data(), pos.data()).empty());
     // Unlike a planet close to one star of a wide pair
-    const std::vector<Vec> wide = {{0.0, 0.0}, {1e13, 0.0}, {1e13 + 1.5e11, 0.0}};
+    const std::vector<Vec> wide = {{}, {1e13, 0.0, 0.0}, {1e13 + 1.5e11, 0.0, 0.0}};
     const auto wide_primaries = Orbit::find_primaries(named, mass.data(), wide.data());
     CHECK(Orbit::find_satellites(1, named, wide_primaries, mass.data(), wide.data())
             == std::vector<uint32_t>({2}));
@@ -485,8 +698,8 @@ void test_binary_primaries() {
     // A planet around a star far from a binary, and one beyond the binary, which orbits the star
     // and the binary's both stars
     const std::vector<double> mass2 = {1e31, 1e30, 1e30, 1e24, 0.0};
-    const std::vector<Vec> pos2 = {{0.0, 0.0}, {1e13, 0.0}, {1e13 + 1e11, 0.0}, {-3e13, 0.0},
-            {1e11, 0.0}};
+    const std::vector<Vec> pos2 = {{}, {1e13, 0.0, 0.0}, {1e13 + 1e11, 0.0, 0.0},
+            {-3e13, 0.0, 0.0}, {1e11, 0.0, 0.0}};
     const std::vector<Vec> vel2(5);
     const std::vector<uint32_t> named2 = {0, 1, 2, 3, 4};
     const auto primaries2 = Orbit::find_primaries(named2, mass2.data(), pos2.data());
@@ -506,9 +719,9 @@ void test_twin_with_planet() {
     const double G = Constants::Simulation::G, separation = 1e12, close = 1e10;
     const std::vector<double> mass = {1e30, 1e30, 1e25};
     const double binary_speed = std::sqrt(G * 2e30 / separation);
-    const std::vector<Vec> pos = {{0.0, 0.0}, {separation, 0.0}, {separation + close, 0.0}};
-    const std::vector<Vec> vel = {{0.0, -binary_speed / 2.0}, {0.0, binary_speed / 2.0},
-            {0.0, binary_speed / 2.0 + std::sqrt(G * 1e30 / close)}};
+    const std::vector<Vec> pos = {{}, {separation, 0.0, 0.0}, {separation + close, 0.0, 0.0}};
+    const std::vector<Vec> vel = {{0.0, -binary_speed / 2.0, 0.0}, {0.0, binary_speed / 2.0, 0.0},
+            {0.0, binary_speed / 2.0 + std::sqrt(G * 1e30 / close), 0.0}};
     const std::vector<uint32_t> named = {0, 1, 2};
     const auto primaries = Orbit::find_primaries(named, mass.data(), pos.data());
     CHECK(primaries == std::vector<int32_t>({-1, 0, 1}));
@@ -535,8 +748,8 @@ void test_twin_with_planet() {
 // Twin moons orbiting each other around a planet are both its satellites
 void test_twin_moons() {
     const std::vector<double> mass = {2e30, 1e25, 1e20, 1e20};
-    const std::vector<Vec> pos = {{0.0, 0.0}, {1e11, 0.0}, {1e11 + 1e8, 0.0},
-            {1e11 + 1e8 + 1e5, 0.0}};
+    const std::vector<Vec> pos = {{}, {1e11, 0.0, 0.0}, {1e11 + 1e8, 0.0, 0.0},
+            {1e11 + 1e8 + 1e5, 0.0, 0.0}};
     const std::vector<uint32_t> named = {0, 1, 2, 3};
     const auto primaries = Orbit::find_primaries(named, mass.data(), pos.data());
     CHECK(primaries == std::vector<int32_t>({-1, 0, 1, 2}));
@@ -550,7 +763,8 @@ void test_twin_moons() {
 void test_sphere_of_influence() {
     // Kepler-16-like: stars A and B, a planet beyond B and a moon of B
     const std::vector<double> mass = {1.37e30, 4e29, 6.3e26, 1e22};
-    const std::vector<Vec> pos = {{0.0, 0.0}, {3.4e10, 0.0}, {9e10, 0.0}, {3.5e10, 0.0}}, vel(4);
+    const std::vector<Vec> pos = {{}, {3.4e10, 0.0, 0.0}, {9e10, 0.0, 0.0}, {3.5e10, 0.0, 0.0}},
+                           vel(4);
     const std::vector<uint32_t> named = {0, 1, 2, 3};
     // By m / d^3, B is the planet's primary, but the planet is far out of B's sphere
     CHECK(Orbit::find_primary(mass[2], pos[2], named, mass.data(), pos.data(), mask(4, {2}))
@@ -565,13 +779,81 @@ void test_sphere_of_influence() {
     CHECK(moon && moon->primary == 1 && moon->inner_count == 0);
 }
 
-// The window and orbit of the tracing tests: e = 0.5, q = 1e11 around the origin
-constexpr sf::Vector2f WINDOW(1600.f, 900.f);
+// A planet in the x-y plane with moons on inclined orbits, one over the planet's pole: primaries,
+// satellites and attractors work on 3D distances, the moons' orbits come out around their planet,
+// oriented to the x-y plane, and the one going round the other way than the planet goes round
+// the Sun is retrograde
+void test_inclined_hierarchy() {
+    const double sun = 2e30, planet = 1.9e27, a = 7.8e11;
+    const double moon_mu = G * planet;  // the moons are too light to matter
+    struct Moon {
+        double mass, p, e, node, inclination, argument, nu;
+    };
+    // Prograde, retrograde like Triton, and polar, at its pole: argument + anomaly = 90 degrees
+    const std::vector<Moon> moons = {{3e15, 6e8, 0.01, 0.7, 0.5, 0.3, 1.0},
+            {2e15, 9e8, 0.03, 3.5, 157.0 * PI / 180.0, 1.4, 2.0},
+            {1e15, 3e8, 0.02, 0.2, PI / 2.0, 0.5, PI / 2.0 - 0.5}};
+    std::vector<double> mass = {sun, planet};
+    std::vector<Vec> pos = {{}, {a, 0.0, 0.0}};
+    std::vector<Vec> vel = {{}, {0.0, std::sqrt(G * (sun + planet) / a), 0.0}};
+    for (const Moon& moon : moons) {
+        const auto [moon_pos, moon_vel] = state_at(moon.e, moon.p, moon.nu,
+                orientation(moon.node, moon.inclination, moon.argument), moon_mu);
+        mass.push_back(moon.mass);
+        pos.push_back(pos[1] + moon_pos);
+        vel.push_back(vel[1] + moon_vel);
+    }
+    CHECK_NEAR((pos[4] - pos[1]).x, 0.0, 1e-6 * moons[2].p);  // over the pole
+    CHECK_NEAR((pos[4] - pos[1]).y, 0.0, 1e-6 * moons[2].p);
+    const std::vector<uint32_t> named = {0, 1, 2, 3, 4};
+    const auto primaries = Orbit::find_primaries(named, mass.data(), pos.data());
+    CHECK(primaries == std::vector<int32_t>({-1, 0, 1, 1, 1}));
+    CHECK(Orbit::find_satellites(1, named, primaries, mass.data(), pos.data())
+            == std::vector<uint32_t>({2, 3, 4}));
+    for (uint32_t i = 0; i < moons.size(); i++) {
+        const Moon& moon = moons[i];
+        const auto orbit = Orbit::body_orbit(2 + i, 2 + i, named, primaries, mass.data(),
+                pos.data(), vel.data());
+        CHECK(orbit && orbit->attractor.primary == 1);
+        if (!orbit) {
+            continue;
+        }
+        const Orbit::Elements& el = orbit->elements;
+        // The inner moons are merged with the planet, and so are their tiny masses
+        CHECK_REL(el.semi_latus_rectum, moon.p, 1e-9);
+        CHECK_NEAR(el.eccentricity, moon.e, 1e-9);
+        CHECK_NEAR(el.inclination, moon.inclination, 1e-9);
+        CHECK(el.ascending_node && el.argument_of_periapsis);
+        if (el.ascending_node && el.argument_of_periapsis) {
+            CHECK_NEAR(angle_between(*el.ascending_node, moon.node), 0.0, 1e-9);
+            CHECK_NEAR(angle_between(*el.argument_of_periapsis, moon.argument), 0.0, 1e-9);
+        }
+    }
+    const auto retrograde = [&](uint32_t i) {
+        const auto orbit = Orbit::body_orbit(i, i, named, primaries, mass.data(), pos.data(),
+                vel.data());
+        return orbit && orbit->retrograde;
+    };
+    CHECK(!retrograde(2) && retrograde(3));
+    // The planet with its satellites, around the Sun: in the x-y plane, prograde
+    const auto planet_orbit =
+            Orbit::body_orbit(1, 1, named, primaries, mass.data(), pos.data(), vel.data());
+    CHECK(planet_orbit && planet_orbit->satellite_count == 3 && !planet_orbit->retrograde);
+    CHECK(planet_orbit && planet_orbit->elements.inclination < 1e-9);
+    // Around the Sun, which has no primary, retrograde means against +z
+    std::vector<Vec> reversed = vel;
+    reversed[1] = -vel[1];
+    const auto against = Orbit::body_orbit(1, 1, named, primaries, mass.data(), pos.data(),
+            reversed.data());
+    CHECK(against && against->retrograde && std::abs(against->elements.inclination - PI) < 1e-9);
+}
+
+// The orbit of the tracing tests: e = 0.5, q = 1e11 around the origin
 constexpr double MARGIN_PX = 2.0, TOLERANCE_PX = 0.5;
 
 Orbit::Elements ellipse() {
     const double q = 1e11, e = 0.5;
-    return elements({q, 0.0}, {0.0, std::sqrt(MU * (1.0 + e) / q)});
+    return elements({q, 0.0, 0.0}, {0.0, std::sqrt(MU * (1.0 + e) / q), 0.0});
 }
 
 bool in_grown_window(sf::Vector2f p) {
@@ -579,19 +861,23 @@ bool in_grown_window(sf::Vector2f p) {
            && p.y >= -MARGIN_PX - 1e-3 && p.y <= WINDOW.y + MARGIN_PX + 1e-3;
 }
 
-std::vector<Orbit::Segment> trace(const Orbit::Elements& el,
-        const ScreenTransform& transform) {
+std::vector<Orbit::Segment> trace(const Orbit::Elements& el, const Projection& projection,
+        Vec focus = {}) {
     std::vector<Orbit::Segment> segments;
-    Orbit::trace(el, {0.0, 0.0}, transform, WINDOW, segments, TOLERANCE_PX, MARGIN_PX);
+    Orbit::trace(el, focus, projection, WINDOW, segments, TOLERANCE_PX, MARGIN_PX);
     return segments;
+}
+
+// The top view of the ellipse's centre, at (-a e, 0), in the middle of the window
+Projection ellipse_view(double ppm) {
+    return top_view(Vec(-1e11, 0.0, 0.0) - Vec(WINDOW.x, WINDOW.y, 0.0) / 2.0 / ppm, ppm);
 }
 
 void test_trace_visible() {
     const Orbit::Elements el = ellipse();
-    // The ellipse's centre, at (-a e, 0), in the middle of the window
     const double ppm = 2e-9;
-    const ScreenTransform transform{Vec(-1e11, 0.0) - Vec(WINDOW) / 2.0 / ppm, ppm};
-    const auto segments = trace(el, transform);
+    const Projection projection = ellipse_view(ppm);
+    const auto segments = trace(el, projection);
     CHECK(!segments.empty() && segments.size() < 2000);
 
     double length = 0.0, worst_error = 0.0;
@@ -599,10 +885,10 @@ void test_trace_visible() {
         length += (segment.b - segment.a).length();
         for (const sf::Vector2f end : {segment.a, segment.b}) {
             CHECK(in_grown_window(end));
-            const Vec world = transform.origin + Vec(end) / ppm;
+            const Vec world = projection.eye + Vec(end.x, end.y, 0.0) / ppm;
             const double phi = std::atan2(world.y, world.x);
             const double r = el.semi_latus_rectum
-                             / (1.0 + el.eccentricity * std::cos(phi - el.periapsis_angle));
+                             / (1.0 + el.eccentricity * std::cos(phi - angle_of(el.perifocal_p)));
             worst_error = std::max(worst_error, std::abs(world.length() - r) * ppm);
         }
     }
@@ -611,25 +897,32 @@ void test_trace_visible() {
     const double a = el.semi_major_axis, b = a * std::sqrt(1.0 - el.eccentricity * el.eccentricity);
     const double perimeter = PI * (3.0 * (a + b) - std::sqrt((3.0 * a + b) * (a + 3.0 * b)));
     CHECK_REL(length, perimeter * ppm, 0.01);
-    // In order along the orbit, starting at its periapsis, and how far along it they are
-    CHECK_NEAR((Vec(segments.front().a) - transform.to_screen(el.position_at(0.0))).length(), 0.0,
-            1e-3);
-    CHECK(segments.front().arc_px == 0.0);
-    for (size_t i = 1; i < segments.size(); i++) {
-        CHECK_NEAR((segments[i].a - segments[i - 1].b).length(), 0.0, 1e-3);
-        const double previous_length = (segments[i - 1].b - segments[i - 1].a).length();
-        CHECK_NEAR(segments[i].arc_px, segments[i - 1].arc_px + previous_length, 1e-3);
+    // In order along the orbit, starting at its periapsis, and how far along it they are: in the
+    // top view of an orbit in the x-y plane, as far as their chords say
+    const Vec start = projection.to_window(el.position_at(0.0));
+    CHECK_NEAR((Point(segments.front().a) - Point(start.x, start.y)).length(), 0.0, 1e-3);
+    CHECK(segments.front().arc_a_px == 0.0);
+    for (size_t i = 0; i < segments.size(); i++) {
+        const Orbit::Segment& segment = segments[i];
+        const double chord_px = (segment.b - segment.a).length();
+        CHECK(segment.arc_b_px - segment.arc_a_px >= chord_px - 1e-3);
+        CHECK(segment.arc_b_px - segment.arc_a_px <= chord_px + 0.1);
+        CHECK(segment.depth_ratio == 1.0);
+        if (i > 0) {
+            CHECK_NEAR((segment.a - segments[i - 1].b).length(), 0.0, 1e-3);
+            CHECK(segment.arc_a_px == segments[i - 1].arc_b_px);
+        }
     }
-    // The chords fall short of the arcs by a fraction of a pixel
-    const double end = segments.back().arc_px + (segments.back().b - segments.back().a).length();
-    CHECK_NEAR(end, Orbit::arc_length(el, 2.0 * PI) * ppm, 1.0);
+    // The arcs' lengths add up to the perimeter
+    CHECK_NEAR(segments.back().arc_b_px, Orbit::arc_length(el, 2.0 * PI) * ppm, 1e-3);
 }
 
 void test_trace_deep_zoom() {
     const Orbit::Elements el = ellipse();
     const double ppm = 1.0;  // 1 m per pixel
-    const ScreenTransform transform{el.position_at(1.0) - Vec(WINDOW) / 2.0 / ppm, ppm};
-    const auto segments = trace(el, transform);
+    const Vec half_window = Vec(WINDOW.x, WINDOW.y, 0.0) / 2.0;
+    const Projection projection = top_view(el.position_at(1.0) - half_window / ppm, ppm);
+    const auto segments = trace(el, projection);
     CHECK(!segments.empty() && segments.size() < 200);
 
     double nearest = INF;
@@ -645,29 +938,29 @@ void test_trace_deep_zoom() {
     // Too far along the orbit in pixels (1e15) to place dashes precisely: they are placed from
     // where the chord through the window starts
     const double deep = 1e4;
-    const auto deeper = trace(el, {el.position_at(1.0) - Vec(WINDOW) / 2.0 / deep, deep});
+    const auto deeper = trace(el, top_view(el.position_at(1.0) - half_window / deep, deep));
     CHECK(!deeper.empty());
     for (const auto& segment : deeper) {
-        CHECK(segment.arc_px >= 0.0 && segment.arc_px < 1e9);
+        CHECK(segment.arc_a_px >= 0.0 && segment.arc_b_px < 1e9);
     }
 }
 
 void test_trace_off_screen() {
-    const ScreenTransform transform{{1e13, 1e13}, 2e-9};
-    CHECK(trace(ellipse(), transform).empty());
+    CHECK(trace(ellipse(), top_view({1e13, 1e13, 0.0}, 2e-9)).empty());
     // A window inside a large orbit's ring, around its focus, and one the ring crosses
     const double r = 1e12;
-    const Orbit::Elements circle = elements({r, 0.0}, {0.0, std::sqrt(MU / r)});
+    const Orbit::Elements circle = elements({r, 0.0, 0.0}, {0.0, std::sqrt(MU / r), 0.0});
     const double ppm = 2e-9;  // the window spans 8e11 x 4.5e11 m
-    CHECK(trace(circle, {-Vec(WINDOW) / 2.0 / ppm, ppm}).empty());
-    CHECK(!trace(circle, {Vec(r, 0.0) - Vec(WINDOW) / 2.0 / ppm, ppm}).empty());
+    const Vec half_window = Vec(WINDOW.x, WINDOW.y, 0.0) / 2.0;
+    CHECK(trace(circle, top_view(-half_window / ppm, ppm)).empty());
+    CHECK(!trace(circle, top_view(Vec(r, 0.0, 0.0) - half_window / ppm, ppm)).empty());
 }
 
 void test_trace_open() {
     const double e = 1.5, q = 1e11;
-    const Orbit::Elements el = elements({q, 0.0}, {0.0, std::sqrt(MU * (1.0 + e) / q)});
+    const Orbit::Elements el = elements({q, 0.0, 0.0}, {0.0, std::sqrt(MU * (1.0 + e) / q), 0.0});
     const double ppm = 2e-9;
-    const auto segments = trace(el, {-Vec(WINDOW) / 2.0 / ppm, ppm});
+    const auto segments = trace(el, top_view(-Vec(WINDOW.x, WINDOW.y, 0.0) / 2.0 / ppm, ppm));
     CHECK(!segments.empty());
     for (const auto& segment : segments) {
         CHECK(std::isfinite(segment.a.x) && std::isfinite(segment.a.y)
@@ -677,7 +970,7 @@ void test_trace_open() {
 }
 
 void test_dashes() {
-    const std::vector<Orbit::Segment> segments = {{{10.f, 20.f}, {110.f, 20.f}, 0.0}};
+    const std::vector<Orbit::Segment> segments = {{{10.f, 20.f}, {110.f, 20.f}, 0.0, 100.0}};
     sf::VertexArray lines(sf::PrimitiveType::Lines);
     Orbit::append_dashes(segments, 8.f, 6.f, sf::Color::Red, lines);
     CHECK(lines.getVertexCount() == 16);
@@ -703,24 +996,46 @@ void test_dashes() {
     };
     using Xs = std::vector<float>;
     // Across segments that meet: dashes 0..5 and 5..8, a gap to 14, then 14..20
-    CHECK(dashes({{{0.f, 0.f}, {5.f, 0.f}, 0.0}, {{5.f, 0.f}, {10.f, 0.f}, 5.0},
-                  {{10.f, 0.f}, {20.f, 0.f}, 10.0}})
+    CHECK(dashes({{{0.f, 0.f}, {5.f, 0.f}, 0.0, 5.0}, {{5.f, 0.f}, {10.f, 0.f}, 5.0, 10.0},
+                  {{10.f, 0.f}, {20.f, 0.f}, 10.0, 20.0}})
             == Xs({0.f, 5.f, 5.f, 8.f, 14.f, 20.f}));
     // 3 px into a dash, and 3 px before one
-    CHECK(dashes({{{0.f, 0.f}, {20.f, 0.f}, 3.0}}) == Xs({0.f, 5.f, 11.f, 19.f}));
-    CHECK(dashes({{{0.f, 0.f}, {20.f, 0.f}, -3.0}}) == Xs({3.f, 11.f, 17.f, 20.f}));
+    CHECK(dashes({{{0.f, 0.f}, {20.f, 0.f}, 3.0, 23.0}}) == Xs({0.f, 5.f, 11.f, 19.f}));
+    CHECK(dashes({{{0.f, 0.f}, {20.f, 0.f}, -3.0, 17.0}}) == Xs({3.f, 11.f, 17.f, 20.f}));
     // After a jump along the orbit: 100 px is 2 px into a dash
-    CHECK(dashes({{{0.f, 0.f}, {10.f, 0.f}, 0.0}, {{30.f, 0.f}, {40.f, 0.f}, 100.0}})
+    CHECK(dashes({{{0.f, 0.f}, {10.f, 0.f}, 0.0, 10.0}, {{30.f, 0.f}, {40.f, 0.f}, 100.0, 110.0}})
             == Xs({0.f, 8.f, 30.f, 36.f}));
+    // A segment foreshortened to 10 px of 28 px along the orbit: dashes 0..8 and 14..22 of it
+    const Xs foreshortened = dashes({{{0.f, 0.f}, {10.f, 0.f}, 0.0, 28.0}});
+    CHECK(foreshortened.size() == 4);
+    if (foreshortened.size() == 4) {
+        const float expected[] = {0.f, 80.f / 28.f, 140.f / 28.f, 220.f / 28.f};
+        for (size_t i = 0; i < 4; i++) {
+            CHECK_NEAR(foreshortened[i], expected[i], 1e-5);
+        }
+    }
+    // Twice as deep at its end: of 28 px along the orbit, f is 2 f / (1 + f) of the way on screen
+    const Xs deeper = dashes({{{0.f, 0.f}, {10.f, 0.f}, 0.0, 28.0, 2.0}});
+    CHECK(deeper.size() == 4);
+    if (deeper.size() == 4) {
+        const float expected[] = {0.f, 10.f * (16.f / 28.f) / (36.f / 28.f),
+                10.f * (28.f / 28.f) / (42.f / 28.f), 10.f * (44.f / 28.f) / (50.f / 28.f)};
+        for (size_t i = 0; i < 4; i++) {
+            CHECK_NEAR(deeper[i], expected[i], 1e-5);
+        }
+    }
+    // A segment along no length of the orbit draws nothing
+    CHECK(dashes({{{5.f, 5.f}, {6.f, 5.f}, 3.0, 3.0}}).empty());
 }
 
 // Dashes keep their places on an orbit as the view moves along it, as when it follows a body
 void test_dashes_stay_put() {
     const Orbit::Elements el = ellipse();
     const double ppm = 1e-7;  // the orbit is 1e5 px around
-    const Vec shift(400.0, 150.0);
-    const ScreenTransform view{el.position_at(1.0) - Vec(WINDOW) / 2.0 / ppm, ppm};
-    const ScreenTransform moved{view.origin + shift / ppm, ppm};
+    const Vec shift(400.0, 150.0, 0.0);
+    const Projection view =
+            top_view(el.position_at(1.0) - Vec(WINDOW.x, WINDOW.y, 0.0) / 2.0 / ppm, ppm);
+    const Projection moved = top_view(view.eye + shift / ppm, ppm);
     sf::VertexArray dashes(sf::PrimitiveType::Lines), moved_dashes(sf::PrimitiveType::Lines);
     Orbit::append_dashes(trace(el, view), 8.f, 6.f, sf::Color::White, dashes);
     Orbit::append_dashes(trace(el, moved), 8.f, 6.f, sf::Color::White, moved_dashes);
@@ -730,7 +1045,7 @@ void test_dashes_stay_put() {
     size_t compared = 0, matched = 0;
     for (size_t i = 0; i < dashes.getVertexCount(); i++) {
         const sf::Vector2f end = dashes[i].position;
-        const sf::Vector2f moved_end = end - sf::Vector2f(shift);
+        const sf::Vector2f moved_end = end - sf::Vector2f(shift.x, shift.y);
         if (!well_inside(end) || !well_inside(moved_end)) {
             continue;
         }
@@ -742,6 +1057,234 @@ void test_dashes_stay_put() {
         matched += nearest < 0.05f;
     }
     CHECK(compared > 20 && matched == compared);
+}
+
+// The distance from a window point to a segment
+double distance_to(Point point, const Orbit::Segment& segment) {
+    const Point a(segment.a), d = Point(segment.b) - a;
+    const double length_squared = d.lengthSquared();
+    const double t =
+            length_squared > 0.0 ? std::clamp((point - a).dot(d) / length_squared, 0.0, 1.0) : 0.0;
+    return (a + t * d - point).length();
+}
+
+// The window position of a world position
+Point window_of(const Projection& projection, Vec world) {
+    const Vec window = projection.to_window(world);
+    return {window.x, window.y};
+}
+
+// The true anomaly of the point `length` along a closed orbit from its periapsis
+double anomaly_at_length(const Orbit::Elements& el, double length) {
+    double lo = 0.0, hi = 2.0 * PI;
+    for (int i = 0; i < 56; i++) {
+        const double mid = 0.5 * (lo + hi);
+        (Orbit::arc_length(el, mid) < length ? lo : hi) = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
+// The window position of the point `length_px` along an orbit from its periapsis, in pixels at
+// the projection's reference scale
+Point window_at_length(const Orbit::Elements& el, Vec focus, const Projection& projection,
+        double length_px) {
+    return window_of(projection,
+            focus + el.position_at(anomaly_at_length(el, length_px / projection.reference_scale)));
+}
+
+// How well segments traced through `projection` follow a closed orbit around `focus`
+struct TraceErrors {
+    bool in_window = true;     // every end finite and in the window grown by the margin
+    bool in_front = true;      // every end as far along the orbit as a point in front of the eye
+    double arc_px = 0.0;       // the farthest end from the orbit's point as far along it
+    double middle_px = 0.0;    // the farthest midpoint on screen from the orbit's point there
+    double coverage_px = 0.0;  // the farthest visible point of the orbit from the segments
+    size_t covered = 0;        // visible points looked at
+};
+
+// The orbit's visible points are `samples` points between true anomalies nu0 and nu1, in front of
+// the near plane and in the window shrunk by a pixel. A segment's midpoint on screen is as far
+// along the orbit as its depth ratio says: f = 1 / (1 + r).
+TraceErrors trace_errors(const Orbit::Elements& el, Vec focus, const Projection& projection,
+        const std::vector<Orbit::Segment>& segments, double nu0, double nu1, int samples) {
+    TraceErrors errors;
+    for (const Orbit::Segment& segment : segments) {
+        for (const auto& [end, arc_px] :
+                {std::pair(segment.a, segment.arc_a_px), std::pair(segment.b, segment.arc_b_px)}) {
+            errors.in_window = errors.in_window && in_grown_window(end);
+            const double length = arc_px / projection.reference_scale;
+            errors.in_front = errors.in_front
+                              && projection.in_front(
+                                      focus + el.position_at(anomaly_at_length(el, length)));
+            errors.arc_px = std::max(errors.arc_px,
+                    (window_at_length(el, focus, projection, arc_px) - Point(end)).length());
+        }
+        const double middle_arc_px = segment.arc_a_px
+                                     + (segment.arc_b_px - segment.arc_a_px)
+                                               / (1.0 + segment.depth_ratio);
+        const Point middle = 0.5 * (Point(segment.a) + Point(segment.b));
+        errors.middle_px = std::max(errors.middle_px,
+                (window_at_length(el, focus, projection, middle_arc_px) - middle).length());
+    }
+    for (int k = 0; k <= samples; k++) {
+        const Vec world = focus + el.position_at(nu0 + (nu1 - nu0) * k / samples);
+        const Point window = window_of(projection, world);
+        if (!projection.in_front(world) || window.x < 1.0 || window.y < 1.0
+                || window.x > WINDOW.x - 1.0 || window.y > WINDOW.y - 1.0) {
+            continue;
+        }
+        double nearest = INF;
+        for (const Orbit::Segment& segment : segments) {
+            nearest = std::min(nearest, distance_to(window, segment));
+        }
+        errors.coverage_px = std::max(errors.coverage_px, nearest);
+        errors.covered++;
+    }
+    return errors;
+}
+
+// The checks of a traced orbit's errors: chords within the tolerance of the orbit, and of where
+// their lengths along it say, give or take a little, and every visible point drawn
+void check_errors(const TraceErrors& errors, size_t min_covered) {
+    constexpr double ERROR_PX = TOLERANCE_PX + 0.1;
+    CHECK(errors.in_window && errors.in_front);
+    CHECK(errors.arc_px <= ERROR_PX && errors.middle_px <= ERROR_PX);
+    CHECK(errors.coverage_px <= ERROR_PX);
+    CHECK(errors.covered >= min_covered);
+    if (!(errors.arc_px <= ERROR_PX && errors.middle_px <= ERROR_PX
+                && errors.coverage_px <= ERROR_PX)) {
+        fmt::println("  ends {} px, midpoints {} px, coverage {} px", errors.arc_px,
+                errors.middle_px, errors.coverage_px);
+    }
+}
+
+// The ellipse seen at an angle, in perspective and orthographic, and turned around its centre
+void test_trace_oblique() {
+    const Orbit::Elements el = ellipse();
+    const Vec centre(-1e11, 0.0, 0.0);
+    using Kind = Projection::Kind;
+    for (const Kind kind : {Kind::PERSPECTIVE, Kind::ORTHOGRAPHIC}) {
+        for (const auto [yaw, pitch] : {std::pair(0.6, 0.7), std::pair(2.5, -0.3),
+                     std::pair(-1.2, 1.4), std::pair(-PI / 2.0, PI / 2.0)}) {
+            const Projection projection = camera_view(kind, centre, 7e11, yaw, pitch);
+            const auto segments = trace(el, projection);
+            CHECK(segments.size() > 50 && segments.size() < 4000);
+            check_errors(trace_errors(el, {}, projection, segments, 0.0, 2.0 * PI, 4000), 3000);
+            // One stretch around the orbit, from the periapsis
+            CHECK(segments.front().arc_a_px == 0.0);
+            for (size_t i = 1; i < segments.size(); i++) {
+                CHECK(segments[i].arc_a_px == segments[i - 1].arc_b_px);
+            }
+        }
+    }
+}
+
+// An orbit partly behind the camera, which is inside it: cut at the near plane
+void test_trace_near_plane() {
+    const Orbit::Elements el = ellipse();
+    const Projection projection =
+            camera_view(Projection::Kind::PERSPECTIVE, {}, 5e10, 0.0, 0.3);
+    CHECK(!projection.in_front(el.position_at(0.0)) && projection.in_front(el.position_at(PI)));
+    const auto segments = trace(el, projection);
+    CHECK(!segments.empty() && segments.size() < 4000);
+    check_errors(trace_errors(el, {}, projection, segments, 0.0, 2.0 * PI, 20000), 1000);
+}
+
+// Orbits wholly behind the camera have no segments
+void test_trace_behind() {
+    const Projection projection =
+            camera_view(Projection::Kind::PERSPECTIVE, {}, 1e12, 0.0, 0.0);
+    const double r = 1e9;
+    const Orbit::Elements circle = elements({r, 0.0, 0.0}, {0.0, std::sqrt(MU / r), 0.0});
+    CHECK(trace(circle, projection, {2e12, 0.0, 0.0}).empty());
+    CHECK(trace(circle, projection, {1e12 + 1.5 * r, 0.0, 0.0}).empty());
+    // Around the eye, beyond the near plane, it is seen
+    const Orbit::Elements wide = elements({1e11, 0.0, 0.0}, {0.0, std::sqrt(MU / 1e11), 0.0});
+    CHECK(!trace(wide, projection, {1e12, 0.0, 0.0}).empty());
+}
+
+// An orbit seen edge on, in perspective and orthographic: a line through the view axis
+void test_trace_edge_on() {
+    const Orbit::Elements el = ellipse();
+    using Kind = Projection::Kind;
+    for (const Kind kind : {Kind::PERSPECTIVE, Kind::ORTHOGRAPHIC}) {
+        const Projection projection = camera_view(kind, {-1e11, 0.0, 0.0}, 7e11, 0.4, 0.0);
+        const auto segments = trace(el, projection);
+        CHECK(!segments.empty() && segments.size() < 4000);
+        for (const Orbit::Segment& segment : segments) {
+            CHECK_NEAR(segment.a.y, WINDOW.y / 2.0, 1e-3);
+            CHECK_NEAR(segment.b.y, WINDOW.y / 2.0, 1e-3);
+        }
+        check_errors(trace_errors(el, {}, projection, segments, 0.0, 2.0 * PI, 4000), 3000);
+    }
+}
+
+// An orbit passing 100 km below the eye, looking along it: from the bottom of the window, where it
+// is a million times closer than on the far side, to the horizon, and cut at the near plane below
+// the eye
+void test_trace_close_to_eye() {
+    const double r = 1e11, nu_eye = -0.01;
+    const Orbit::Elements circle = elements({r, 0.0, 0.0}, {0.0, std::sqrt(MU / r), 0.0});
+    const double focal_px = WINDOW.y / 2.0 / std::tan(PI / 8.0);
+    const Projection projection = {.kind = Projection::Kind::PERSPECTIVE,
+            .eye = circle.position_at(nu_eye) + Vec(0.0, 0.0, 1e5), .right = {1.0, 0.0, 0.0},
+            .down = {0.0, 0.0, -1.0}, .forward = {0.0, 1.0, 0.0}, .scale = focal_px,
+            .axis_px = Point(WINDOW) / 2.0, .near_m = 1e3, .reference_scale = focal_px / 1e9};
+    const auto segments = trace(circle, projection);
+    CHECK(!segments.empty() && segments.size() < 4000);
+    // Within 1e7 m of the eye, and beyond
+    check_errors(trace_errors(circle, {}, projection, segments, nu_eye, nu_eye + 1e-4, 20000),
+            1000);
+    check_errors(trace_errors(circle, {}, projection, segments, nu_eye, 1.5, 20000), 1000);
+    const auto bottom = std::find_if(segments.begin(), segments.end(),
+            [](const Orbit::Segment& segment) { return segment.a.y > WINDOW.y - 10.f; });
+    CHECK(bottom != segments.end());
+}
+
+// The dashes' starts along traced segments, as append_dashes() places them, numbered by how many
+// dash periods along the orbit they are
+std::vector<std::pair<int64_t, Point>> dash_starts(const std::vector<Orbit::Segment>& segments) {
+    using namespace Constants::Graphics;
+    const double period = static_cast<double>(ORBIT_DASH_PX) + ORBIT_GAP_PX;
+    std::vector<std::pair<int64_t, Point>> starts;
+    for (const Orbit::Segment& segment : segments) {
+        const double length = segment.arc_b_px - segment.arc_a_px, r = segment.depth_ratio;
+        for (auto k = static_cast<int64_t>(std::ceil(segment.arc_a_px / period));
+                k * period < segment.arc_b_px; k++) {
+            const double f = (k * period - segment.arc_a_px) / length;
+            const double t = f * r / (1.0 - f + f * r);
+            starts.emplace_back(k, Point(segment.a) + t * (Point(segment.b) - Point(segment.a)));
+        }
+    }
+    return starts;
+}
+
+// Dashes keep their world places as the camera turns around the orbit and pans: each one starts
+// on screen where the orbit's point as far along it is
+void test_dashes_turning() {
+    using namespace Constants::Graphics;
+    const double period = static_cast<double>(ORBIT_DASH_PX) + ORBIT_GAP_PX;
+    const Orbit::Elements el = ellipse();
+    const Vec centre(-1e11, 0.0, 0.0);
+    using Kind = Projection::Kind;
+    const Projection view = camera_view(Kind::PERSPECTIVE, centre, 7e11, 0.6, 0.7);
+    const Vec pan = 1e11 * view.right + 6e10 * view.down;
+    for (const Projection& moved : {view, camera_view(Kind::PERSPECTIVE, centre, 7e11, 1.3, 0.4),
+                 camera_view(Kind::PERSPECTIVE, centre + pan, 7e11, 0.6, 0.7),
+                 camera_view(Kind::ORTHOGRAPHIC, centre, 7e11, -2.0, 1.1),
+                 camera_view(Kind::PERSPECTIVE, centre + Vec(3e11, 0.0, 0.0), 2e11, 0.2, 0.5)}) {
+        const auto starts = dash_starts(trace(el, moved));
+        double worst = 0.0;
+        for (const auto& [k, start] : starts) {
+            const Point expected = window_at_length(el, {}, moved, k * period);
+            worst = std::max(worst, (start - expected).length());
+        }
+        // On the chords, within the tolerance of the orbit
+        CHECK(starts.size() > 20 && worst <= TOLERANCE_PX + 0.1);
+        if (!(worst <= TOLERANCE_PX + 0.1)) {
+            fmt::println("  dash starts {} px off", worst);
+        }
+    }
 }
 
 // A selection of committed Solar System bodies, treated as one body, and the generator's input
@@ -757,17 +1300,12 @@ struct Golden {
 
 // Elements at t = 0 of the committed solar-system.csv, which the generator built around the
 // barycentre of each primary with its inner orbiters, like the attractors here. Halley's inner
-// bodies, counted by distance, include Uranus, which the generator orders by semi-major axis.
+// bodies, counted by distance, include Uranus, which the generator orders by semi-major axis. The
+// file is planar: every orbit is in the x-y plane, Halley's and Triton's the other way round.
 void test_golden(const char* csv_path) {
     const Bodies bodies = IO::parse_csv(csv_path, false);
-    // In the x-y plane, as the view shows them
-    std::vector<Vec> positions, velocities;
-    for (uint64_t i = 0; i < bodies.n; i++) {
-        positions.emplace_back(bodies.pos(i).x, bodies.pos(i).y);
-        velocities.emplace_back(bodies.vel(i).x, bodies.vel(i).y);
-    }
-    const Vec* const pos = positions.data();
-    const Vec* const vel = velocities.data();
+    const Vec* const pos = bodies.pos_data();
+    const Vec* const vel = bodies.vel_data();
     using namespace Constants::Graphics;
     const std::vector<uint32_t> named = find_named_bodies(bodies, NAMED_GROUP_MAX_SIZE,
             NAMED_SEQUENCE_MAX_SIZE, NAMED_BODIES_MAX);
@@ -872,17 +1410,21 @@ void test_golden(const char* csv_path) {
             fmt::println("  {}: no orbit", row.selection.front());
             return;
         }
+        const Orbit::Elements& el = *result.elements;
+        const std::string& id = row.selection.front();
+        const bool other_way = id == "Halley" || id == "Triton";
         const bool ok = bodies.id(result.attractor->primary) == row.primary
                         && result.attractor->inner_count == row.inner_count
-                        && std::abs(result.elements->semi_major_axis / row.semi_major_axis - 1.0)
+                        && std::abs(el.semi_major_axis / row.semi_major_axis - 1.0)
                                    <= row.tolerance
-                        && std::abs(result.elements->eccentricity - row.eccentricity)
-                                   <= row.tolerance;
+                        && std::abs(el.eccentricity - row.eccentricity) <= row.tolerance
+                        && el.inclination == (other_way ? PI : 0.0) && !el.ascending_node
+                        && !el.argument_of_periapsis;
         CHECK(ok);
         if (!ok) {
-            fmt::println("  {}: {} (+{} inner), a = {} m, e = {}", row.selection.front(),
+            fmt::println("  {}: {} (+{} inner), a = {} m, e = {}, i = {} rad", id,
                     bodies.id(result.attractor->primary), result.attractor->inner_count,
-                    result.elements->semi_major_axis, result.elements->eccentricity);
+                    el.semi_major_axis, el.eccentricity, el.inclination);
         }
     };
     size_t body_rows = 0;
@@ -914,7 +1456,7 @@ void test_golden(const char* csv_path) {
     CHECK_REL(time_to_periapsis({"Nix"}), 1'654'764.06, 1e-6);
     const auto angular_momentum = [&](const std::string& id) {
         const Result result = inspect({id});
-        return result.elements ? result.elements->angular_momentum : 0.0;
+        return result.elements ? result.elements->angular_momentum.z : 0.0;
     };
     const auto retrograde = [&](const std::string& id) {
         const Result result = inspect({id});
@@ -925,8 +1467,8 @@ void test_golden(const char* csv_path) {
     CHECK(angular_momentum("Triton") < 0.0 && retrograde("Triton"));
     CHECK(angular_momentum("Earth") > 0.0 && !retrograde("Earth"));
     CHECK(!retrograde("Moon") && !retrograde("Nereid") && !retrograde("Nix"));
-    // Halley goes the other way round the Sun, which has no primary
-    CHECK(angular_momentum("Halley") < 0.0 && !retrograde("Halley"));
+    // Halley goes round the Sun, which has no primary, the other way than +z turns
+    CHECK(angular_momentum("Halley") < 0.0 && retrograde("Halley"));
     // As the inspector shows them
     for (const char* id : {"Triton", "Earth", "Moon", "Nereid", "Nix", "Halley"}) {
         const auto orbit = body_orbit(id);
@@ -949,6 +1491,9 @@ int main(int argc, const char* argv[]) {
     test_far_near_parabolic();
     test_time_to_periapsis_edges();
     test_degenerate();
+    test_rotated();
+    test_orientation();
+    test_equatorial();
     test_primaries();
     test_attractors();
     test_satellites();
@@ -956,12 +1501,19 @@ int main(int argc, const char* argv[]) {
     test_twin_with_planet();
     test_twin_moons();
     test_sphere_of_influence();
+    test_inclined_hierarchy();
     test_trace_visible();
     test_trace_deep_zoom();
     test_trace_off_screen();
     test_trace_open();
     test_dashes();
     test_dashes_stay_put();
+    test_trace_oblique();
+    test_trace_near_plane();
+    test_trace_behind();
+    test_trace_edge_on();
+    test_trace_close_to_eye();
+    test_dashes_turning();
     if (argc > 1) {
         test_golden(argv[1]);
     }

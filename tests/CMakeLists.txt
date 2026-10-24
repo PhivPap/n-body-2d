@@ -17,6 +17,11 @@ target_link_libraries(test-orbit PRIVATE lib-graphics-orbit lib-graphics-named-b
 add_test(NAME kepler
         COMMAND test-orbit ${CMAKE_SOURCE_DIR}/scenarios/solar-system.csv)
 
+# test-camera: projections from the world to the window, and the view's top view
+add_executable(test-camera ${CMAKE_CURRENT_LIST_DIR}/CameraTest.cpp)
+target_link_libraries(test-camera PRIVATE lib-graphics-camera lib-graphics-viewport lib-logger)
+add_test(NAME camera COMMAND test-camera)
+
 # test-render: colours, render groups and the tone curve's math
 add_executable(test-render ${CMAKE_CURRENT_LIST_DIR}/RenderTest.cpp)
 target_link_libraries(test-render PRIVATE lib-graphics-render lib-graphics-named-bodies

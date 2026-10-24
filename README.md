@@ -60,8 +60,9 @@ The tests check config parsing, CSV files, and the physics of every algorithm: a
 orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match All Pairs and at
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, and massless, coincident, collinear or coplanar bodies are handled. They also check the
-viewer's orbital elements (against the elements the Solar System was generated from), named bodies
-and labels, and the renderer: its colours and tone curve, and its GPU passes, read back from the
+viewer's projections and orbital elements (in 3D, and against the elements the Solar System was
+generated from), orbits traced through perspective and orthographic views, named bodies and labels,
+and the renderer: its colours and tone curve, and its GPU passes, read back from the
 float buffers (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
@@ -201,20 +202,28 @@ The 1024 heaviest named bodies are kept.
 - Hovering over any body shows its id, mass and what it orbits (of several bodies under the
   cursor, the heaviest); right-clicking it selects it, and right-clicking empty space clears the
   selection.
-- The inspector panel shows a single selected body's position, velocity and orbital elements
-  around its attractor, and for several bodies their count, total mass, centre of mass and its
-  velocity. The attractor is the body's primary: of the named bodies at least as heavy, the one
-  with the largest m/d³ (the Earth for the Moon, although the Sun pulls the Moon harder, and for
-  each of two equal stars the other), or what that one orbits if the body is outside its sphere of
-  influence, so Kepler-16b doesn't fall to its lighter sun as it passes it. It is merged with the named bodies that orbit that primary inside the body's distance: Nix
-  orbits Pluto and Charon together, and Kepler-16b both of its suns. The body's satellites, the
-  lighter named bodies inside its sphere of influence, orbit along with it: Pluto's elements are
-  those of the barycentre of Pluto, Charon, Nix and Hydra, as the generator builds the system,
-  since Charon makes Pluto itself wobble.
-- The predicted orbit is the conic of those elements, with its periapsis and apoapsis. Bodies
-  selected together have none, since they may be far apart. `A` shows every named body's orbit in
-  light gray (off at startup). Dashes keep their places along an orbit, counted from its
-  periapsis, so a followed body moves past them, as it does past the grid.
+- The inspector panel shows a single selected body's position, velocity and orbital elements around
+  its attractor, and for several bodies their count, total mass, centre of mass and its velocity.
+  Positions and velocities are 3D (x, y, z). The elements include the orbit's orientation against
+  the x-y plane, the scenario's reference plane (the ecliptic for the Solar System): its
+  inclination, the longitude of its ascending node and the argument of periapsis, measured from that
+  node, which orbits in the x-y plane don't have ("-"). The direction is prograde or retrograde:
+  against the attractor's own orbit, so Triton is retrograde around Neptune, and for orbits around a
+  body that orbits nothing, such as the Sun, against the x-y plane, so Halley's comet, inclined
+  162°, is retrograde too. The attractor is the body's primary: of the named bodies at least as
+  heavy, the one with the largest m/d³ (the Earth for the Moon, although the Sun pulls the Moon
+  harder, and for each of two equal stars the other), or what that one orbits if the body is outside
+  its sphere of influence, so Kepler-16b doesn't fall to its lighter sun as it passes it. It is
+  merged with the named bodies that orbit that primary inside the body's distance: Nix orbits Pluto
+  and Charon together, and Kepler-16b both of its suns. The body's satellites, the lighter named
+  bodies inside its sphere of influence, orbit along with it: Pluto's elements are those of the
+  barycentre of Pluto, Charon, Nix and Hydra, as the generator builds the system, since Charon makes
+  Pluto itself wobble.
+- The predicted orbit is the conic of those elements, with its periapsis and apoapsis, drawn in 3D
+  as the view shows it: from above, an inclined orbit is foreshortened. Bodies selected together
+  have none, since they may be far apart. `A` shows every named body's orbit in light gray (off at
+  startup). Dashes keep their places along an orbit, counted from its periapsis, so a followed body
+  moves past them, as it does past the grid.
 - While the simulation runs, velocities lag positions by half a step, so the elements carry a tiny
   error. They are exact while it's paused.
 

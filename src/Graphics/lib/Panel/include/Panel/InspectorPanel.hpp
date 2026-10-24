@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "Panel.hpp"
+#include "SFML/System/Vector3.hpp"
 
 
 // Values as the inspector shows them, and the hover tooltip with it: "-" if they aren't finite
@@ -13,6 +14,7 @@ std::string distance(double m);
 std::string speed(double m_s);
 std::string time(double s);
 std::string mass(double kg);
+std::string angle(double rad);  // in degrees
 std::string attractor(std::string_view id, uint32_t inner_count);  // "Mars (+1 inner)"
 }  // namespace InspectorFormat
 
@@ -31,7 +33,9 @@ struct InspectorDisplayedData {
         std::optional<double> period_s;             // closed orbits
         std::optional<double> excess_speed_m_s;     // open orbits
         std::optional<double> time_to_periapsis_s;  // nullopt: moving away on an open orbit
-        bool clockwise;                             // on screen
+        double inclination_rad;                     // to the x-y plane
+        std::optional<double> ascending_node_rad;   // nullopt: in the x-y plane
+        std::optional<double> argument_of_periapsis_rad;
         bool retrograde;
         uint32_t satellite_count;                   // orbiting along with the body
     };
@@ -39,8 +43,8 @@ struct InspectorDisplayedData {
     uint32_t count = 0;                  // selected bodies, 0 for none
     std::string body;                    // the only body's id, or the heaviest's
     double mass_kg = 0.0;                // in all
-    sf::Vector2<double> position_m{};    // the centre of mass
-    sf::Vector2<double> velocity_m_s{};  // mass-weighted
+    sf::Vector3<double> position_m{};    // the centre of mass
+    sf::Vector3<double> velocity_m_s{};  // mass-weighted
     std::optional<Orbit> orbit;          // a single body's, nullopt without an attractor
 };
 
