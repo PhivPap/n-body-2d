@@ -43,6 +43,8 @@ Config::Config(const fs::path& path) {
                 .threads = j_sim.at("threads")};
 
         const auto j_graphics = json_cfg.at("Graphics");
+        const auto j_camera = j_graphics.at("camera");
+        const auto j_target = j_camera.at("target_m");
         const auto j_selection = j_graphics.at("selection");
         const auto j_named_bodies = j_graphics.at("named_bodies");
         const auto j_render = j_graphics.at("render");
@@ -58,7 +60,12 @@ Config::Config(const fs::path& path) {
                         j_graphics.at("resolution").at(1)},
                 .vsync_enabled = j_graphics.at("vsync"),
                 .fps = j_graphics.at("fps"),
-                .pixel_scale = j_graphics.at("pixel_scale"),
+                .camera = {.projection_str = j_camera.at("projection"),
+                        .target_m = {j_target.at(0), j_target.at(1), j_target.at(2)},
+                        .distance_m = j_camera.at("distance_m"),
+                        .yaw_deg = j_camera.at("yaw_deg"),
+                        .pitch_deg = j_camera.at("pitch_deg"),
+                        .fov_deg = j_camera.at("fov_deg")},
                 .show_grid = j_graphics.at("show_grid"),
                 .panel_update_hz = j_graphics.at("panel_update_hz"),
                 .show_commands_panel = j_graphics.at("show_commands_panel"),
@@ -327,7 +334,12 @@ std::string Config::Graphics::to_string() const {
     resolution:          {}x{}
     vsync_enabled:       {}
     fps:                 {}
-    pixel_scale:         {}
+    projection:          `{}`
+    target_m:            ({}, {}, {})
+    distance_m:          {}
+    yaw_deg:             {}
+    pitch_deg:           {}
+    fov_deg:             {}
     show_grid:           {}
     show_commands_panel: {}
     show_config_panel:   {}
@@ -348,7 +360,9 @@ std::string Config::Graphics::to_string() const {
     bloom:               {}
     group_styles:        {})";
     return fmt::format(fmt_str, enabled, resolution.x, resolution.y, vsync_enabled, fps,
-            pixel_scale, show_grid, show_commands_panel, show_config_panel, show_stats_panel,
+            camera.projection_str, camera.target_m.x, camera.target_m.y, camera.target_m.z,
+            camera.distance_m, camera.yaw_deg, camera.pitch_deg, camera.fov_deg, show_grid,
+            show_commands_panel, show_config_panel, show_stats_panel,
             show_action_log_panel, show_inspector_panel, show_legend_panel, panel_update_hz,
             selection_show, selection_show_center_of_mass, follow_selected, selection_show_orbit,
             named_bodies_show_labels, named_bodies_scale_by_mass, trails_fade.count(),
@@ -385,8 +399,32 @@ bool Config::Graphics::parse_color_mode() {
     return false;
 }
 
+std::string_view Config::Graphics::Camera::projection_to_string(Projection projection) {
+    switch (projection) {
+    case Projection::PERSPECTIVE:
+        return "Perspective";
+    case Projection::ORTHOGRAPHIC:
+        return "Orthographic";
+    }
+    assert(false);
+    return {};
+}
+
+bool Config::Graphics::Camera::parse_projection() {
+    const auto projection_str_lower = to_lower(projection_str);
+    for (const Projection kind : {Projection::PERSPECTIVE, Projection::ORTHOGRAPHIC}) {
+        if (projection_str_lower == to_lower(projection_to_string(kind))) {
+            projection = kind;
+            projection_str = projection_to_string(kind);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Config::Graphics::validate() {
     using namespace Constants::Graphics;
+    using Projection = Camera::Projection;
     bool ok = true;
     if (!in_range(resolution.x, WINDOW_WIDTH_RANGE)
             || !in_range(resolution.y, WINDOW_HEIGHT_RANGE)) {
@@ -398,10 +436,31 @@ bool Config::Graphics::validate() {
         ok = false;
         Log::error("Config::Graphics::fps {} not within allowed range {}", fps, FPS_RANGE);
     }
-    if (!in_range(pixel_scale, PIXEL_RES_RANGE)) {
+    if (!camera.parse_projection()) {
         ok = false;
-        Log::error("Config::Graphics::pixel_scale {} not within allowed range {}", pixel_scale,
-                PIXEL_RES_RANGE);
+        Log::error("Config::Graphics::camera::projection `{}` is not one of `{}`, `{}`",
+                camera.projection_str, Camera::projection_to_string(Projection::PERSPECTIVE),
+                Camera::projection_to_string(Projection::ORTHOGRAPHIC));
+    }
+    if (!in_range(camera.distance_m, CAMERA_DISTANCE_RANGE)) {
+        ok = false;
+        Log::error("Config::Graphics::camera::distance_m {} not within allowed range {}",
+                camera.distance_m, CAMERA_DISTANCE_RANGE);
+    }
+    if (!in_range(camera.yaw_deg, CAMERA_YAW_DEG_RANGE)) {
+        ok = false;
+        Log::error("Config::Graphics::camera::yaw_deg {} not within allowed range {}",
+                camera.yaw_deg, CAMERA_YAW_DEG_RANGE);
+    }
+    if (!in_range(camera.pitch_deg, CAMERA_PITCH_DEG_RANGE)) {
+        ok = false;
+        Log::error("Config::Graphics::camera::pitch_deg {} not within allowed range {}",
+                camera.pitch_deg, CAMERA_PITCH_DEG_RANGE);
+    }
+    if (!in_range(camera.fov_deg, CAMERA_FOV_DEG_RANGE)) {
+        ok = false;
+        Log::error("Config::Graphics::camera::fov_deg {} not within allowed range {}",
+                camera.fov_deg, CAMERA_FOV_DEG_RANGE);
     }
     if (!in_range(panel_update_hz, PANEL_UPDATE_HZ_RANGE)) {
         ok = false;

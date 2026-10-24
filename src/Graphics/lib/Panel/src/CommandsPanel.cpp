@@ -17,10 +17,11 @@ struct Command {
 constexpr Command COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"}, {"G", "Grid"},
         {"S", "Selection highlight"}, {"D", "Selection centre of mass"},
         {"F", "Follow the selection"}, {"C", "Centre on the selection"},
-        {"O", "Selection orbit"}, {"A", "Named orbits"}, {"L / M", "Labels / mass sizes"},
-        {"F1 – F6", "Panels"}, {"Left / Right", "Timestep − / +"},
-        {"Up / Down", "Body size + / −"}, {"Ctrl + Left / Right", "Trails − / +"},
-        {"Scroll", "Zoom", true}, {"Left-drag", "Pan", true},
+        {"P / R / T", "Projection / reset / top view"}, {"O", "Selection orbit"},
+        {"A", "Named orbits"}, {"L / M", "Labels / mass sizes"}, {"F1 – F6", "Panels"},
+        {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size + / −"},
+        {"Ctrl + Left / Right", "Trails − / +"}, {"Scroll", "Zoom", true},
+        {"Left-drag", "Turn", true}, {"Shift / middle-drag", "Pan", true},
         {"Right-click (drag)", "Select body (bodies)", true}};
 }  // namespace
 

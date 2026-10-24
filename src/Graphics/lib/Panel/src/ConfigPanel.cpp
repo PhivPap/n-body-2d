@@ -6,21 +6,6 @@
 #include "fmt/format.h"
 
 
-namespace {
-// A distance without its decimals from 1000 on, which would not fit twice: "2400000km",
-// "22.524AU"
-std::string short_distance(double m) {
-    std::string text = Log::Distance::from(m).to_string();
-    const size_t point = text.find('.');
-    if (point != std::string::npos && point >= 4 && text.find('e') == std::string::npos) {
-        const size_t digits_end = text.find_first_not_of("0123456789", point + 1);
-        text.erase(point, digits_end - point);
-    }
-    return text;
-}
-}  // namespace
-
-
 ConfigPanel::ConfigPanel(float width) : DataPanel("Config", "F2", width) {}
 
 void ConfigPanel::draw_contents() {
@@ -44,9 +29,10 @@ void ConfigPanel::draw_contents() {
         Ui::row("Threads", fmt::format("{}", d.threads));
     }
     Ui::gap_row();
-    Ui::row("View", fmt::format("{} × {}", short_distance(d.viewport_m.x),
-                            short_distance(d.viewport_m.y)));
-    Ui::row("Window", fmt::format("{} × {} px", d.viewport_px.x, d.viewport_px.y));
+    Ui::row("Camera", d.projection);
+    Ui::row("Distance", Log::Distance::from(d.camera_distance_m).to_string());
+    Ui::row("Field of view", fmt::format("{:g}°", d.fov_deg));
+    Ui::row("Window", fmt::format("{} × {} px", d.window_px.x, d.window_px.y));
     Ui::flag_row("Vsync", d.vsync);
     Ui::row("Max FPS", fmt::format("{}", d.max_fps));
     Ui::flag_row("Grid", d.grid);

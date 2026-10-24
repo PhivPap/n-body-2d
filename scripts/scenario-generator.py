@@ -7,7 +7,7 @@
 
 Every scenario writes two files into scenarios/ (at the repo root):
     <name>.csv    initial conditions (id,mass,x,y,vel_x,vel_y in SI units)
-    <name>.json   config that runs it (algorithm, timestep, softening, theta, zoom, trails, ...)
+    <name>.json   config that runs it (algorithm, timestep, softening, theta, camera, trails, ...)
 The config refers to the CSV by file name (the simulator resolves it next to the config), and the
 simulator writes the final state to output.csv in the same folder when it exits.
 
@@ -109,7 +109,7 @@ BH_GPU = "Barnes-Hut GPU"
 
 TIMESTEP_RANGE = (1e-9, 31_556_952_000_000_000)
 THREADS_RANGE = (1, 256)
-PIXEL_SCALE_RANGE = (1e-12, 8.8e50)
+CAMERA_DISTANCE_RANGE = (1e-9, 1e54)
 
 ALL_PAIRS_MAX_BODIES = 300
 CPU_THREADS = max(THREADS_RANGE[0], min(THREADS_RANGE[1], os.cpu_count() or 1))
@@ -118,7 +118,8 @@ STEPS_PER_ORBIT = 300  # minimum steps per orbit of the tightest bound pair (tim
 PERIAPSIS_STEP_FRACTION = 0.03  # max step as a fraction of sqrt(r_p^3 / GM) of eccentric orbits
 
 RESOLUTION = (1600, 900)
-VIEW_FILL = 0.92  # fraction of the window the requested view occupies
+VIEW_FILL = 0.92  # fraction of the window's height the requested view's diameter occupies
+FOV_DEG = 45.0  # the camera's vertical field of view
 
 COLOR_MODES = ("White", "Groups", "Speed", "Doppler", "Density")  # Graphics.render.color_mode
 EXPOSURE_EV_RANGE = (-10.0, 10.0)
@@ -747,10 +748,21 @@ def virial_ratio(b, eps):
 # Scenario definition & registry
 # ------------------------------------------------------------------------------------------------
 @dataclass
+class View:
+    """What the initial view shows: a sphere of `radius` [m] around `target` [m] across VIEW_FILL
+    of the window's height, from `elevation` [deg] above the x-y plane at the azimuth `azimuth`
+    [deg] (from +x towards +y). By default it looks down the z axis, +x right and +y up."""
+    radius: float
+    target: tuple = (0.0, 0.0, 0.0)
+    elevation: float = 90.0
+    azimuth: float = -90.0
+
+
+@dataclass
 class Scenario:
     bodies: Bodies
     description: str
-    view: tuple  # (half width, half height) [m] that the initial view must show
+    view: View  # what the initial view must show
     show_period: float  # [s] the motion the default speed is tuned for...
     show_seconds: float  # ...should take this many wall seconds
     softening: float = 0.0  # Plummer epsilon [m]
@@ -796,8 +808,10 @@ def scaled(n, scale, minimum=1):
     return max(minimum, int(round(n * scale)))
 
 
-def view_circle(radius):
-    return (radius, radius)
+def view_box(half_width, half_height):
+    """A View from above of a box in the x-y plane: the radius across the window's height that
+    also spans its half width across the window's width."""
+    return View(max(half_height, half_width * RESOLUTION[1] / RESOLUTION[0]))
 
 
 def direct_accelerations(pos, mass, eps):
@@ -831,7 +845,7 @@ def normalized_three_body(pos, vel, period, r_min, half_size, description, show_
         return [(dev < 0.05, f"back on the periodic orbit after {periods_checked} periods "
                 f"(largest deviation {dev:.1e} AU)")]
 
-    return Scenario(bodies, description, view=(half_size[0] * AU, half_size[1] * AU),
+    return Scenario(bodies, description, view=view_box(half_size[0] * AU, half_size[1] * AU),
             show_period=T, show_seconds=show_seconds,
             dt_max=PERIAPSIS_STEP_FRACTION * periapsis_time_scale(2 * G * M_SUN, r_min * AU),
             trails=show_seconds, tips=list(tips), check_time=periods_checked * T,
@@ -931,7 +945,7 @@ def maxwell_ring(rng, unstable):
             return [(spread > 0.02, f"the ring broke up (radial spread {spread:.1%} of r)")]
         return [(spread < 1e-3, f"the ring stayed circular (radial spread {spread:.1e} of r)")]
     return Scenario(bodies, f"{n} moonlets of {ratio:g}x Maxwell's critical mass "
-            f"(2.298 M/n^3) share a circular orbit around Saturn. {what}", view_circle(1.4 * r),
+            f"(2.298 M/n^3) share a circular orbit around Saturn. {what}", View(1.4 * r),
             show_period=P, show_seconds=6,
             dt_max=PERIAPSIS_STEP_FRACTION * periapsis_time_scale(2 * G * m, eps),
             softening=eps, pairs=pairs, trails=1.5, check_time=(30 if unstable else 10) * P,
@@ -961,7 +975,7 @@ def trappist_1(rng, scale):
     a_h = sats[-1].a
     return Scenario(bodies, "TRAPPIST-1: seven roughly Earth-mass planets packed inside 0.07 AU, "
             "locked in a chain of near-resonances (8:5, 5:3, 3:2, 3:2, 4:3, 3:2).",
-            view_circle(1.15 * a_h), show_period=planets[-1][1] * DAY, show_seconds=12,
+            View(1.15 * a_h), show_period=planets[-1][1] * DAY, show_seconds=12,
             pairs=pairs, trails=12, check_time=2000 * planets[-1][1] * DAY,
             tips=["The whole system would fit well inside Mercury's orbit."],
             styles={"TRAPPIST-1": style("#ff9a6a")})  # the red dwarf
@@ -1071,7 +1085,7 @@ def solar_system(rng, scale):
             "retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, Vesta, "
             "Pallas, Hygiea, Eris, Haumea, Makemake and retrograde Halley's comet. No softening, "
             "and a timestep that resolves Phobos' 7.7 hour orbit.",
-            view_circle(1.12 * a_jup), show_period=orbital_period(G * M_SUN, a_jup),
+            View(1.12 * a_jup), show_period=orbital_period(G * M_SUN, a_jup),
             show_seconds=30, pairs=pairs, trails=3, check_time=2 * orbital_period(
             G * M_SUN, a_jup), tips=["Right-drag around a planet to select it with its moons, "
             "press F to follow it and C to centre it, then zoom in with the mouse wheel.",
@@ -1111,7 +1125,7 @@ def sgr_a_star(rng, scale):
     return Scenario(bodies, "37 S-stars around Sagittarius A* (4.3 million solar masses), with "
             "semi-major axes and eccentricities from Gillessen et al. (2017). S2 reaches 7650 "
             "km/s at periapsis; S175 and S14 dive within ~50 AU. Newtonian (no relativistic "
-            "precession).", view_circle(2.6 * s2), show_period=orbital_period(G * m_bh, s2),
+            "precession).", View(2.6 * s2), show_period=orbital_period(G * m_bh, s2),
             show_seconds=12, pairs=pairs, trails=10, check_time=4 * orbital_period(G * m_bh, s2),
             tips=["Zoom out to see the outer S-stars (periods up to ~3500 years)."],
             styles={"S": style("#a8c4ff")})  # young blue stars
@@ -1146,7 +1160,7 @@ def kepler_16(rng, scale):
             "dwarf on a 41-day eccentric orbit, Saturn-mass Kepler-16b at 0.70 AU, and a ring of "
             f"{n} massless debris particles from 1.5 to 7 binary separations. Debris inside the "
             "stability limit (~2.9 a_bin = 0.65 AU, right where the planet sits) is stirred into "
-            "chaos and cleared within a few dozen binary orbits.", view_circle(1.75 * AU),
+            "chaos and cleared within a few dozen binary orbits.", View(1.75 * AU),
             show_period=p_bin, show_seconds=2.5, softening=0.005 * AU,
             pairs=pairs, trails=1.0, theta=0.6, check_time=40 * p_bin,
             tips=["The two stars and the planet are the bodies that never leave the centre."],
@@ -1232,7 +1246,7 @@ def saturn_rings(rng, scale):
             "Cassini Division, the Encke and Keeler gaps with Pan and Daphnis inside them, and "
             "the narrow F ring between its shepherds Prometheus and Pandora), co-orbital Janus "
             "and Epimetheus, and Saturn's eight major moons out to Iapetus. Ring particles are "
-            "massless; moons have their real masses.", (2.9e8, 1.55e8),
+            "massless; moons have their real masses.", view_box(2.9e8, 1.55e8),
             show_period=orbital_period(G * saturn, mimas), show_seconds=12,
             dt_max=orbital_period(G * saturn, 66900 * KM) / STEPS_PER_ORBIT, pairs=pairs,
             trails=0.4, theta=0.6, check_time=5 * DAY,
@@ -1264,7 +1278,7 @@ def binary_black_hole(rng, scale):
             "total, e = 0.3, 26-year orbit) inside a disk of 100,000 massless gas clouds. The "
             "binary cannot hold material closer than ~2-3 separations: the inner disk is flung "
             "into spiral streams and a lopsided cavity opens, as in simulations of "
-            "circumbinary accretion.", view_circle(7.4 * a), show_period=P, show_seconds=3,
+            "circumbinary accretion.", View(7.4 * a), show_period=P, show_seconds=3,
             softening=eps, dt_max=0.2 * math.sqrt(eps ** 3 / (G * m1)), pairs=pairs, trails=0.5,
             theta=0.6, check_time=15 * P, softening_tolerance=0.15,  # binary precesses a bit
             tips=["Press V twice for the Doppler colours: the disk turns red on the side moving "
@@ -1338,7 +1352,7 @@ def solar_system_belts(rng, scale):
             "asteroid belt with its Kirkwood gaps, the Hilda group in 3:2 resonance with "
             "Jupiter, Jupiter's Trojan swarms at L4 and L5, and the Kuiper belt (classical "
             "objects, Plutinos in 3:2 resonance with Neptune, scattered disk). Planets carry "
-            "their moons' mass; small bodies are massless.", view_circle(5.8 * AU),
+            "their moons' mass; small bodies are massless.", View(5.8 * AU),
             show_period=T_j, show_seconds=40, pairs=pairs, trails=0.3, theta=0.6,
             check_time=T_j, check=bound_fraction_check("main-belt asteroids",
                     ids_with_prefix("mainbelt-"), "Sun", required=0.98),
@@ -1370,7 +1384,7 @@ def stellar_flyby(rng, scale):
             f"disk meets a 0.6 solar-mass star with its own disk ({n:,} massless particles in "
             "total). The parabolic, prograde encounter (closest approach 120 AU after ~650 "
             "years) pulls out tidal tails and a bridge, and the stars steal each other's "
-            "debris, as in models of stellar flybys in birth clusters.", view_circle(330 * AU),
+            "debris, as in models of stellar flybys in birth clusters.", View(330 * AU),
             show_period=1600 * YEAR, show_seconds=60, softening=eps, pairs=pairs, trails=0.4,
             theta=0.6, check_time=1600 * YEAR,
             styles={"disk-A": style("#8ab4ff"), "disk-B": style("#ffb36b"),
@@ -1392,7 +1406,7 @@ def protoplanetary_disk(rng, scale):
             f"{n - 1:,} self-gravitating particles, Toomre Q = 1.3). Gravitational instability "
             "grows multi-armed spirals within a few outer orbits, which then heat the disk, "
             "as in models of massive protoplanetary disks such as Elias 2-27.",
-            view_circle(105 * AU), show_period=orbital_period(G * 1.12 * M_SUN, 40 * AU),
+            View(105 * AU), show_period=orbital_period(G * 1.12 * M_SUN, 40 * AU),
             show_seconds=30, softening=eps,
             dt_max=orbital_period(G * star, 5 * AU) / STEPS_PER_ORBIT, trails=0.0, theta=0.6,
             self_gravitating=True, check_time=orbital_period(G * 1.12 * M_SUN, 40 * AU),
@@ -1442,7 +1456,7 @@ def galaxy_spiral(rng, scale):
             "(4e10 solar masses, Toomre Q = 1.2), bulge and dark halo, all live particles. Swing "
             "amplification of the particle noise grows two- and three-armed spirals within a "
             "rotation; after ~2 rotations a bar forms in the centre, as in many real spirals.",
-            view_circle(17 * KPC), 20, ["Each rotation at 8 kpc takes "
+            View(17 * KPC), 20, ["Each rotation at 8 kpc takes "
             "~250 million years.", "Press V twice for the Doppler colours: the rotating disk "
             "turns red on the side moving up the screen, blue on the other.",
             f"The faint violet haze is the dark-matter halo: press {legend_key(bodies, 'h')} to "
@@ -1461,7 +1475,7 @@ def galaxy_barred(rng, scale):
     return galaxy_scenario(bodies, fld, eps, "A disk-dominated galaxy (maximal disk, small "
             "bulge, light halo, Q = 1.5). Such disks are bar-unstable (Ostriker & Peebles 1973): "
             "a central bar with trailing spiral arms forms within ~2 rotations.",
-            view_circle(17 * KPC), 20, ["The bar forms in the inner ~6 kpc after a few hundred "
+            View(17 * KPC), 20, ["The bar forms in the inner ~6 kpc after a few hundred "
             "million years.", f"The faint violet haze is the dark-matter halo: press "
             f"{legend_key(bodies, 'h')} to hide it (F6 shows the legend)."], check_rot=1.0)
 
@@ -1479,7 +1493,7 @@ def galaxy_whirlpool(rng, scale):
             "a compact companion a quarter of its mass on a prograde parabolic orbit with a 22 "
             "kpc perigalacticon after 250 million years. The tidal kick raises the two-armed "
             "grand-design spiral and the bridge that make M51, the Whirlpool, famous (Toomre & "
-            "Toomre 1972).", view_circle(45 * KPC), 20, ["Closest approach happens about 250 "
+            "Toomre 1972).", View(45 * KPC), 20, ["Closest approach happens about 250 "
             "million years in.", f"The faint violet haze is the galaxy's dark-matter halo: press "
             f"{legend_key(bodies, 'M51a-h')} to hide it (F6 shows the legend)."], check_rot=3.0,
             virial_prefix="M51a-", styles=galaxy_styles("M51a-") | {"M51b-b": style("#ffb070")})
@@ -1498,7 +1512,7 @@ def galaxy_collision(rng, scale):
             "galaxies (500k particles each, with bulges and dark halos) on a prograde parabolic "
             "orbit with a 9 kpc closest approach after 300 million years. Both disks fling out "
             "long tidal tails and bridges, fall back together and merge within ~1.5 billion "
-            "years, like the Antennae galaxies (Toomre & Toomre 1972).", view_circle(50 * KPC),
+            "years, like the Antennae galaxies (Toomre & Toomre 1972).", View(50 * KPC),
             30, ["The galaxies meet ~300 million years in; zoom out to follow the tails.",
             f"The faint violet haze is each galaxy's dark-matter halo: press "
             f"{legend_key(bodies, 'G1-h')} and {legend_key(bodies, 'G2-h')} to hide it (F6 shows "
@@ -1529,7 +1543,7 @@ def tidal_stream(rng, scale):
             "eccentric orbit (50 to 10 kpc) around a 2e11 solar-mass host, drawn as a single "
             "point mass. Each pericentre passage strips stars into a leading and a trailing "
             "stream, which wrap around the host like the Sagittarius stream.",
-            view_circle(58 * KPC), show_period=P, show_seconds=20, softening=eps,
+            View(58 * KPC), show_period=P, show_seconds=20, softening=eps,
             dt_max=min(galaxy_dt_max(fld, eps), t_peri), trails=0.0,
             self_gravitating=True, check_time=2 * P, virial_prefix="dwarf-",
             tips=["Each orbit takes ~1.1 billion years; streams grow at every pericentre."],
@@ -1556,7 +1570,7 @@ def tidal_disruption(rng, scale):
             "by their own gravity) on a parabolic orbit around a 2000 solar-mass black hole, "
             "passing 1.5x inside its tidal radius. It is stretched into a stream: about half the "
             "debris is unbound and escapes, the rest returns on eccentric orbits after ~"
-            f"{t_fallback / 3600:.0f} hours and wraps around the hole.", view_circle(120 * R_SUN),
+            f"{t_fallback / 3600:.0f} hours and wraps around the hole.", View(120 * R_SUN),
             show_period=30 * t_dyn + t_fallback, show_seconds=60, softening=eps,
             dt_max=min(fld.min_orbital_period() / 100,
                     PERIAPSIS_STEP_FRACTION * periapsis_time_scale(G * m_bh, q - 2 * R_SUN)),
@@ -1625,7 +1639,7 @@ def cosmic_web(rng, scale):
             "matter into a web of filaments and clumps that merge into ever larger clusters "
             f"while the universe expands to 3x its size (after ~{t_max / (1e9 * YEAR):.0f} "
             "billion years), then everything falls back together into one giant cluster.",
-            view_circle(2.2 * r0), show_period=t_max, show_seconds=150, softening=eps,
+            View(2.2 * r0), show_period=t_max, show_seconds=150, softening=eps,
             dt_max=clump / 30, trails=0.0, self_gravitating=True,
             check_time=0.5 * t_max,
             tips=["Zoom out as the universe expands (it grows to 3x its starting size)."],
@@ -1643,7 +1657,7 @@ class Plan:
     dt: float
     dt_max: float
     dt_limiter: str
-    pixel_scale: float
+    camera: dict  # Graphics.camera
 
 
 def round_down(x, digits=3):
@@ -1689,12 +1703,15 @@ def plan(sc):
         if sc.softening > sc.softening_tolerance * p.a * (1 - p.e):
             raise ValueError(f"softening {fmt_dist(sc.softening)} too large for {p.secondary}'s "
                     f"periapsis {fmt_dist(p.a * (1 - p.e))} around {p.primary}")
-    pixel_scale = round_sig(max(sc.view[0] / (VIEW_FILL * RESOLUTION[0] / 2),
-            sc.view[1] / (VIEW_FILL * RESOLUTION[1] / 2)))
-    if not PIXEL_SCALE_RANGE[0] <= pixel_scale <= PIXEL_SCALE_RANGE[1]:
-        raise ValueError(f"pixel scale {pixel_scale:g} m/px outside {PIXEL_SCALE_RANGE}")
+    # The view's radius across VIEW_FILL of the window's height at the target's depth
+    distance = round_sig(sc.view.radius / (VIEW_FILL * math.tan(FOV_DEG * DEG / 2)))
+    if not CAMERA_DISTANCE_RANGE[0] <= distance <= CAMERA_DISTANCE_RANGE[1]:
+        raise ValueError(f"camera distance {distance:g} m outside {CAMERA_DISTANCE_RANGE}")
+    camera = {"projection": "Perspective", "target_m": [float(x) for x in sc.view.target],
+            "distance_m": distance, "yaw_deg": sc.view.azimuth, "pitch_deg": sc.view.elevation,
+            "fov_deg": FOV_DEG}
     return Plan(algorithm, round_sig(sc.theta, 3), ips, dt, dt_max,
-            limiter, pixel_scale)
+            limiter, camera)
 
 
 def make_config(name, sc, p, csv_path):
@@ -1723,7 +1740,7 @@ def make_config(name, sc, p, csv_path):
             "resolution": list(RESOLUTION),
             "fps": 100,
             "vsync": False,
-            "pixel_scale": p.pixel_scale,
+            "camera": p.camera,
             "show_grid": False,
             "show_commands_panel": True,
             "show_config_panel": True,

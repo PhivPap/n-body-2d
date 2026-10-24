@@ -36,8 +36,16 @@ namespace Graphics {
 constexpr Range<uint16_t> WINDOW_WIDTH_RANGE = {240, 7680};
 constexpr Range<uint16_t> WINDOW_HEIGHT_RANGE = {135, 4320};
 constexpr Range<uint16_t> FPS_RANGE = {1, 512};
-// [picometer (m), observable universe diameter (m)]
-constexpr Range<double> PIXEL_RES_RANGE = {1e-12, 8.8e50};
+// The camera: its distance from its target (1e-12 to 1e51 metres per pixel there at a focal length
+// of 1000 px, about a 45 degree field of view in a 900 px high window), its vertical field of view
+// and starting angles, how far a drag of a pixel turns it, and its near plane, a fraction of the
+// distance. A wheel step dollies ZOOM_FACTOR times closer.
+constexpr Range<double> CAMERA_DISTANCE_RANGE = {1e-9, 1e54};
+constexpr Range<double> CAMERA_FOV_DEG_RANGE = {1.0, 120.0};
+constexpr Range<double> CAMERA_YAW_DEG_RANGE = {-360.0, 360.0};
+constexpr Range<double> CAMERA_PITCH_DEG_RANGE = {-90.0, 90.0};
+constexpr double CAMERA_TURN_RAD_PER_PX = 0.005;
+constexpr double CAMERA_NEAR_FRACTION = 1e-3;
 constexpr double ZOOM_FACTOR = 1.08;
 constexpr double GRID_SPACING_FACTOR = 4;
 constexpr auto TRAILS_FADE_CHANGE_STEP = std::chrono::milliseconds(100);
@@ -187,6 +195,11 @@ constexpr sf::Color DENSITY_STOPS[] = {{0x00, 0x00, 0x04}, {0x0b, 0x07, 0x24},
         {0xe4, 0x5a, 0x31}, {0xf1, 0x73, 0x1d}, {0xf9, 0x8e, 0x09}, {0xfc, 0xac, 0x11},
         {0xf9, 0xcb, 0x35}, {0xf2, 0xea, 0x69}, {0xfc, 0xff, 0xa4}};
 
+static_assert(CAMERA_DISTANCE_RANGE.first > 0);
+static_assert(CAMERA_FOV_DEG_RANGE.first > 0 && CAMERA_FOV_DEG_RANGE.second < 180);
+static_assert(CAMERA_PITCH_DEG_RANGE.first >= -90 && CAMERA_PITCH_DEG_RANGE.second <= 90);
+static_assert(CAMERA_TURN_RAD_PER_PX > 0);
+static_assert(CAMERA_NEAR_FRACTION > 0 && CAMERA_NEAR_FRACTION < 1);
 static_assert(ZOOM_FACTOR > 1.0);
 static_assert(GRID_SPACING_FACTOR >= 2.0);
 static_assert(TRAILS_FADE_CHANGE_STEP.count() > 0);

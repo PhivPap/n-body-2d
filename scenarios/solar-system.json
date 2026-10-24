@@ -18,7 +18,14 @@
         "resolution": [1600, 900],
         "fps": 100,
         "vsync": false,
-        "pixel_scale": 2106000000.0,
+        "camera": {
+            "projection": "Perspective",
+            "target_m": [0.0, 0.0, 0.0],
+            "distance_m": 2288000000000.0,
+            "yaw_deg": -90.0,
+            "pitch_deg": 90.0,
+            "fov_deg": 45.0
+        },
         "show_grid": false,
         "show_commands_panel": true,
         "show_config_panel": true,

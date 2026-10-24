@@ -78,8 +78,8 @@ double angle_of(Vec direction) {
 // The window of the tracing tests
 constexpr sf::Vector2f WINDOW(1600.f, 900.f);
 
-// The view's top view: the x-y plane seen from -z, with world `corner` at the window's top-left
-// corner and world +y down the window, as ViewPort makes it
+// An orthographic top view: the x-y plane seen from -z, with world `corner` at the window's
+// top-left corner and world +y down the window
 Projection top_view(Vec corner, double ppm) {
     return {.kind = Projection::Kind::ORTHOGRAPHIC, .eye = corner, .right = {1.0, 0.0, 0.0},
             .down = {0.0, 1.0, 0.0}, .forward = {0.0, 0.0, 1.0}, .scale = ppm, .axis_px = {},

@@ -60,7 +60,8 @@ The tests check config parsing, CSV files, and the physics of every algorithm: a
 orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match All Pairs and at
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, and massless, coincident, collinear or coplanar bodies are handled. They also check the
-viewer's projections and orbital elements (in 3D, and against the elements the Solar System was
+viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
+cursor in place), orbital elements (in 3D, and against the elements the Solar System was
 generated from), orbits traced through perspective and orthographic views, named bodies and labels,
 and the renderer: its colours and tone curve, and its GPU passes, read back from the
 float buffers (`renderer-gl`, skipped without a display).
@@ -111,10 +112,14 @@ around the planet, press F to follow it and zoom in with the mouse wheel.
 | Ctrl + Left / Right | Shorter / longer trails                                    |
 | Up / Down           | Bigger / smaller bodies                                    |
 | Ctrl + Up / Down    | More / less stretch: faint bodies brighter / dimmer        |
-| Mouse wheel         | Zoom                                                       |
-| Left-drag           | Pan                                                        |
+| Mouse wheel         | Zoom: move the camera towards or away from the cursor      |
+| Left-drag           | Turn the camera around the point it looks at               |
+| Shift + left-drag, middle-drag | Pan: move that point with the cursor            |
 | Right-click         | Select the body under the cursor, or clear the selection   |
 | Right-drag          | Select the bodies in a box                                 |
+| P                   | Perspective or orthographic projection                     |
+| R                   | Reset the view to the config's                             |
+| T                   | Look straight down the z axis                              |
 | S                   | Show or hide the selection                                 |
 | D                   | Show or hide the selection's centre of mass                |
 | F                   | Follow the selection                                       |
@@ -123,7 +128,7 @@ around the planet, press F to follow it and zoom in with the mouse wheel.
 | A                   | Show or hide the predicted orbits of all named bodies      |
 | L                   | Show or hide the names of named bodies                     |
 | M                   | Draw named bodies by mass, or all the same size            |
-| G                   | Show or hide the grid                                      |
+| G                   | Show or hide the grid (not drawn yet in 3D)                |
 | V                   | Next colour mode: White, Groups, Speed, Doppler, Density   |
 | [ / ]               | Darker / brighter, by half a stop (EV)                     |
 | E                   | Lock the exposure, or let it adapt again                   |
@@ -172,8 +177,9 @@ covers the grid: only light fainter than the grid's lines lets them show through
   as wide as its body and continuous at any speed, and where a body's trail runs over another
   body's, the newer one is on top. Selected bodies' trails keep the selection colour until they
   fade.
-  Trails freeze while the simulation is paused, and start anew when the view jumps (zoom, pan,
-  resize, `C`).
+  Trails freeze while the simulation is paused, and start anew when the camera moves (turning,
+  panning, zooming, `P`, `R`, `T`, `C`, resizing), but not while it follows the selection: they
+  then show motion relative to it.
 - **Bloom** (`B`) adds a soft glow around light brighter than about half the white point, such
   as galaxy cores and dense clusters.
 
@@ -315,7 +321,7 @@ softening takes one of two keys; keys the simulator doesn't know are ignored.
 | `resolution`            | Window size in pixels, e.g. `[1600, 900]`                  |
 | `fps`                   | Frame-rate limit                                           |
 | `vsync`                 | Vertical sync                                              |
-| `pixel_scale`           | Metres per pixel at startup, i.e. the initial zoom         |
+| `camera`                | The view at startup, which `R` returns to: `projection` (`"Perspective"` or `"Orthographic"`, in any letter case), `target_m` (the point it looks at, `[x, y, z]`), `distance_m` (from that point), `yaw_deg` (the camera's azimuth around it, from +x towards +y, -360 to 360), `pitch_deg` (its elevation above it, -90 to 90: 90 looks straight down, with x to the right and y up if `yaw_deg` is -90) and `fov_deg` (the vertical field of view, 1 to 120). Orthographic shows everything at the scale perspective has at the target. |
 | `show_grid`             | Show the grid at startup                                   |
 | `show_commands_panel`, `show_config_panel`, `show_stats_panel`, `show_action_log_panel`, `show_inspector_panel`, `show_legend_panel` | Panels shown at startup |
 | `panel_update_hz`       | How often the panels refresh                               |
@@ -333,8 +339,8 @@ A universe is a CSV file with a header line, then one body per line:
 tells them apart, and every line must have as many columns. Columns are read by position, so the
 header names don't matter, and `id` is any label. Ids must be unique and values finite. Masses can
 be zero: massless bodies feel gravity but don't pull anything. The final state is always written
-in the 3D format. For now the window shows the x-y plane (x to the right, y down), where bodies
-off the plane appear at their x and y.
+in the 3D format. Positions are in a z-up frame whose x-y plane is the scenario's reference plane
+(the ecliptic for the Solar System): the generated scenarios start looking down on it from +z.
 
 ## Good to know
 

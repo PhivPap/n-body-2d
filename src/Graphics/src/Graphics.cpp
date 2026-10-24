@@ -55,6 +55,25 @@ std::string stretch_text(int steps) {
     return steps >= 0 ? fmt::format("x{}", factor) : fmt::format("x1/{}", factor);
 }
 
+// The config's starting view, in radians
+Camera::View config_view(const Config::Graphics::Camera& cfg) {
+    using ConfigProjection = Config::Graphics::Camera::Projection;
+    constexpr double DEG = std::numbers::pi / 180.0;
+    return {.kind = cfg.projection == ConfigProjection::PERSPECTIVE
+                            ? Projection::Kind::PERSPECTIVE
+                            : Projection::Kind::ORTHOGRAPHIC,
+            .target = cfg.target_m, .distance_m = cfg.distance_m, .yaw_rad = DEG * cfg.yaw_deg,
+            .pitch_rad = DEG * cfg.pitch_deg, .fov_rad = DEG * cfg.fov_deg};
+}
+
+// A projection's name, as configs give it
+std::string_view projection_name(Projection::Kind kind) {
+    using ConfigProjection = Config::Graphics::Camera::Projection;
+    return Config::Graphics::Camera::projection_to_string(kind == Projection::Kind::PERSPECTIVE
+                    ? ConfigProjection::PERSPECTIVE
+                    : ConfigProjection::ORTHOGRAPHIC);
+}
+
 // The heaviest of the bodies offered to it, the nearest of equal masses
 struct HeaviestBody {
     std::optional<uint32_t> index;
@@ -142,7 +161,8 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
  Graphics::Graphics(const Config& cfg, const Bodies& bodies, sf::RenderWindow& window)
         : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
-          window(window), vp(sf::Vector2f(window.getSize()), graphics_cfg.pixel_scale),
+          window(window),
+          camera(config_view(graphics_cfg.camera), sf::Vector2<double>(window.getSize())),
           selector(bodies, body_positions_cache, body_vertex_array),
           apsis_label(Text::font(), "", Constants::Graphics::APSIS_CHARACTER_SIZE) {
     window.setFramerateLimit(graphics_cfg.fps);
@@ -204,8 +224,7 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
         data.softening_length_m = cfg.sim.softening_length_m;
         data.threads = cfg.sim.threads;
         data.show_threads = cfg.sim.simtype == Config::Simulation::SimType::BARNES_HUT;
-        data.viewport_m = vp.get_rect().size;
-        data.viewport_px = sf::Vector2<uint32_t>{vp.get_window_res()};
+        data.fov_deg = graphics_cfg.camera.fov_deg;
         data.vsync = graphics_cfg.vsync_enabled;
         data.grid = show_grid;
         data.max_fps = graphics_cfg.fps;
@@ -217,6 +236,7 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
         data.show_named_orbits = show_named_orbits;
         data.scale_named_by_mass = scale_named_by_mass;
     }
+    update_camera_panel();
 
     {
         StatsDisplayedData& data = stats_panel.data();
@@ -239,10 +259,17 @@ sf::RenderWindow& Graphics::get_window() {
     return window;
 }
 
-void Graphics::pan_if_view_grabbed() {
+// While the view is grabbed, the cursor's motion since the last frame turns the camera or pans it
+void Graphics::drag_view() {
     if (opt_view_grabbed_pos) {
         const sf::Vector2i new_cursor_pos = sf::Mouse::getPosition(window);
-        vp.pan(sf::Vector2f(*opt_view_grabbed_pos - new_cursor_pos));
+        const sf::Vector2<double> drag(new_cursor_pos - *opt_view_grabbed_pos);
+        if (view_drag == ViewDrag::TURN) {
+            camera.orbit(drag);
+        }
+        else {
+            camera.pan(drag);
+        }
         opt_view_grabbed_pos = new_cursor_pos;
         reset_trails();
     }
@@ -263,8 +290,8 @@ bool Graphics::is_box_selecting() const {
 }
 
 // Bodies under the cursor are looked for while it is in the window, not over the scenario hub,
-// and no pan or box selection is going on. XWayland may not update the cursor position once it
-// left the window.
+// and the view isn't dragged nor a box selected. XWayland may not update the cursor position once
+// it left the window.
 void Graphics::update_hover_cursor() {
     hover_cursor = std::nullopt;
     if (!cursor_in_window || ImGui::GetIO().WantCaptureMouse || opt_view_grabbed_pos
@@ -324,7 +351,7 @@ std::optional<uint32_t> Graphics::transform_bodies() {
     if (bodies.n == 0) {
         return std::nullopt;
     }
-    const Projection projection = vp.projection();
+    const Projection projection = camera.projection();
     const float radius = hover_radius();
     const sf::Vector2f cursor = hover_cursor.value_or(sf::Vector2f());
     const float radius_squared = hover_cursor ? (radius + 1.f) * (radius + 1.f) : -1.f;
@@ -367,50 +394,6 @@ void Graphics::update_hover(std::optional<uint32_t> heaviest_near_cursor) {
     }
 }
 
-// This calculation guarantees:
-// 1. There are at least N grid squares in the smallest window dimension,
-// 2. There are at most N*N grid squares in the smallest window dimension.
-// Whenever the above conditions break from either zoom or window resizing,
-// the grid spacing will adjust accordingly.
-void Graphics::draw_grid() {
-    if (!show_grid) {
-        return;
-    }
-    const sf::Rect<double> rect = vp.get_rect();
-    const sf::Vector2f res = vp.get_window_res();
-
-    auto hline = sf::RectangleShape({res.x, 1});
-    hline.setFillColor(Constants::Graphics::GRID_COLOR);
-
-    auto vline = sf::RectangleShape({1, res.y});
-    vline.setFillColor(Constants::Graphics::GRID_COLOR);
-
-    const double min_dim = std::min(rect.size.x, rect.size.y);
-
-    auto log = [](double num, double base) { return std::log(num) / std::log(base); };
-
-    const double spacing = std::pow(Constants::Graphics::GRID_SPACING_FACTOR,
-            std::floor(log(min_dim, Constants::Graphics::GRID_SPACING_FACTOR)) - 1);
-
-    const double x2 = rect.size.x + rect.position.x;
-    double x = ceil(rect.position.x / spacing) * spacing;
-    while (x < x2) {
-        const float x_ratio = (x - rect.position.x) / rect.size.x;
-        vline.setPosition({x_ratio * res.x, 0});
-        window.draw(vline);
-        x += spacing;
-    }
-
-    const double y2 = rect.size.y + rect.position.y;
-    double y = ceil(rect.position.y / spacing) * spacing;
-    while (y < y2) {
-        const float y_ratio = (y - rect.position.y) / rect.size.y;
-        hline.setPosition({0, y_ratio * res.y});
-        window.draw(hline);
-        y += spacing;
-    }
-}
-
 // What Speed and Doppler colours are relative to: what the view follows
 sf::Vector3<double> Graphics::reference_velocity() const {
     return follow_selected && cached_selection_stats ? cached_selection_stats->weighted_velocity
@@ -437,7 +420,7 @@ void Graphics::write_velocities() {
 void Graphics::update_velocity_scale() {
     using namespace Constants::Graphics;
     const std::optional<float> measured = velocity_quantile(body_vertex_array,
-            render_groups.visibility(), vp.get_window_res(),
+            render_groups.visibility(), sf::Vector2f(camera.window_size()),
             color_mode == Config::Graphics::ColorMode::DOPPLER, velocity_samples);
     if (!measured) {
         return;
@@ -456,7 +439,7 @@ void Graphics::update_velocity_scale() {
     }
 }
 
-// The bodies as light, over the grid. Trails freeze while paused.
+// The bodies as light. Trails freeze while paused.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
@@ -521,8 +504,8 @@ bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const Projection& pro
         return false;
     }
     orbit_segments.clear();
-    Orbit::trace(el, orbit.attractor.pos, projection, vp.get_window_res(), orbit_segments,
-            ORBIT_TOLERANCE_PX, ORBIT_CLIP_MARGIN_PX);
+    Orbit::trace(el, orbit.attractor.pos, projection, sf::Vector2f(camera.window_size()),
+            orbit_segments, ORBIT_TOLERANCE_PX, ORBIT_CLIP_MARGIN_PX);
     Orbit::append_dashes(orbit_segments, ORBIT_DASH_PX, ORBIT_GAP_PX, color, lines);
     return true;
 }
@@ -534,7 +517,7 @@ void Graphics::draw_named_orbits() {
     }
     const std::optional<uint32_t> selected =
             selection_show_orbit && selection_orbit ? selector.selected_body() : std::nullopt;
-    const Projection projection = vp.projection();
+    const Projection projection = camera.projection();
     named_orbit_lines.clear();
     for (const uint32_t index : named_bodies.indices()) {
         if (index != selected) {
@@ -555,13 +538,13 @@ void Graphics::draw_selection_orbit() {
     }
     const Orbit::Elements& el = selection_orbit->elements;
     const Orbit::Vec focus = selection_orbit->attractor.pos;
-    const Projection projection = vp.projection();
+    const Projection projection = camera.projection();
     orbit_lines.clear();
     if (!append_orbit(*selection_orbit, projection, ORBIT_COLOR, orbit_lines)) {
         return;
     }
     window.draw(orbit_lines);
-    const sf::Vector2f window_size = vp.get_window_res();
+    const sf::Vector2<double> window_size = camera.window_size();
 
     const auto draw_apsis = [&](double nu, const char* name) {
         const Orbit::Vec apsis = focus + el.position_at(nu);
@@ -604,11 +587,11 @@ void Graphics::update_selection_tracking() {
 
     const auto new_selection_stats = selector.compute_stats();
 
-    // In the view's plane
+    // The camera's target moves with the centre of mass, and the trails stay: they show motion
+    // relative to it
     if (follow_selected && cached_selection_stats) {
-        const sf::Vector3<double> moved =
-                new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass;
-        vp.pan_coords({moved.x, moved.y});
+        camera.move_target(
+                new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass);
     }
 
     cached_selection_stats = new_selection_stats;
@@ -718,12 +701,18 @@ void Graphics::draw_selection_overlay() {
         window.draw(selector);
     }
 
-    const Projection projection = vp.projection();
-    if (cached_selection_stats && selection_show_center_of_mass
-            && projection.in_front(cached_selection_stats->center_of_mass)) {
-        const sf::Vector3<double> CoM_pos =
-                projection.to_window(cached_selection_stats->center_of_mass);
-        const float marker_radius = body_diameter_pixels / 2.0f + 2.0f;
+    // In front of the near plane and on screen
+    const Projection projection = camera.projection();
+    if (!cached_selection_stats || !selection_show_center_of_mass
+            || !projection.in_front(cached_selection_stats->center_of_mass)) {
+        return;
+    }
+    const sf::Vector3<double> CoM_pos =
+            projection.to_window(cached_selection_stats->center_of_mass);
+    const float marker_radius = body_diameter_pixels / 2.0f + 2.0f;
+    const sf::Vector2<double> window_size = camera.window_size();
+    if (CoM_pos.x >= -marker_radius && CoM_pos.x <= window_size.x + marker_radius
+            && CoM_pos.y >= -marker_radius && CoM_pos.y <= window_size.y + marker_radius) {
         sf::CircleShape CoM_marker(marker_radius);
         CoM_marker.setOrigin({marker_radius, marker_radius});
         CoM_marker.setPosition({static_cast<float>(CoM_pos.x), static_cast<float>(CoM_pos.y)});
@@ -807,7 +796,17 @@ void Graphics::draw_ui() {
     draw_tooltip();
 }
 
-// Trails start anew after the view jumps. A resize re-creates the renderer's buffers, with raw GL.
+// The config panel's camera: what the wheel, P and R change
+void Graphics::update_camera_panel() {
+    ConfigDisplayedData& data = config_panel.data();
+    data.projection = projection_name(camera.view().kind);
+    data.camera_distance_m = camera.view().distance_m;
+    data.window_px = sf::Vector2<uint32_t>(camera.window_size());
+}
+
+// Trails start anew after the camera changes, but for following the selection: they are drawn on
+// screen, where every body would draw a segment across the jump. A resize re-creates the
+// renderer's buffers, with raw GL.
 void Graphics::reset_trails(bool resize) {
     if (resize) {
         renderer.resize(window.getSize());
@@ -818,32 +817,37 @@ void Graphics::reset_trails(bool resize) {
     }
 }
 
+// The target stays at the window's centre, and the field of view spans its height
 void Graphics::resize_view(sf::Vector2f new_size) {
-    vp.resize(new_size);
+    camera.resize(sf::Vector2<double>(new_size));
     window.setView(sf::View(sf::Rect<float>{{0.f, 0.f}, new_size}));
     reset_trails(true);
 }
 
-void Graphics::zoom_view(double delta) {
-    if (delta > 0.0) {
-        vp.zoom(ViewPort::Zoom::IN, sf::Vector2f(sf::Mouse::getPosition(window)));
+void Graphics::zoom_view(double delta, sf::Vector2i position) {
+    if (delta > 0.0 && !camera.dolly(1.0, sf::Vector2<double>(position))) {
+        Log::warning("Reached max zoom, cannot zoom in");
     }
-    else if (delta < 0.0) {
-        vp.zoom(ViewPort::Zoom::OUT, sf::Vector2f(sf::Mouse::getPosition(window)));
+    else if (delta < 0.0 && !camera.dolly(-1.0, sf::Vector2<double>(position))) {
+        Log::warning("Reached min zoom, cannot zoom out");
     }
     reset_trails();
 }
 
-void Graphics::grab_view() {
+// The cursor shows what the drag does: four arrows while turning, a cross while panning
+void Graphics::grab_view(ViewDrag drag) {
     cancel_select();
-    static const std::optional grabbed_cursor =
-            sf::Cursor::createFromSystem(sf::Cursor::Type::Cross);
-    if (grabbed_cursor) {
-        window.setMouseCursor(*grabbed_cursor);
+    static const std::optional turn_cursor =
+            sf::Cursor::createFromSystem(sf::Cursor::Type::SizeAll);
+    static const std::optional pan_cursor = sf::Cursor::createFromSystem(sf::Cursor::Type::Cross);
+    const std::optional<sf::Cursor>& cursor = drag == ViewDrag::TURN ? turn_cursor : pan_cursor;
+    if (cursor) {
+        window.setMouseCursor(*cursor);
     }
     else {
-        Log::warning("Failed to create cross cursor");
+        Log::warning("Failed to create {} cursor", drag == ViewDrag::TURN ? "size-all" : "cross");
     }
+    view_drag = drag;
     opt_view_grabbed_pos = sf::Mouse::getPosition(window);
 }
 
@@ -858,7 +862,31 @@ void Graphics::release_view() {
     opt_view_grabbed_pos = std::nullopt;
 }
 
-// A right press during a left press cancels the pan
+// Perspective or orthographic, at the target's scale
+void Graphics::toggle_projection() {
+    using Kind = Projection::Kind;
+    camera.set_projection(
+            camera.view().kind == Kind::PERSPECTIVE ? Kind::ORTHOGRAPHIC : Kind::PERSPECTIVE);
+    update_camera_panel();
+    reset_trails();
+    action_log.log(fmt::format("Projection: {}", projection_name(camera.view().kind)));
+}
+
+// The config's view
+void Graphics::reset_view() {
+    camera.reset();
+    update_camera_panel();
+    reset_trails();
+    action_log.log("View reset");
+}
+
+void Graphics::top_view() {
+    camera.top_view();
+    reset_trails();
+    action_log.log("Top view");
+}
+
+// A right press while the view is dragged cancels the drag
 void Graphics::grab_select(sf::Vector2i position) {
     if (opt_view_grabbed_pos) {
         release_view();
@@ -867,7 +895,7 @@ void Graphics::grab_select(sf::Vector2i position) {
     select_grab_max_drag_px = 0.f;
 }
 
-// A left press during a right press cancels the selection
+// A press that grabs the view during a right press cancels the selection
 void Graphics::cancel_select() {
     opt_select_grabbed_pos = std::nullopt;
 }
@@ -1087,9 +1115,8 @@ void Graphics::show_all_groups() {
 
 void Graphics::center_on_selection_center_of_mass() {
     if (cached_selection_stats) {
-        const sf::Vector3<double>& centre = cached_selection_stats->center_of_mass;
-        vp.center_on_coords({centre.x, centre.y});
-        reset_trails();  // or every body draws a segment across the jump
+        camera.centre_on(cached_selection_stats->center_of_mass);
+        reset_trails();
         action_log.log("Centered on selection CoM");
     }
 }
@@ -1140,11 +1167,7 @@ void Graphics::notify_timestep_changed(double old_dt, double new_dt) {
 }
 
 void Graphics::update_simulation_stats(const SimulationStats& sim_stats) {
-    {
-        ConfigDisplayedData& data = config_panel.data();
-        data.viewport_m = vp.get_rect().size;
-        data.viewport_px = sf::Vector2<uint32_t>{vp.get_window_res()};
-    }
+    update_camera_panel();
 
     {
         StatsDisplayedData& data = stats_panel.data();
@@ -1162,7 +1185,7 @@ void Graphics::update_simulation_stats(const SimulationStats& sim_stats) {
 
 void Graphics::draw_frame() {
     window.clear(Constants::Graphics::BG_COLOR);
-    pan_if_view_grabbed();
+    drag_view();
     update_select_drag();
     update_hover_cursor();
     std::memcpy(body_positions_cache.data(), bodies.pos_data(),
@@ -1175,7 +1198,6 @@ void Graphics::draw_frame() {
         update_inspector_panel();
         inspector_update_pending = false;
     }
-    draw_grid();
     draw_bodies();
     draw_named_orbits();
     draw_selection_orbit();

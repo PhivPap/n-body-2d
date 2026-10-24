@@ -15,8 +15,10 @@ struct ConfigDisplayedData {
     std::optional<double> softening_length_m;
     uint32_t threads;
     bool show_threads;
-    sf::Vector2<double> viewport_m;
-    sf::Vector2<uint32_t> viewport_px;
+    std::string projection;
+    double camera_distance_m;
+    double fov_deg;
+    sf::Vector2<uint32_t> window_px;
     bool vsync;
     bool grid;
     uint32_t max_fps;

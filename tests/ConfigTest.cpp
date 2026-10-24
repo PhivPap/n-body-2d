@@ -9,6 +9,7 @@
 using json = nlohmann::json;
 using SimType = Config::Simulation::SimType;
 using ColorMode = Config::Graphics::ColorMode;
+using Projection = Config::Graphics::Camera::Projection;
 
 
 namespace {
@@ -34,7 +35,8 @@ json valid_config() {
             "resolution": [1600, 900],
             "fps": 100,
             "vsync": false,
-            "pixel_scale": 1e9,
+            "camera": {"projection": "Perspective", "target_m": [1e11, -2e10, 3e9],
+                    "distance_m": 2e12, "yaw_deg": -90, "pitch_deg": 60, "fov_deg": 45},
             "show_grid": false,
             "show_commands_panel": true,
             "show_config_panel": true,
@@ -74,11 +76,15 @@ json without(const char* pointer) {
     return j;
 }
 
-// Writes `j` to config.json in `dir` and parses it
-Config parse(const fs::path& dir, const json& j) {
+// Writes `text` to config.json in `dir` and parses it
+Config parse_text(const fs::path& dir, const std::string& text) {
     const fs::path path = dir / "config.json";
-    std::ofstream(path) << j.dump(4);
+    std::ofstream(path) << text;
     return Config(path);
+}
+
+Config parse(const fs::path& dir, const json& j) {
+    return parse_text(dir, j.dump(4));
 }
 
 void test_valid(const fs::path& dir) {
@@ -92,6 +98,11 @@ void test_valid(const fs::path& dir) {
     CHECK(cfg.sim.threads == 4);
     CHECK(!cfg.graphics.enabled);
     CHECK(cfg.graphics.resolution == sf::Vector2<uint16_t>(1600, 900));
+    const Config::Graphics::Camera& camera = cfg.graphics.camera;
+    CHECK(camera.projection == Projection::PERSPECTIVE && camera.projection_str == "Perspective");
+    CHECK(camera.target_m == sf::Vector3<double>(1e11, -2e10, 3e9));
+    CHECK(camera.distance_m == 2e12);
+    CHECK(camera.yaw_deg == -90.0 && camera.pitch_deg == 60.0 && camera.fov_deg == 45.0);
     CHECK(cfg.graphics.show_inspector_panel);
     CHECK(cfg.graphics.selection_show_orbit);
     CHECK(cfg.graphics.named_bodies_show_labels);
@@ -154,6 +165,29 @@ void test_color_mode_case(const fs::path& dir) {
             == ColorMode::DENSITY);
 }
 
+void test_projection_case(const fs::path& dir) {
+    const Config cfg = parse(dir, with("/Graphics/camera/projection", "oRTHOGRAPHIC"));
+    CHECK(cfg.graphics.camera.projection == Projection::ORTHOGRAPHIC);
+    CHECK(cfg.graphics.camera.projection_str == "Orthographic");
+    CHECK(parse(dir, with("/Graphics/camera/projection", "perspective")).graphics.camera.projection
+            == Projection::PERSPECTIVE);
+}
+
+// The camera's ranges are inclusive: the poles, any yaw within a turn either way
+void test_camera_limits(const fs::path& dir) {
+    for (const double pitch : {-90.0, 0.0, 90.0}) {
+        CHECK(parse(dir, with("/Graphics/camera/pitch_deg", pitch)).graphics.camera.pitch_deg
+                == pitch);
+    }
+    for (const double yaw : {-360.0, 360.0}) {
+        CHECK(parse(dir, with("/Graphics/camera/yaw_deg", yaw)).graphics.camera.yaw_deg == yaw);
+    }
+    CHECK(parse(dir, with("/Graphics/camera/fov_deg", 1.0)).graphics.camera.fov_deg == 1.0);
+    CHECK(parse(dir, with("/Graphics/camera/fov_deg", 120.0)).graphics.camera.fov_deg == 120.0);
+    CHECK(parse(dir, with("/Graphics/camera/distance_m", 1e-9)).graphics.camera.distance_m
+            == 1e-9);
+}
+
 void test_invalid(const fs::path& dir) {
     fmt::println("Invalid configs, the errors below are expected:");
     CHECK_THROWS(parse(dir, without("/IO/echo_config")));
@@ -184,6 +218,30 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/brightness", 16.1)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", 10.5)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", -10.5)));
+    // The camera, which pixel_scale was before it
+    CHECK_THROWS(parse(dir, without("/Graphics/camera")));
+    for (const char* key : {"projection", "target_m", "distance_m", "yaw_deg", "pitch_deg",
+                 "fov_deg"}) {
+        CHECK_THROWS(parse(dir, without(fmt::format("/Graphics/camera/{}", key).c_str())));
+    }
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/projection", "Fisheye")));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/target_m", json::array({1.0, 2.0}))));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/target_m", 0.0)));
+    // A number beyond a double's range, which the parser refuses, as JSON has no infinities
+    std::string infinite = with("/Graphics/camera/target_m/1", 4321.0).dump(4);
+    infinite.replace(infinite.find("4321.0"), 6, "1e400");
+    CHECK_THROWS(parse_text(dir, infinite));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/distance_m", 0.0)));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/distance_m", -1e12)));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/distance_m", 1e55)));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/yaw_deg", 360.5)));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/pitch_deg", 90.5)));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/pitch_deg", -91.0)));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/fov_deg", 0.5)));
+    CHECK_THROWS(parse(dir, with("/Graphics/camera/fov_deg", 150.0)));
+    json old = without("/Graphics/camera");  // a config from before the camera
+    old["Graphics"]["pixel_scale"] = 1e9;
+    CHECK_THROWS(parse(dir, old));
 }
 }  // namespace
 
@@ -199,6 +257,8 @@ int main() {
     test_paths(dir.path);
     test_algorithm_case(dir.path);
     test_color_mode_case(dir.path);
+    test_projection_case(dir.path);
+    test_camera_limits(dir.path);
     test_invalid(dir.path);
     return Check::result();
 }

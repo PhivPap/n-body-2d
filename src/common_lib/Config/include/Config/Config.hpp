@@ -7,6 +7,7 @@
 
 #include "SFML/Graphics/Color.hpp"
 #include "SFML/System/Vector2.hpp"
+#include "SFML/System/Vector3.hpp"
 
 
 namespace fs = std::filesystem;
@@ -46,12 +47,26 @@ public:
             sf::Color color{};      // sRGB, parsed from color_str by validate()
             float brightness;       // 0: drawn as hidden
         };
+        // The starting view: the camera looks at `target_m` from `distance_m` away, from the
+        // azimuth `yaw_deg` (from +x towards +y) and the elevation `pitch_deg`, z up
+        struct Camera {
+            std::string projection_str;
+            enum class Projection : uint8_t { PERSPECTIVE, ORTHOGRAPHIC } projection{};
+            sf::Vector3<double> target_m;
+            double distance_m;
+            double yaw_deg;
+            double pitch_deg;
+            double fov_deg;  // vertical
+
+            bool parse_projection();
+            static std::string_view projection_to_string(Projection projection);
+        };
 
         bool enabled;
         sf::Vector2<uint16_t> resolution;
         bool vsync_enabled;
         uint16_t fps;
-        double pixel_scale;
+        Camera camera;
         bool show_grid;
         float panel_update_hz;
         bool show_commands_panel;

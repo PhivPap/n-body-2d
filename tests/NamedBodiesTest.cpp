@@ -268,6 +268,18 @@ void test_place_labels() {
     CHECK(!edges[1].position && edges[2].position == sf::Vector2f(109.f, -8.f));
     CHECK(!edges[3].position && !edges[4].position);
 
+    // Bodies the camera can't show are OFF_SCREEN_PX out: their labels take none of the places
+    // and give no "+", even before others
+    const float off = Constants::Graphics::OFF_SCREEN_PX;
+    const Placements off_screen = place_labels(std::vector<LabelBox>{{{-off, -off}, 5.f, size},
+                                                       {{off, 100.f}, 5.f, size},
+                                                       {{100.f, -off}, 5.f, size},
+                                                       {{100.f, 100.f}, 5.f, size}},
+            window, 1, gap);
+    CHECK(!off_screen[0].position && !off_screen[1].position && !off_screen[2].position);
+    CHECK(!off_screen[0].more && !off_screen[1].more && !off_screen[2].more);
+    CHECK(off_screen[3].position == sf::Vector2f(109.f, 95.f) && !off_screen[3].more);
+
     // Labels apart from each other all fit, up to the maximum
     std::vector<LabelBox> apart;
     for (int i = 0; i < 10; i++) {

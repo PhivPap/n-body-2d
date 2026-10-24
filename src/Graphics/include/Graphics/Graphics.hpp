@@ -6,6 +6,7 @@
 #include "ActionLog/ActionLog.hpp"
 #include "Body/Body.hpp"
 #include "BufferedMeanCalculator/BufferedMeanCalculator.hpp"
+#include "Camera/Camera.hpp"
 #include "Camera/Projection.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
@@ -24,7 +25,6 @@
 #include "Render/RenderGroups.hpp"
 #include "Selector/Selector.hpp"
 #include "StopWatch/StopWatch.hpp"
-#include "ViewPort/ViewPort.hpp"
 
 
 class Graphics {
@@ -37,14 +37,22 @@ public:
         double simulated_elapsed_s;
         double timestep_s;
     };
+    // What dragging the grabbed view does to the camera
+    enum class ViewDrag { TURN, PAN };
 
     // Draws on `window`, which it applies the config's frame rate and vsync to
     Graphics(const Config& cfg, const Bodies& bodies, sf::RenderWindow& window);
     sf::RenderWindow& get_window();
     void resize_view(sf::Vector2f new_size);
-    void zoom_view(double delta);
-    void grab_view();
+    // A wheel step dollies towards the point under `position` (the event's) at the target's depth
+    void zoom_view(double delta, sf::Vector2i position);
+    // The view follows the cursor until it is released: it turns around the camera's target, or
+    // pans it
+    void grab_view(ViewDrag drag);
     void release_view();
+    void toggle_projection();
+    void reset_view();
+    void top_view();
     // A right press released within CLICK_MAX_DRAG_PX is a click, which selects the body drawn
     // under the press (or clears the selection on empty space); dragged further, it selects a box.
     // `position`: the event's.
@@ -129,7 +137,7 @@ private:
     RLCaller velocity_scale_rate_limiter{Constants::Graphics::VELOCITY_SCALE_UPDATE_TIMER};
     StopWatch velocity_scale_sw;  // since its last measurement
     std::vector<float> velocity_samples;
-    ViewPort vp;
+    Camera camera;
     Selector selector;
     IdGroups id_groups = group_ids(bodies, Constants::Graphics::NAMED_GROUP_MAX_SIZE,
             Constants::Graphics::NAMED_SEQUENCE_MAX_SIZE);
@@ -145,6 +153,7 @@ private:
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
     std::optional<sf::Vector2i> opt_view_grabbed_pos{};
+    ViewDrag view_drag = ViewDrag::TURN;  // while the view is grabbed
     std::optional<sf::Vector2i> opt_select_grabbed_pos{};
     float select_grab_max_drag_px = 0.f;  // how far the cursor went from the right press
     // Hovering: the cursor if bodies under it are looked for this frame, and the hovered body
@@ -172,7 +181,7 @@ private:
     RLCaller stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
     uint8_t body_diameter_pixels = Constants::Graphics::INIT_BODY_PIXEL_DIAMETER;
 
-    void pan_if_view_grabbed();
+    void drag_view();
     void update_select_drag();
     bool is_box_selecting() const;
     void cancel_select();
@@ -185,7 +194,6 @@ private:
     std::optional<uint32_t> pick_body(sf::Vector2f point,
             std::optional<uint32_t> heaviest_near) const;
     void update_hover(std::optional<uint32_t> heaviest_near_cursor);
-    void draw_grid();
     sf::Vector3<double> reference_velocity() const;
     void write_velocities();
     void update_velocity_scale();
@@ -206,5 +214,6 @@ private:
     void draw_tooltip();
     void update_stats();
     void draw_ui();
+    void update_camera_panel();
     void reset_trails(bool resize = false);
 };

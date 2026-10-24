@@ -25,8 +25,9 @@ Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, U
 
 // Dear ImGui gets every event first. The view ignores presses and scrolls over the hub (as of the
 // last frame), and the app's keys while it is open, except Esc, which opens and closes it. Releases
-// always reach the view, or a pan that ends over the hub would go on. A press of any key or button
-// also dismisses the intro card.
+// always reach the view, or a drag that ends over the hub would go on. A press of any key or
+// button also dismisses the intro card. The left button turns the camera (pans it with Shift), the
+// middle button pans it, and the right button selects.
 void Controller::handle_events(sf::RenderWindow& window) {
     while (const std::optional event = window.pollEvent()) {
         ui.process_event(*event);
@@ -43,7 +44,7 @@ void Controller::handle_events(sf::RenderWindow& window) {
         }
         else if (const auto* scrolled = event->getIf<sf::Event::MouseWheelScrolled>()) {
             if (!over_ui) {
-                graphics.zoom_view(scrolled->delta);
+                graphics.zoom_view(scrolled->delta, scrolled->position);
             }
         }
         else if (event->is<sf::Event::MouseLeft>()) {
@@ -57,14 +58,20 @@ void Controller::handle_events(sf::RenderWindow& window) {
                 continue;
             }
             if (mouse_clicked->button == sf::Mouse::Button::Left) {
-                graphics.grab_view();
+                const bool shift = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift)
+                                   || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RShift);
+                graphics.grab_view(shift ? Graphics::ViewDrag::PAN : Graphics::ViewDrag::TURN);
+            }
+            else if (mouse_clicked->button == sf::Mouse::Button::Middle) {
+                graphics.grab_view(Graphics::ViewDrag::PAN);
             }
             else if (mouse_clicked->button == sf::Mouse::Button::Right) {
                 graphics.grab_select(mouse_clicked->position);
             }
         }
         else if (const auto* mouse_released = event->getIf<sf::Event::MouseButtonReleased>()) {
-            if (mouse_released->button == sf::Mouse::Button::Left) {
+            if (mouse_released->button == sf::Mouse::Button::Left
+                    || mouse_released->button == sf::Mouse::Button::Middle) {
                 graphics.release_view();
             }
             else if (mouse_released->button == sf::Mouse::Button::Right) {
@@ -104,6 +111,15 @@ void Controller::handle_events(sf::RenderWindow& window) {
                 break;
             case sf::Keyboard::Scan::C:
                 graphics.center_on_selection_center_of_mass();
+                break;
+            case sf::Keyboard::Scan::P:
+                graphics.toggle_projection();
+                break;
+            case sf::Keyboard::Scan::R:
+                graphics.reset_view();
+                break;
+            case sf::Keyboard::Scan::T:
+                graphics.top_view();
                 break;
             case sf::Keyboard::Scan::O:
                 graphics.toggle_selection_orbit();
