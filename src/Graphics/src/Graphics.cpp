@@ -400,21 +400,6 @@ sf::Vector3<double> Graphics::reference_velocity() const {
                                                      : barycentre_velocity;
 }
 
-// Speed and Doppler: the bodies' velocities in the x-y plane in their vertices, read live like
-// their positions, in a loop of its own so that transform_bodies() stays vectorized
-void Graphics::write_velocities() {
-    if (bodies.n == 0) {
-        return;
-    }
-    const sf::Vector3<double> reference = reference_velocity();
-    const sf::Vector3<double>* velocities = bodies.vel_data();
-    sf::Vertex* vertices = &body_vertex_array[0];
-    for (uint64_t i = 0; i < bodies.n; i++) {
-        vertices[i].texCoords = {static_cast<float>(velocities[i].x - reference.x),
-                static_cast<float>(velocities[i].y - reference.y)};
-    }
-}
-
 // The colours' velocity scale, of the drawn bodies on screen, followed in log space. Too few of
 // them keep the old one.
 void Graphics::update_velocity_scale() {
@@ -439,11 +424,14 @@ void Graphics::update_velocity_scale() {
     }
 }
 
-// The bodies as light. Trails freeze while paused.
+// The bodies as light. Trails freeze while paused. Speed and Doppler write the bodies' velocities
+// into their vertices, read live like their positions, in a loop of their own so that
+// transform_bodies() stays vectorized.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
-        write_velocities();
+        write_velocities(body_vertex_array, camera.projection(), body_positions_cache.data(),
+                bodies.vel_data(), reference_velocity(), color_mode == ColorMode::DOPPLER);
         // At once in a new mode, so that it doesn't start with another mode's scale
         if (velocity_scale_known) {
             velocity_scale_rate_limiter.try_call(
@@ -468,13 +456,14 @@ void Graphics::draw_bodies() {
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
-// velocity in the x-y plane (read with their positions), or white
+// speed or their velocity along the line of sight (read with their positions), or white
 void Graphics::update_marker_colors() {
     using namespace Constants::Graphics;
     using ColorMode = Config::Graphics::ColorMode;
     const std::vector<uint32_t>& named = named_bodies.indices();
     marker_colors.assign(named.size(), NAMED_BODY_COLOR);
     const sf::Vector3<double> reference = reference_velocity();
+    const Projection projection = camera.projection();
     for (size_t rank = 0; rank < named.size(); rank++) {
         const uint32_t index = named[rank];
         const sf::Vector3<double> v = body_velocities_cache[index] - reference;
@@ -483,11 +472,12 @@ void Graphics::update_marker_colors() {
             marker_colors[rank] = Colors::display_hue(Colors::to_linear(group.color));
         }
         else if (color_mode == ColorMode::SPEED) {
-            const auto t = static_cast<float>(std::hypot(v.x, v.y) / velocity_scale);
+            const auto t = static_cast<float>(v.length() / velocity_scale);
             marker_colors[rank] = Colors::display_hue(Colors::ramp_linear(SPEED_STOPS, t));
         }
         else if (color_mode == ColorMode::DOPPLER) {
-            const auto t = static_cast<float>(0.5 - 0.5 * v.y / velocity_scale);
+            const double receding = v.dot(projection.line_of_sight(body_positions_cache[index]));
+            const auto t = static_cast<float>(0.5 + 0.5 * receding / velocity_scale);
             marker_colors[rank] = Colors::display_hue(Colors::ramp_linear(DOPPLER_STOPS, t));
         }
     }

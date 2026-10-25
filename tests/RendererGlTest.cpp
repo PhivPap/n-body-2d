@@ -24,7 +24,8 @@ using ColorMode = Config::Graphics::ColorMode;
 namespace {
 constexpr sf::Vector2u SIZE(256, 192);  // not a multiple of the exposure blocks' 8 px
 
-// A body to draw: its window position, render group, highlight and velocity (m/s)
+// A body to draw: its window position, render group, highlight, and its speed and line-of-sight
+// velocity (m/s)
 struct Body {
     sf::Vector2f pos;
     uint8_t group = 0;
@@ -318,12 +319,12 @@ void test_color_modes(HdrRenderer& renderer, sf::RenderTexture& window) {
     std::vector<Body> bodies;
     const std::vector<float> ts = {0.f, 0.2f, 0.5f, 0.8f, 1.f, 1.7f};
     for (size_t k = 0; k < ts.size(); k++) {
-        // Speed t * scale, in any direction; and a Doppler velocity that gives t
-        const float angle = 0.7f * k;
+        // Speed t * scale, whatever the line-of-sight velocity; and a line-of-sight velocity that
+        // gives t in Doppler, whatever the speed
         bodies.push_back({.pos = {10.5f + 4 * k, 100.5f},
-                .velocity = 1000.f * ts[k] * sf::Vector2f(std::cos(angle), std::sin(angle))});
+                .velocity = {1000.f * ts[k], 3000.f - 1500.f * k}});
         bodies.push_back({.pos = {10.5f + 4 * k, 110.5f},
-                .velocity = {123.f, 2000.f * (0.5f - ts[k])}});
+                .velocity = {123.f + 4000.f * k, 2000.f * (ts[k] - 0.5f)}});
     }
     renderer.draw(window, vertices(bodies), velocity);
     bool speed = true;
@@ -340,9 +341,10 @@ void test_color_modes(HdrRenderer& renderer, sf::RenderTexture& window) {
         doppler &= near(pixel(renderer, 10 + 4 * k, 110), 2.f * ramp, 1e-4f);
     }
     CHECK(doppler);
-    // Up the screen (v.y < 0) recedes: red
+    // Receding (y > 0) is red, approaching blue
     const sf::Vector3f receding = pixel(renderer, 10 + 4 * 4, 110);
-    CHECK(receding.x > 3.f * receding.z);
+    const sf::Vector3f approaching = pixel(renderer, 10, 110);
+    CHECK(receding.x > 3.f * receding.z && approaching.z > 3.f * approaching.x);
 
     // Density: inferno from just above black to white, every body alike
     HdrRenderer::Frame density = frame(ColorMode::DENSITY);

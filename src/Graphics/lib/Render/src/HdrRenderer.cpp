@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -17,10 +18,11 @@
 
 namespace {
 // A body (a point), or an end of its trail segment (a line). The vertex colour holds the body's
-// render group (r) and flags (g, see BodyVertex.hpp), the texture coordinates its velocity
-// relative to the reference frame (m/s). Only the Speed and Doppler modes read the velocities,
-// with VELOCITY defined: the driver only transfers the vertex attributes a shader reads, and the
-// transfer of 1M vertices costs a GPU simulation as much as the rest of the renderer.
+// render group (r) and flags (g, see BodyVertex.hpp), the texture coordinates its speed (x) or its
+// velocity along the line of sight (y) relative to the reference frame (m/s, write_velocities()).
+// Only the Speed and Doppler modes read the velocities, with VELOCITY defined: the driver only
+// transfers the vertex attributes a shader reads, and the transfer of 1M vertices costs a GPU
+// simulation as much as the rest of the renderer.
 constexpr std::string_view deposit_vertex_shader = R"glsl(
 uniform vec4 group_style[MAX_RENDER_GROUPS];  // rgb linear, unit luminance; a brightness, 0: hidden
 uniform int color_mode;                       // ColorMode: White, Groups, Speed, Doppler, Density
@@ -67,11 +69,11 @@ void main() {
         }
 #ifdef VELOCITY
         else if (color_mode == 2) {
-            c = ramp(speed_stops, speed_stop_count, length(gl_MultiTexCoord0.xy) / velocity_scale);
+            c = ramp(speed_stops, speed_stop_count, gl_MultiTexCoord0.x / velocity_scale);
         }
-        else {  // up the screen (v.y < 0) recedes from an observer below the window: red end
+        else {  // receding (y > 0): the red end
             c = ramp(doppler_stops, doppler_stop_count,
-                    0.5 - 0.5 * gl_MultiTexCoord0.y / velocity_scale);
+                    0.5 + 0.5 * gl_MultiTexCoord0.y / velocity_scale);
         }
 #endif
     }
@@ -513,7 +515,58 @@ sf::RenderStates replacing(const sf::Shader& shader) {
     states.shader = &shader;
     return states;
 }
+
+// write_velocities()'s speeds. No sf::Vector3::length() in these loops: it isn't inline, and
+// unless LTO inlines it, the loop calls it for every body (scalar: 3.7 ms at 1M bodies).
+void fill_speeds(const sf::Vector3<double>* velocities, sf::Vector3<double> reference,
+        sf::Vertex* vertices, uint64_t n) {
+    for (uint64_t i = 0; i < n; i++) {
+        const sf::Vector3<double> v = velocities[i] - reference;
+        vertices[i].texCoords.x = static_cast<float>(std::sqrt(v.dot(v)));
+    }
+}
+
+// write_velocities()'s velocities along the lines of sight of a projection of kind K
+template <Projection::Kind K>
+void fill_receding(const Projection& projection, const sf::Vector3<double>* positions,
+        const sf::Vector3<double>* velocities, sf::Vector3<double> reference,
+        sf::Vertex* vertices, uint64_t n) {
+    const sf::Vector3<double> eye = projection.eye, forward = projection.forward;
+    for (uint64_t i = 0; i < n; i++) {
+        const sf::Vector3<double> v = velocities[i] - reference;
+        double receding = v.dot(forward);
+        if constexpr (K == Projection::Kind::PERSPECTIVE) {  // Projection::line_of_sight()
+            const sf::Vector3<double> offset = positions[i] - eye;
+            receding = v.dot(offset)
+                       / std::sqrt(std::max(offset.dot(offset),
+                               std::numeric_limits<double>::min()));
+        }
+        vertices[i].texCoords.y = static_cast<float>(receding);
+    }
+}
 }  // namespace
+
+
+void write_velocities(sf::VertexArray& bodies, const Projection& projection,
+        const sf::Vector3<double>* positions, const sf::Vector3<double>* velocities,
+        sf::Vector3<double> reference, bool line_of_sight) {
+    using Kind = Projection::Kind;
+    const uint64_t n = bodies.getVertexCount();
+    if (n == 0) {
+        return;
+    }
+    if (!line_of_sight) {
+        fill_speeds(velocities, reference, &bodies[0], n);
+    }
+    else if (projection.kind == Kind::PERSPECTIVE) {
+        fill_receding<Kind::PERSPECTIVE>(projection, positions, velocities, reference,
+                &bodies[0], n);
+    }
+    else {
+        fill_receding<Kind::ORTHOGRAPHIC>(projection, positions, velocities, reference,
+                &bodies[0], n);
+    }
+}
 
 
 void append_trail_segments(const sf::VertexArray& bodies,
@@ -552,8 +605,7 @@ std::optional<float> velocity_quantile(const sf::VertexArray& bodies,
         const sf::Vector2f pos = vertex.position;
         if (group_visible[BodyVertex::group(vertex)] && pos.x >= 0.f && pos.y >= 0.f
                 && pos.x < window_size.x && pos.y < window_size.y) {
-            const float v =
-                    line_of_sight ? std::abs(vertex.texCoords.y) : vertex.texCoords.length();
+            const float v = std::abs(line_of_sight ? vertex.texCoords.y : vertex.texCoords.x);
             if (std::isfinite(v)) {
                 samples.push_back(v);
             }

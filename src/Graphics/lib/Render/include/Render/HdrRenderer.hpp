@@ -6,11 +6,22 @@
 #include <span>
 #include <vector>
 
+#include "Camera/Projection.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "Render/RenderGroups.hpp"
 #include "SFML/Graphics.hpp"
 
+
+// Speed and Doppler: each body's velocity relative to `reference` into its vertex's texture
+// coordinates (m/s), as the deposit shader reads them: its speed into x, or with `line_of_sight`
+// its velocity along the line of sight at its position (Projection::line_of_sight()) into y,
+// positive receding. Each in a vectorized loop that reads only what it needs: `positions` only
+// for the line of sight in perspective (at 1M bodies, writing both took 0.71 ms, the speed alone
+// 0.38 and the line of sight 0.59).
+void write_velocities(sf::VertexArray& bodies, const Projection& projection,
+        const sf::Vector3<double>* positions, const sf::Vector3<double>* velocities,
+        sf::Vector3<double> reference, bool line_of_sight);
 
 // Trail segments for the bodies of drawn groups (`group_visible`, by group index) that moved
 // SEGMENT_MIN_PX to SEGMENT_MAX_PX since their `previous` positions, both ends within
@@ -21,9 +32,9 @@ void append_trail_segments(const sf::VertexArray& bodies,
         const std::array<uint8_t, 256>& group_visible, std::vector<sf::Vector2f>& previous,
         sf::VertexArray& segments);
 
-// The VELOCITY_SCALE_QUANTILE of the speeds (with `line_of_sight`, of |v_y|) in the texture
-// coordinates of up to VELOCITY_SCALE_SAMPLES bodies spread evenly over the indices, of those
-// drawn (`group_visible`, by group) inside the window; nullopt with fewer than
+// The VELOCITY_SCALE_QUANTILE of the speeds (with `line_of_sight`, of the line-of-sight speeds) in
+// the texture coordinates of up to VELOCITY_SCALE_SAMPLES bodies spread evenly over the indices,
+// of those drawn (`group_visible`, by group) inside the window; nullopt with fewer than
 // VELOCITY_SCALE_MIN_SAMPLES, or than all of the bodies if there are fewer. `samples`: scratch
 // space.
 std::optional<float> velocity_quantile(const sf::VertexArray& bodies,

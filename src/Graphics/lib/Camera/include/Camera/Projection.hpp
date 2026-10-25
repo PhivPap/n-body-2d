@@ -1,7 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "SFML/System/Vector2.hpp"
 #include "SFML/System/Vector3.hpp"
@@ -47,6 +50,17 @@ struct Projection {
     // Whether a world position is in front of the near plane: every position is in orthographic
     bool in_front(Vec world) const {
         return kind == Kind::ORTHOGRAPHIC || to_camera(world).z >= near_m;
+    }
+
+    // The unit direction the camera sees a world position along: from the eye towards it in
+    // perspective (zero at the eye), the view axis in orthographic
+    Vec line_of_sight(Vec world) const {
+        if (kind == Kind::ORTHOGRAPHIC) {
+            return forward;
+        }
+        const Vec offset = world - eye;
+        return offset
+               / std::sqrt(std::max(offset.lengthSquared(), std::numeric_limits<double>::min()));
     }
 
     // Pixels per metre at a world position's depth: the scale in orthographic, and in perspective

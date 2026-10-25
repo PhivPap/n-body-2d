@@ -7,8 +7,9 @@
 
 // What a body's vertex holds besides its window position, for the renderer's deposit shader: its
 // render group in the colour's red channel and flags in its green one (blue 0, alpha 255), and in
-// the Speed and Doppler modes its velocity relative to the reference frame (m/s) in its texture
-// coordinates. A default vertex (white) decodes as group 255.
+// its texture coordinates its speed (x, in the Speed mode) or its velocity along the line of sight
+// (y, in Doppler), relative to the reference frame (m/s, see write_velocities()). A default vertex
+// (white) decodes as group 255.
 namespace BodyVertex {
 constexpr uint8_t HIGHLIGHT = 1;  // selected, with the selection shown: drawn in SELECT_COLOR
 

@@ -310,6 +310,8 @@ void test_orthographic() {
         CHECK_NEAR(window.z, y + 50.0, 1e-9);
         CHECK(projection.in_front({12.0, y, 19.0}));
         CHECK(projection.scale_at({12.0, y, 19.0}) == 4.0);
+        // The view axis, wherever the position is
+        CHECK(projection.line_of_sight({12.0, y, 19.0}) == projection.forward);
     }
 }
 
@@ -330,6 +332,12 @@ void test_perspective() {
     CHECK_NEAR(projection.scale_at({5.0, 4.0, -3.0}), 250.0, 1e-12);
     CHECK(projection.scale_at({0.0, 0.1, 0.0}) == 2000.0);
     CHECK(projection.scale_at({0.0, -10.0, 0.0}) == 2000.0);
+    // From the eye towards a position, behind the eye too, and none at the eye
+    CHECK_VEC(projection.line_of_sight({3.0, 4.0, 0.0}), Vec(0.6, 0.8, 0.0), 1e-15);
+    CHECK_VEC(projection.line_of_sight({0.0, -2.0, 0.0}), Vec(0.0, -1.0, 0.0), 1e-15);
+    CHECK_VEC(projection.line_of_sight({1e20, 0.0, 1e20}), Vec(1.0, 0.0, 1.0) / std::sqrt(2.0),
+            1e-15);
+    CHECK(projection.line_of_sight({}) == Vec());
 
     // A camera turned around a target: from the azimuth `yaw` and the elevation `pitch`, right
     // from the yaw alone and down = forward x right, so that right x down = forward

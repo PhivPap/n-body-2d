@@ -1281,8 +1281,9 @@ def binary_black_hole(rng, scale):
             "circumbinary accretion.", View(7.4 * a), show_period=P, show_seconds=3,
             softening=eps, dt_max=0.2 * math.sqrt(eps ** 3 / (G * m1)), pairs=pairs, trails=0.5,
             theta=0.6, check_time=15 * P, softening_tolerance=0.15,  # binary precesses a bit
-            tips=["Press V twice for the Doppler colours: the disk turns red on the side moving "
-                    "up the screen, blue on the other."], styles={"gas": style("#ffb070")})
+            tips=["Press V twice for the Doppler colours and tilt the view (left-drag): the side "
+                    "of the disk moving away turns red, the side coming closer blue."],
+            styles={"gas": style("#ffb070")})
 
 
 @scenario("solar-system-belts", "disks",
@@ -1457,8 +1458,8 @@ def galaxy_spiral(rng, scale):
             "amplification of the particle noise grows two- and three-armed spirals within a "
             "rotation; after ~2 rotations a bar forms in the centre, as in many real spirals.",
             View(17 * KPC), 20, ["Each rotation at 8 kpc takes "
-            "~250 million years.", "Press V twice for the Doppler colours: the rotating disk "
-            "turns red on the side moving up the screen, blue on the other.",
+            "~250 million years.", "Press V twice for the Doppler colours and tilt the view "
+            "(left-drag): the side of the disk moving away turns red, the side coming closer blue.",
             f"The faint violet haze is the dark-matter halo: press {legend_key(bodies, 'h')} to "
             "hide it (F6 shows the legend)."])
 

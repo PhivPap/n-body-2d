@@ -159,9 +159,10 @@ covers the grid: only light fainter than the grid's lines lets them show through
   - *Groups*: each group of bodies in its own colour, from the config (see `render.groups`
     below) or an automatic palette.
   - *Speed*: pale for slow bodies, orange-red for fast ones.
-  - *Doppler*: the velocity along the screen's vertical, as an observer below the window would
-    measure it: red for bodies moving up the screen (receding), blue for bodies moving down
-    (approaching), grey across. A rotating disk turns red on one side and blue on the other.
+  - *Doppler*: the velocity along the line of sight, as the camera would measure it: red for
+    bodies moving away from the camera (receding), blue for bodies coming closer (approaching),
+    grey across. A rotating disk seen at an angle turns red on one side and blue on the other, and
+    stays grey seen face-on.
   - *Density*: the brightness through the inferno colormap, from dark purple to yellow-white.
 
   Velocities are relative to the followed selection (`F`), or to the whole system's centre of

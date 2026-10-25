@@ -195,7 +195,6 @@ private:
             std::optional<uint32_t> heaviest_near) const;
     void update_hover(std::optional<uint32_t> heaviest_near_cursor);
     sf::Vector3<double> reference_velocity() const;
-    void write_velocities();
     void update_velocity_scale();
     void draw_bodies();
     void update_marker_colors();
