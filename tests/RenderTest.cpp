@@ -12,6 +12,7 @@
 #include "NamedBodies/NamedBodies.hpp"
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
+#include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
 #include "Render/ToneMath.hpp"
@@ -404,6 +405,72 @@ void test_velocity_quantile() {
     CHECK(!velocity_quantile(three, visible, window, false, samples));
 }
 
+// The reference grid's rules: the levels by their spacing on screen and their weights, the lines'
+// coverage, which zooming changes without a jump, and the fades
+void test_grid_math() {
+    using namespace Constants::Graphics;
+    // The finest level shown is more than GRID_MIN_SPACING_PX apart, and at most a level more, at
+    // every scale the camera allows
+    bool finest = true;
+    for (double unit_px = 1e-60; unit_px < 1e20; unit_px *= 1.37) {
+        const double spacing_px =
+                std::pow(GRID_SPACING_FACTOR, GridMath::finest_level(unit_px)) * unit_px;
+        finest &= spacing_px > GRID_MIN_SPACING_PX * (1.0 - 1e-9)
+                  && spacing_px <= GRID_SPACING_FACTOR * GRID_MIN_SPACING_PX * (1.0 + 1e-9);
+    }
+    CHECK(finest);
+    CHECK(GridMath::finest_level(GRID_MIN_SPACING_PX * 2.0) == 0);
+    CHECK(GridMath::finest_level(GRID_MIN_SPACING_PX / 2.0) == 1);
+    CHECK(GridMath::finest_level(GRID_MIN_SPACING_PX * 5.0) == -1);
+    // Weights: none up to the minimum spacing, full from the full spacing, half at their
+    // geometric mean
+    CHECK(GridMath::line_weight(GRID_MIN_SPACING_PX) == 0.f && GridMath::line_weight(1.f) == 0.f);
+    CHECK(GridMath::line_weight(GRID_FULL_SPACING_PX) == 1.f && GridMath::line_weight(1e9f) == 1.f);
+    CHECK_NEAR(GridMath::line_weight(std::sqrt(GRID_MIN_SPACING_PX * GRID_FULL_SPACING_PX)), 0.5,
+            1e-6);
+
+    // Lines a unit apart 24 px apart: a pixel centred on a line of the coarsest level shown is lit
+    // fully, on the finest at its weight, half a pixel off at half that, and between lines not
+    const float per_px = 1.f / 24.f;
+    const float coarsest = static_cast<float>(GRID_SPACING_FACTOR * GRID_SPACING_FACTOR);
+    CHECK(GridMath::lines(0.f, per_px) == 1.f && GridMath::lines(-3.f * coarsest, per_px) == 1.f);
+    CHECK_NEAR(GridMath::lines(1.f, per_px), GridMath::line_weight(24.f), 1e-6);
+    CHECK_NEAR(GridMath::lines(1.f + 0.5f * per_px, per_px), 0.5 * GridMath::line_weight(24.f),
+            1e-5);
+    CHECK(GridMath::lines(0.5f, per_px) == 0.f
+            && GridMath::lines(1.f + 1.5f * per_px, per_px) == 0.f);
+    // At most GRID_LEVEL_SPAN levels from the unit's: far coarser, the lines fade out (a unit
+    // 1e-4 px wide), and far finer, they are no finer than that allows (a unit 1e4 px wide: no
+    // lines 1/256 units, 39 px, apart)
+    CHECK(GridMath::lines(0.f, 1e4f) == 0.f && GridMath::lines(1.f / 256.f, 1e-4f) == 0.f);
+    // Zooming changes every pixel's light continuously, across the levels' changes too
+    bool continuous = true;
+    for (const float p : {0.f, 0.37f, 1.f, 2.5f, 4.f, 7.9f, 16.f, 21.3f, 64.f, 100.f}) {
+        float previous = GridMath::lines(p, 1e-4f);
+        for (float units_per_px = 1e-4f; units_per_px < 1e4f; units_per_px *= 1.001f) {
+            const float lit = GridMath::lines(p, units_per_px);
+            continuous &= std::abs(lit - previous) < 0.01f;
+            previous = lit;
+        }
+    }
+    CHECK(continuous);
+
+    // The disc's fade, and the edge-on fade
+    CHECK(GridMath::radial_fade(0.f) == 1.f && GridMath::radial_fade(GRID_FADE_START) == 1.f);
+    CHECK_NEAR(GridMath::radial_fade((GRID_FADE_START + 1.f) / 2.f), 0.5, 1e-6);
+    CHECK(GridMath::radial_fade(1.f) == 0.f && GridMath::radial_fade(3.f) == 0.f);
+    CHECK(GridMath::edge_on_fade(0.f) == 0.f && GridMath::edge_on_fade(GRID_EDGE_ON_SINES.first)
+            == 0.f);
+    CHECK(GridMath::edge_on_fade(GRID_EDGE_ON_SINES.second) == 1.f
+            && GridMath::edge_on_fade(1.f) == 1.f);
+    bool monotonic = true;
+    for (float x = 0.f; x < 1.2f; x += 0.01f) {
+        monotonic &= GridMath::radial_fade(x + 0.01f) <= GridMath::radial_fade(x)
+                     && GridMath::edge_on_fade(x + 0.01f) >= GridMath::edge_on_fade(x);
+    }
+    CHECK(monotonic);
+}
+
 void test_tone_curve() {
     using ToneMath::level;
     const float white = 37.f, beta = 2.f;
@@ -527,6 +594,7 @@ int main() {
     test_trail_segments();
     test_write_velocities();
     test_velocity_quantile();
+    test_grid_math();
     test_tone_curve();
     test_trails();
     test_white_from_histogram();

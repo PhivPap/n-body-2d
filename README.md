@@ -63,8 +63,8 @@ result, and massless, coincident, collinear or coplanar bodies are handled. They
 viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
 cursor in place), orbital elements (in 3D, and against the elements the Solar System was
 generated from), orbits traced through perspective and orthographic views, named bodies and labels,
-and the renderer: its colours and tone curve, and its GPU passes, read back from the
-float buffers (`renderer-gl`, skipped without a display).
+and the renderer: its colours, tone curve and grid, and its GPU passes and the grid as drawn, read
+back from the GPU (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
 scenarios.
@@ -128,7 +128,7 @@ around the planet, press F to follow it and zoom in with the mouse wheel.
 | A                   | Show or hide the predicted orbits of all named bodies      |
 | L                   | Show or hide the names of named bodies                     |
 | M                   | Draw named bodies by mass, or all the same size            |
-| G                   | Show or hide the grid (not drawn yet in 3D)                |
+| G                   | Show or hide the grid in the x-y plane                     |
 | V                   | Next colour mode: White, Groups, Speed, Doppler, Density   |
 | [ / ]               | Darker / brighter, by half a stop (EV)                     |
 | E                   | Lock the exposure, or let it adapt again                   |
@@ -183,6 +183,12 @@ covers the grid: only light fainter than the grid's lines lets them show through
   then show motion relative to it.
 - **Bloom** (`B`) adds a soft glow around light brighter than about half the white point, such
   as galaxy cores and dense clusters.
+- **The grid** (`G`) lies in the x-y plane, the scenario's reference plane, on a disc centred
+  straight below (or above) the point the camera looks at. Its lines are at the multiples of
+  powers of 4 metres, and they show by how far apart they are on screen: as you zoom in, finer
+  lines fade in and coarser ones spread out, so the grid never jumps, and nearer parts of the plane
+  show finer lines than farther ones. The grid fades out at the disc's rim and as the view turns
+  edge-on.
 
 ## Named bodies and the inspector
 

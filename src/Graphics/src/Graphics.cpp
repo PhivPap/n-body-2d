@@ -424,9 +424,16 @@ void Graphics::update_velocity_scale() {
     }
 }
 
-// The bodies as light. Trails freeze while paused. Speed and Doppler write the bodies' velocities
-// into their vertices, read live like their positions, in a loop of their own so that
-// transform_bodies() stays vectorized.
+// The reference grid in the x-y plane, under the target: the bodies' light covers it
+void Graphics::draw_grid() {
+    if (show_grid) {
+        grid.draw(window, camera.projection(), camera.view().target);
+    }
+}
+
+// The bodies as light, over the grid. Trails freeze while paused. Speed and Doppler write the
+// bodies' velocities into their vertices, read live like their positions, in a loop of their own
+// so that transform_bodies() stays vectorized.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
@@ -1188,6 +1195,7 @@ void Graphics::draw_frame() {
         update_inspector_panel();
         inspector_update_pending = false;
     }
+    draw_grid();
     draw_bodies();
     draw_named_orbits();
     draw_selection_orbit();

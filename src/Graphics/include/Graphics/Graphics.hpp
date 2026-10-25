@@ -21,6 +21,7 @@
 #include "Panel/PanelManager.hpp"
 #include "Panel/StatsPanel.hpp"
 #include "RLCaller/RLCaller.hpp"
+#include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
 #include "Selector/Selector.hpp"
@@ -128,6 +129,7 @@ private:
     sf::VertexArray body_vertex_array;
     sf::RenderWindow& window;
     HdrRenderer renderer{window.getSize()};
+    Grid grid;
     StopWatch frame_sw;  // since the last frame, for the trail fade and the exposure
     // Speed and Doppler: velocities relative to the followed selection's, else to the
     // barycentre's, coloured up to velocity_scale (m/s), measured on screen
@@ -196,6 +198,7 @@ private:
     void update_hover(std::optional<uint32_t> heaviest_near_cursor);
     sf::Vector3<double> reference_velocity() const;
     void update_velocity_scale();
+    void draw_grid();
     void draw_bodies();
     void update_marker_colors();
     bool append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,

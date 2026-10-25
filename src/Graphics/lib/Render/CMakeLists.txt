@@ -6,7 +6,8 @@ add_library(${PROJECT_NAME}
     ${CMAKE_CURRENT_LIST_DIR}/src/ToneMath.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/RenderGroups.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/FloatTarget.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/HdrRenderer.cpp)
+    ${CMAKE_CURRENT_LIST_DIR}/src/HdrRenderer.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/Grid.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)
 
 # Link libraries & Set include paths
