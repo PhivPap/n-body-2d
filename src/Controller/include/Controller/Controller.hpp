@@ -41,6 +41,7 @@ private:
     const std::filesystem::path& config_path;
     Hub::IntroCard intro_card;
     RLCaller stats_update_rate_limiter;
+    std::optional<sf::Mouse::Button> view_button;  // the button dragging the view, if any
 
     void handle_events(sf::RenderWindow& window);
     void update_panels();

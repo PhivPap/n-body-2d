@@ -27,7 +27,8 @@ Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, U
 // last frame), and the app's keys while it is open, except Esc, which opens and closes it. Releases
 // always reach the view, or a drag that ends over the hub would go on. A press of any key or
 // button also dismisses the intro card. The left button turns the camera (pans it with Shift), the
-// middle button pans it, and the right button selects.
+// middle button pans it, and the right button selects. The button that grabs the view drags it
+// until it is released: the other one changes nothing meanwhile, and a right press cancels it.
 void Controller::handle_events(sf::RenderWindow& window) {
     while (const std::optional event = window.pollEvent()) {
         ui.process_event(*event);
@@ -57,22 +58,25 @@ void Controller::handle_events(sf::RenderWindow& window) {
             if (over_ui) {
                 continue;
             }
-            if (mouse_clicked->button == sf::Mouse::Button::Left) {
+            if (mouse_clicked->button == sf::Mouse::Button::Left && !view_button) {
                 const bool shift = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift)
                                    || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RShift);
                 graphics.grab_view(shift ? Graphics::ViewDrag::PAN : Graphics::ViewDrag::TURN);
+                view_button = mouse_clicked->button;
             }
-            else if (mouse_clicked->button == sf::Mouse::Button::Middle) {
+            else if (mouse_clicked->button == sf::Mouse::Button::Middle && !view_button) {
                 graphics.grab_view(Graphics::ViewDrag::PAN);
+                view_button = mouse_clicked->button;
             }
             else if (mouse_clicked->button == sf::Mouse::Button::Right) {
                 graphics.grab_select(mouse_clicked->position);
+                view_button = std::nullopt;
             }
         }
         else if (const auto* mouse_released = event->getIf<sf::Event::MouseButtonReleased>()) {
-            if (mouse_released->button == sf::Mouse::Button::Left
-                    || mouse_released->button == sf::Mouse::Button::Middle) {
+            if (mouse_released->button == view_button) {
                 graphics.release_view();
+                view_button = std::nullopt;
             }
             else if (mouse_released->button == sf::Mouse::Button::Right) {
                 graphics.release_select(mouse_released->position);
