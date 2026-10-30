@@ -1185,8 +1185,10 @@ void Graphics::draw_frame() {
     drag_view();
     update_select_drag();
     update_hover_cursor();
-    std::memcpy(body_positions_cache.data(), bodies.pos_data(),
-            bodies.n * sizeof(sf::Vector3<double>));
+    if (bodies.n > 0) {  // an empty universe's data() may be null, which memcpy may not take
+        std::memcpy(body_positions_cache.data(), bodies.pos_data(),
+                bodies.n * sizeof(sf::Vector3<double>));
+    }
     snapshot_velocities();
     update_selection_tracking();
     update_hover(transform_bodies());
