@@ -279,7 +279,7 @@ pressing.
 | `saturn-rings`            |   250k | Saturn's rings with their gaps, shepherd moons and major moons       |
 | `binary-black-hole`       |   100k | Two supermassive black holes clearing a cavity in a disk             |
 | `solar-system-belts`      |    50k | The planets with the asteroid belt, Hildas, Trojans and Kuiper belt  |
-| `stellar-flyby`           |    90k | A passing star tears through two debris disks                        |
+| `stellar-flyby`           |    90k | A passing star on a tilted orbit tears through two debris disks      |
 | `protoplanetary-disk`     |   200k | A massive young disk around a star grows spiral arms                 |
 | `galaxy-spiral`           |   300k | A disk galaxy that grows its own spiral arms                         |
 | `galaxy-barred`           |   300k | A heavy disk that forms a central bar and two arms                   |
@@ -291,8 +291,10 @@ pressing.
 
 Generator options: `--scale 0.1` makes 10 times fewer particles for quick tests, `--seed N` gives
 a different random realization, and `--verify` runs the simulator on each scenario at its
-`timestep_max_s` and checks that its orbits hold and keep their inclinations, and that its energy
-and angular momentum are conserved.
+`timestep_max_s` and checks that its orbits hold and keep their inclinations, that its disks keep
+their thickness, that its energy and angular momentum are conserved, and what the scenario shows:
+the three-body orbits come back, the black holes clear a cavity, the protoplanetary disk grows
+spiral arms, and so on.
 
 Scenarios with more than 300 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
@@ -349,9 +351,10 @@ tells them apart, and every line must have as many columns. Columns are read by 
 header names don't matter, and `id` is any label. Ids must be unique and values finite. Masses can
 be zero: massless bodies feel gravity but don't pull anything. The final state is always written
 in the 3D format. Positions are in a z-up frame whose x-y plane is the scenario's reference plane
-(the ecliptic for the Solar System, the sky for the S-stars): the generated scenarios start with
-a view that suits them, most of them straight down from +z, the Solar System from 30 degrees above
-the ecliptic and the S-stars from Earth.
+(the ecliptic for the Solar System, Saturn's equator for its rings, a disk's or a binary's orbital
+plane, the sky for the S-stars): the generated scenarios start with a view that suits them, the
+flat ones straight down from +z, the Solar System and the disks from 25 to 40 degrees above their
+planes and the S-stars from Earth.
 
 ## Good to know
 

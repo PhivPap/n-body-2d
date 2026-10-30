@@ -33,11 +33,12 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     timestep, which is otherwise picked so the scenario plays at a watchable speed. You can speed a
     scenario up at runtime (Right arrow) up to `timestep_max_s` without breaking its tight orbits.
   * Opening angle (a cell's side over its distance, for both trees): 0.3 for self-gravitating
-    systems and 0.6 where one dominant body sets the forces. The trees are monopole-only: their
-    median force error is 0.45% at 0.3, 1.2% at 0.5 and 2.5% at 0.7 (100k-body spiral galaxy),
-    and these errors slowly puff up hot components. In galaxy-spiral the dark halo's half-mass
-    radius grows by an extra ~13% * theta^2 over two rotations (1.2% at 0.3, 3.4% at 0.5, 6.6% at
-    0.7), while a 3x smaller timestep changes nothing.
+    systems and 0.6 where one dominant body sets the forces (0.62 for the thick protoplanetary
+    disk, which gives it a razor-thin disk's force errors at 0.6). The trees are monopole-only:
+    their median force error is 0.45% at 0.3, 1.2% at 0.5 and 2.5% at 0.7 (100k-body spiral
+    galaxy), and these errors slowly puff up hot components. In galaxy-spiral the dark halo's
+    half-mass radius grows by an extra ~13% * theta^2 over two rotations (1.2% at 0.3, 3.4% at 0.5,
+    6.6% at 0.7), while a 3x smaller timestep changes nothing.
   * The simulator integrates with a fixed global timestep, so a scenario can only contain orbits
     whose periods are within a few orders of magnitude of each other (a moon around a planet inside
     a galaxy would need ~1e10 steps per galactic orbit). Scenarios are designed around that: the
@@ -50,10 +51,15 @@ Physics notes:
     plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
     inclination, ascending node and argument of periapsis against that plane; the Solar System
     comes from JPL Horizons' positions and velocities at J2000.
-  * Disks and the components of galaxies are razor-thin (z = 0), and so is the toy universe of
-    cosmic-web: the rotation curves of disk components are computed exactly (elliptic integrals
-    over rings, with the simulator's Plummer softening) instead of using spherical M(<r)/r
-    formulas.
+  * Disks around a dominant mass (rings, belts, debris) are test particles on orbits inclined by a
+    Rayleigh distribution with random nodes, which makes their RMS thickness the distribution's
+    width times the radius. The self-gravitating protoplanetary disk is isothermal in z, in
+    vertical equilibrium in its star's pull and its own (vertical_structure()).
+  * The components of galaxies are razor-thin (z = 0), and so is the toy universe of cosmic-web.
+    The rotation curves of disk components are computed exactly for razor-thin disks (elliptic
+    integrals over rings, with the simulator's Plummer softening) instead of using spherical
+    M(<r)/r formulas; away from its edges, a disk's thickness h changes its midplane field by
+    ~(h / R)^2.
   * Hot (pressure supported) components are sampled from the exact isotropic equilibrium of a
     planar system: f(E) = (1/2pi) dSigma/dPsi, which needs no integral inversion in 2D.
   * Cold disks get Toomre-Q based velocity dispersions and asymmetric-drift corrected rotation.
@@ -254,7 +260,10 @@ class Bodies:
     def rotated(self, angle):
         """Turned by `angle` about the z axis."""
         c, s = math.cos(angle), math.sin(angle)
-        rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        return self.turned(np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]))
+
+    def turned(self, rot):
+        """Turned by the rotation matrix `rot`."""
         return Bodies(self.ids, self.mass, self.pos @ rot.T, self.vel @ rot.T)
 
     def index(self, name):
@@ -343,13 +352,15 @@ def parabolic_true_anomaly(mu, periapsis, time_to_periapsis):
     return 2 * math.atan(float(np.cbrt(s - w) - np.cbrt(s + w)))
 
 
-def place_parabolic(b1, b2, periapsis, time_to_periapsis, arg_periapsis=0.0):
-    """Two systems (treated as point masses) on a parabolic orbit in the x-y plane,
-    counter-clockwise seen from +z, that reaches periapsis after `time_to_periapsis`."""
+def place_parabolic(b1, b2, periapsis, time_to_periapsis, arg_periapsis=0.0, inclination=0.0,
+        node=0.0):
+    """Two systems (treated as point masses) on a parabolic orbit, oriented as in conic_state()
+    (by default in the x-y plane, counter-clockwise seen from +z), that reaches periapsis after
+    `time_to_periapsis`."""
     m1, m2 = b1.total_mass, b2.total_mass
     mu = G * (m1 + m2)
     r, v = conic_state(mu, periapsis, 1.0, parabolic_true_anomaly(mu, periapsis,
-            time_to_periapsis), arg_periapsis)
+            time_to_periapsis), arg_periapsis, inclination, node)
     f = m2 / (m1 + m2)
     return Bodies.concat(b1.moved(-f * r, -f * v), b2.moved((1 - f) * r, (1 - f) * v))
 
@@ -604,6 +615,7 @@ class RadialField:
             self.phi -= G * point_mass / np.sqrt(soft)
             self.g -= G * point_mass * self.R / soft ** 1.5
         self.total_mass = sum(p.mass for p in profiles) + point_mass
+        self.point_mass, self.eps = point_mass, eps
         self._r_out = r_out
 
     def psi(self, R):
@@ -659,10 +671,46 @@ def sample_hot(rng, n, profile, fld):
     return pos, v[:, None] * random_directions(rng, n)
 
 
-def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5):
+def vertical_structure(rng, R, profile, fld, sigma_z):
+    """Heights and vertical velocities of disk particles at radii R in vertical equilibrium,
+    isothermal in z with the dispersion sigma_z(R): rho ~ exp(-(Phi_star + Phi_disk) / sigma_z^2)
+    in the pull of `fld`'s central point mass, softened as in the simulator, plus the disk's own,
+    that of a slab with the local surface density (Phi_disk'' = 4 pi G rho), solved on a grid of
+    radii by a damped fixed-point iteration. Where the star dominates the disk is Gaussian, h =
+    sigma_z / Omega; where its own gravity does, it is the isothermal sheet sech^2(z / z0), z0 =
+    sigma_z^2 / (pi G Sigma)."""
+    Rg = np.geomspace(max(R.min(), 1e-3 * R.max()), R.max(), 256)
+    sig_s = np.maximum(profile.surface_density(Rg), 1e-300)[:, None]
+    sig_z = sigma_z(Rg)[:, None]
+    soft = Rg[:, None] ** 2 + fld.eps ** 2
+    # Heights up to 8 times the thinner of the Gaussian and the sheet
+    h = sig_z / np.maximum(np.sqrt(G * fld.point_mass / soft ** 1.5), math.pi * G * sig_s / sig_z)
+    z = np.linspace(0, 8, 801) * h
+    cum = lambda f: np.concatenate([np.zeros((len(f), 1)), np.cumsum(f[:, 1:] + f[:, :-1], 1)
+            * z[:, 1:2] / 2], 1)  # integrals from 0 to z (trapezoids)
+    phi_star = G * fld.point_mass * (1 / np.sqrt(soft) - 1 / np.sqrt(soft + z ** 2))
+    phi, rho = phi_star, None
+    for _ in range(40):  # the profiles settle within 20
+        w = np.exp(-phi / sig_z ** 2)
+        new = 0.5 * sig_s * w / cum(w)[:, -1:]
+        rho = new if rho is None else 0.5 * (rho + new)
+        phi = phi_star + 4 * math.pi * G * (z * cum(rho) - cum(z * rho))
+    # Quantiles of |z| on the grid, interpolated in log R
+    cdf = cum(rho) / cum(rho)[:, -1:]
+    u = np.linspace(0, 1, 513)
+    table = np.array([np.interp(u, c, zz) for c, zz in zip(cdf, z)])
+    rows = np.interp(np.log(R), np.log(Rg), np.arange(len(Rg)))
+    height = map_coordinates(table, [rows, rng.random(len(R)) * (len(u) - 1)], order=1)
+    return height * rng.choice([-1.0, 1.0], len(R)), rng.normal(0, 1, len(R)) * sigma_z(R)
+
+
+def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5, sigma_z=None):
     """Positions & velocities of a rotating disk with Toomre parameter Q (stellar: sigma_R =
     3.36 G Sigma Q / kappa, at most sigma_cap times the circular speed), epicyclic sigma_phi,
-    and asymmetric-drift corrected rotation (radial Jeans equation)."""
+    and asymmetric-drift corrected rotation (radial Jeans equation). It is razor-thin, or with
+    `sigma_z` (a function of R and sigma_R giving the vertical dispersion) in vertical equilibrium
+    (vertical_structure()) in `fld`'s point mass and its own pull, each particle rotating as
+    the point mass pulls it at its height."""
     R = profile.sample_radii(rng, n)
     Rg = np.geomspace(max(profile.r_max * 1e-4, 1e-300), profile.r_max, 4000)
     vc = fld.v_circ(Rg)
@@ -675,16 +723,24 @@ def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5):
     vphi = np.sqrt(np.maximum(vphi2, 0.0))
     at = lambda arr: np.interp(R, Rg, arr)
     v_r = rng.normal(0, 1, n) * at(sig_r)
-    v_p = at(vphi) + rng.normal(0, 1, n) * at(sig_p)
+    noise_p = rng.normal(0, 1, n) * at(sig_p)
+    th = rng.uniform(0, 2 * math.pi, n)
+    z = v_z = np.zeros(n)
+    if sigma_z is not None:
+        z, v_z = vertical_structure(rng, R, profile, fld,
+                lambda r: sigma_z(r, np.interp(r, Rg, sig_r)))
+    # The point mass pulls a particle at height z less hard towards the axis than in the midplane
+    soft = R ** 2 + fld.eps ** 2
+    lift = G * fld.point_mass * R ** 2 * (soft ** -1.5 - (soft + z ** 2) ** -1.5)
+    v_p = np.sqrt(np.maximum(at(vphi) ** 2 - lift, 0.0)) + noise_p
     # never launch a particle above 95% of the local escape speed
     v_esc = np.sqrt(2 * fld.psi(R))
-    speed = np.hypot(v_r, v_p)
+    speed = np.hypot(np.hypot(v_r, v_p), v_z)
     shrink = np.minimum(1.0, 0.95 * v_esc / np.maximum(speed, 1e-300))
-    v_r, v_p = v_r * shrink, v_p * shrink
-    th = rng.uniform(0, 2 * math.pi, n)
+    v_r, v_p, v_z = v_r * shrink, v_p * shrink, v_z * shrink
     c, s = np.cos(th), np.sin(th)
-    pos = planar(np.stack([R * c, R * s], -1))
-    vel = planar(np.stack([v_r * c - v_p * s, v_r * s + v_p * c], -1))
+    pos = np.stack([R * c, R * s, z], -1)
+    vel = np.stack([v_r * c - v_p * s, v_r * s + v_p * c, v_z], -1)
     return pos, vel
 
 
@@ -1385,6 +1441,19 @@ def kepler_16(rng, scale):
 # ------------------------------------------------------------------------------------------------
 # Scenarios: rings and disks (test particles around massive bodies, Barnes-Hut GPU)
 # ------------------------------------------------------------------------------------------------
+def relative_to(b, idx, center):
+    """Positions and velocities of the bodies `idx` relative to `center` (a body's id, or a tuple of
+    ids for their barycentre), and the centre's mass."""
+    c = [b.index(name) for name in (center if isinstance(center, tuple) else (center,))]
+    m = b.mass[c].sum()
+    return b.pos[idx] - b.mass[c] @ b.pos[c] / m, b.vel[idx] - b.mass[c] @ b.vel[c] / m, m
+
+
+def combined(*checks):
+    """--verify checks one after the other."""
+    return lambda init, final: [result for check in checks for result in check(init, final)]
+
+
 def bound_fraction_check(label, idx_of, center, a_tolerance=0.1, required=0.98):
     """--verify check: the share of particles still orbiting `center` (a body's id, or a tuple of
     ids for their barycentre) with a similar semi-major axis."""
@@ -1394,17 +1463,38 @@ def bound_fraction_check(label, idx_of, center, a_tolerance=0.1, required=0.98):
         idx = idx_of(init)
 
         def axes(b):
-            c = [b.index(name) for name in names]
-            m = b.mass[c].sum()
+            dr, dv, m = relative_to(b, idx, center)
             mu = G * (m + b.mass[idx])
-            dr = b.pos[idx] - b.mass[c] @ b.pos[c] / m
-            dv = b.vel[idx] - b.mass[c] @ b.vel[c] / m
             energy = 0.5 * (dv ** 2).sum(1) - mu / np.linalg.norm(dr, axis=1)
             return np.where(energy < 0, -mu / (2 * np.minimum(energy, -1e-300)), np.inf)
 
         kept = np.mean(np.abs(axes(final) / axes(init) - 1) < a_tolerance)
         return [(kept >= required, f"{kept:.2%} of the {label} still orbit {'+'.join(names)} "
                 f"within {a_tolerance:.0%} of their semi-major axis (required {required:.1%})")]
+
+    return check
+
+
+def thickness_check(label, idx_of, center, tolerance=0.1, floor=0.0, bins=8):
+    """--verify check: a disk's thickness, the RMS angle between its particles' orbits around
+    `center` (as in bound_fraction_check()) and the mean orbit plane of the particles of the
+    annulus they started in (`bins` of equal counts), which leaves out warps, changes by less than
+    `tolerance` of itself or `floor` [rad] (for flat rings)."""
+    def thickness(b, idx, group):
+        normal = np.cross(*relative_to(b, idx, center)[:2])
+        mean = np.array([normal[group == g].sum(0) for g in range(bins)])[group]
+        angle = np.arctan2(np.linalg.norm(np.cross(normal, mean), axis=1), (normal * mean).sum(1))
+        return math.sqrt(np.mean(angle ** 2))
+
+    def check(init, final):
+        idx = idx_of(init)
+        r = np.linalg.norm(relative_to(init, idx, center)[0], axis=1)
+        group = np.argsort(np.argsort(r)) * bins // len(idx)
+        i0, i1 = thickness(init, idx, group), thickness(final, idx, group)
+        allowed = max(tolerance * i0, floor)
+        return [(abs(i1 - i0) < allowed, f"the {label} are {i0 / DEG:.3g} -> {i1 / DEG:.3g} deg "
+                f"thick (RMS inclination to the mean plane of their annulus; allowed change "
+                f"{allowed / DEG:.2g} deg)")]
 
     return check
 
@@ -1417,19 +1507,25 @@ def ids_with_prefix(prefix):
         "Saturn's rings with their gaps, shepherd moons and major moons (250k bodies)")
 def saturn_rings(rng, scale):
     saturn = mass_from_gm(PLANET_GM["Saturn"])
-    small = [("Pan", 133584, 0.0, 4.95e15), ("Daphnis", 136505, 0.0, 7.7e13),
-            ("Atlas", 137670, 0.0012, 6.6e15), ("Prometheus", 139380, 0.0022, 1.595e17),
-            ("Pandora", 141720, 0.0042, 1.371e17), ("Epimetheus", 151422, 0.0098, 5.266e17),
-            ("Janus", 151472, 0.0068, 1.8975e18)]
-    # The major moons: name, a [km], e
-    major = [("Mimas", 185539, 0.0196), ("Enceladus", 237948, 0.0047), ("Tethys", 294619, 0.0001),
-            ("Dione", 377396, 0.0022), ("Rhea", 527108, 0.0013), ("Titan", 1221870, 0.0288),
-            ("Hyperion", 1481010, 0.1230), ("Iapetus", 3560820, 0.0286)]
+    # The x-y plane is Saturn's equator. Small moons: name, a [km], e, inclination to the equator
+    # [deg], mass [kg]
+    small = [("Pan", 133584, 0.0, 0.0001, 4.95e15), ("Daphnis", 136505, 0.0, 0.0036, 7.7e13),
+            ("Atlas", 137670, 0.0012, 0.003, 6.6e15),
+            ("Prometheus", 139380, 0.0022, 0.008, 1.595e17),
+            ("Pandora", 141720, 0.0042, 0.050, 1.371e17),
+            ("Epimetheus", 151422, 0.0098, 0.335, 5.266e17),
+            ("Janus", 151472, 0.0068, 0.165, 1.8975e18)]
+    # The major moons: name, a [km], e, inclination to the equator [deg]
+    major = [("Mimas", 185539, 0.0196, 1.574), ("Enceladus", 237948, 0.0047, 0.009),
+            ("Tethys", 294619, 0.0001, 1.091), ("Dione", 377396, 0.0022, 0.019),
+            ("Rhea", 527108, 0.0013, 0.345), ("Titan", 1221870, 0.0288, 0.349),
+            ("Hyperion", 1481010, 0.1230, 0.43), ("Iapetus", 3560820, 0.0286, 15.47)]
     gm = dict(MOONS["Saturn"])
-    moons = [Orbiter(n, m, a * KM, e, rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi))
-            for n, a, e, m in small]
+    moons = [Orbiter(n, m, a * KM, e, rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi),
+            i * DEG, rng.uniform(0, 2 * math.pi)) for n, a, e, i, m in small]
     moons += [Orbiter(n, mass_from_gm(gm[n]), a * KM, e, rng.uniform(0, 2 * math.pi),
-            rng.uniform(0, 2 * math.pi)) for n, a, e in major]
+            rng.uniform(0, 2 * math.pi), i * DEG, rng.uniform(0, 2 * math.pi))
+            for n, a, e, i in major]
     system, pairs = build_system("Saturn", saturn, moons)
     s = system.index("Saturn")
 
@@ -1467,16 +1563,25 @@ def saturn_rings(rng, scale):
     return Scenario(bodies, f"Saturn with {n:,} ring particles (D, C, B and A rings, the "
             "Cassini Division, the Encke and Keeler gaps with Pan and Daphnis inside them, and "
             "the narrow F ring between its shepherds Prometheus and Pandora), co-orbital Janus "
-            "and Epimetheus, and Saturn's eight major moons out to Iapetus. Ring particles are "
-            "massless; moons have their real masses.", view_box(2.9e8, 1.55e8),
+            "and Epimetheus, and Saturn's eight major moons out to Iapetus. The rings lie flat in "
+            "Saturn's equator (the x-y plane), and the moons' orbits are tilted to it by their "
+            "real inclinations: Mimas' by 1.6 degrees, Iapetus' by 15. Without Saturn's "
+            "oblateness, which turns the real orbits' nodes round in a year (Mimas) to millennia "
+            "(Iapetus), they keep their nodes. Ring particles are massless; moons have their "
+            "real masses.", View(1.6e8, elevation=25),
             show_period=orbital_period(G * saturn, mimas), show_seconds=12,
             dt_max=orbital_period(G * saturn, 66900 * KM) / STEPS_PER_ORBIT, pairs=pairs,
             trails=0.4, theta=0.6, check_time=5 * DAY,
-            check=bound_fraction_check("ring particles", ids_with_prefix("ring-"), "Saturn",
-                    a_tolerance=0.01, required=0.999),
+            # The moons and the forces' rounding lift ring particles by ~10 m over the check time
+            check=combined(bound_fraction_check("ring particles", ids_with_prefix("ring-"),
+                    "Saturn", a_tolerance=0.01, required=0.999),
+                    thickness_check("ring particles", ids_with_prefix("ring-"), "Saturn",
+                            floor=0.001 * DEG)),
             tips=["Zoom into the outer A ring for Pan and Daphnis in their gaps, and the F ring "
                     "with Prometheus and Pandora.",
-                    "Janus and Epimetheus share an orbit and swap places every ~4 years."],
+                    "Janus and Epimetheus share an orbit and swap places every ~4 years.",
+                    "Turn the rings edge-on (left-drag) and they all but vanish: the real ones "
+                    "are about ten metres thick. T looks straight down on them."],
             styles={"ring": style("#e8dcc0"), "Saturn": style("#ead39a"),
                     "Titan": style("#e8a85c")})
 
@@ -1491,20 +1596,39 @@ def binary_black_hole(rng, scale):
     n = scaled(100_000, scale, 1000)
     disk = PowerLawDisk(1.0, 1.0, 1.6 * a, 7.0 * a)
     q_coef = m1 * m2 / (m1 + m2) ** 2 * (1 + 1.5 * e * e)
+    # In the binary's plane, 5% as thick as wide
     pos, vel = circular_disk(rng, n, disk, lambda R: np.sqrt(mu / R * (1 + 0.75 * q_coef * (
-            a / R) ** 2)))
+            a / R) ** 2)), inclination=0.05)
     bodies = Bodies.concat(holes, Bodies.group("gas-", 1e20, pos, vel)).in_com_frame()
     eps = 0.08 * a
     P = orbital_period(mu, a)
+    binary = ("BH-1", "BH-2")
+
+    def cavity_check(init, final):
+        def inside(b):  # the share of the gas within 2 binary separations of the binary
+            d = relative_to(b, ids_with_prefix("gas-")(b), binary)[0]
+            return np.mean(np.linalg.norm(d, axis=1) < 2 * a)
+        f0, f1 = inside(init), inside(final)
+        return [(f1 < 0.5 * f0, f"the binary cleared a cavity: {f0:.1%} -> {f1:.1%} of the gas "
+                "within 2 separations of it (required: half or less)")]
+    # Beyond the binary's reach (~3.4 separations, Holman & Wiegert 1999) the disk keeps its shape
+    outer = lambda b: np.flatnonzero(np.char.startswith(b.ids, "gas-")
+            & (np.linalg.norm(b.pos, axis=1) > 4 * a))
     return Scenario(bodies, "A 3:1 pair of supermassive black holes (1e8 solar masses in "
-            "total, e = 0.3, 26-year orbit) inside a disk of 100,000 massless gas clouds. The "
-            "binary cannot hold material closer than ~2-3 separations: the inner disk is flung "
-            "into spiral streams and a lopsided cavity opens, as in simulations of "
-            "circumbinary accretion.", View(7.4 * a), show_period=P, show_seconds=3,
-            softening=eps, dt_max=0.2 * math.sqrt(eps ** 3 / (G * m1)), pairs=pairs, trails=0.5,
-            theta=0.6, check_time=15 * P, softening_tolerance=0.15,  # binary precesses a bit
-            tips=["Press V twice for the Doppler colours and tilt the view (left-drag): the side "
-                    "of the disk moving away turns red, the side coming closer blue."],
+            "total, e = 0.3, 26-year orbit) inside a disk of 100,000 massless gas clouds in their "
+            "orbital plane, 5% as thick as wide. The binary cannot hold material closer than ~2-3 "
+            "separations: the inner disk is flung into spiral streams and a lopsided cavity "
+            "opens, as in simulations of circumbinary accretion, and the clouds the black holes "
+            "scatter are thrown out of the disk's plane too.", View(7.4 * a, elevation=35),
+            show_period=P, show_seconds=3, softening=eps,
+            dt_max=0.2 * math.sqrt(eps ** 3 / (G * m1)), pairs=pairs, trails=0.5, theta=0.6,
+            check_time=15 * P, softening_tolerance=0.15,  # binary precesses a bit
+            check=combined(cavity_check, thickness_check("gas clouds beyond 4 separations",
+                    outer, binary)),
+            tips=["Press V twice for the Doppler colours: the side of the disk moving away turns "
+                    "red, the side coming closer blue.",
+                    "Turn the disk edge-on (left-drag) to see the scattered clouds puff it up "
+                    "around the cavity."],
             styles={"gas": style("#ffb070")})
 
 
@@ -1515,7 +1639,14 @@ def solar_system_belts(rng, scale):
     sun = system.index("Sun")
     jup = system.index("Jupiter")
     nep = system.index("Neptune")
-    lam_of = lambda i: math.atan2(*(system.pos[i] - system.pos[sun])[1::-1])
+    # The small bodies' orbits are inclined to the invariable plane (normal to the system's angular
+    # momentum, 1.6 degrees from the ecliptic), about which the planets turn them, and their
+    # longitudes are measured in it
+    L = angular_momentum(system)[0]
+    to_ecliptic = euler_rotation(math.atan2(L[0], -L[1]), math.atan2(math.hypot(L[0], L[1]), L[2]),
+            0.0)
+    lam_of = lambda i: math.atan2(*((system.pos[i] - system.pos[sun]) @ to_ecliptic)[1::-1])
+    tilts = lambda sigma: (rng.rayleigh(sigma * DEG), rng.uniform(0, 2 * math.pi, len(sigma)))
     n = scaled(50_000, scale, 1000)
     counts = particle_counts(n, [0.55, 0.04, 0.09, 0.32])
     mu_sun = G * M_SUN
@@ -1527,8 +1658,9 @@ def solar_system_belts(rng, scale):
         a = a[np.abs(a - gap) > half]
     a = a[:counts[0]] * AU
     e = np.minimum(rng.rayleigh(0.09, counts[0]), 0.3)
+    inc, node = tilts(np.full(counts[0], 7.5))
     r, v = orbit_state(mu_sun, a, e, rng.uniform(0, 2 * math.pi, counts[0]),
-            rng.uniform(0, 2 * math.pi, counts[0]))
+            rng.uniform(0, 2 * math.pi, counts[0]), inc, node)
     parts.append(Bodies.group("mainbelt-", 1e12, r, v))
 
     # Hildas: 3:2 resonance with Jupiter, conjunctions at perihelion (3 L_J - 2 L - varpi ~ 0)
@@ -1538,7 +1670,8 @@ def solar_system_belts(rng, scale):
     varpi = rng.uniform(0, 2 * math.pi, k)
     phi = rng.uniform(-40, 40, k) * DEG
     lam = (3 * lam_of(jup) - varpi - phi) / 2 + math.pi * rng.integers(0, 2, k)
-    r, v = orbit_state(mu_sun, a, e, varpi, lam - varpi)
+    inc, node = tilts(np.full(k, 7.0))
+    r, v = orbit_state(mu_sun, a, e, varpi - node, lam - varpi, inc, node)
     parts.append(Bodies.group("hilda-", 1e12, r, v))
 
     # Jupiter Trojans: tadpole orbits around L4 (60 deg ahead of Jupiter) and L5 (60 behind)
@@ -1549,38 +1682,47 @@ def solar_system_belts(rng, scale):
     varpi = rng.uniform(0, 2 * math.pi, k)
     lam = lam_of(jup) + np.where(rng.random(k) < 0.6, 60, -60) * DEG + rng.uniform(-18, 18,
             k) * DEG
-    r, v = orbit_state(G * (M_SUN + system.mass[jup]), a, e, varpi, lam - varpi)
+    inc, node = tilts(np.full(k, 13.0))
+    r, v = orbit_state(G * (M_SUN + system.mass[jup]), a, e, varpi - node, lam - varpi, inc, node)
     parts.append(Bodies.group("trojan-", 1e12, r, v))
 
-    # Kuiper belt: classical, plutinos (3:2 with Neptune, aphelion at conjunction) and scattered
+    # Kuiper belt: cold and hot classical objects, plutinos (3:2 with Neptune, aphelion at
+    # conjunction) and the scattered disk
     k = counts[3]
-    kind = rng.choice(3, k, p=[0.6, 0.25, 0.15])
-    a = np.where(kind == 0, rng.uniform(42, 48, k), np.where(kind == 1, rng.uniform(39.2, 39.6,
-            k), rng.uniform(50, 150, k)))
+    kind = rng.choice(4, k, p=[0.35, 0.25, 0.25, 0.15])
+    classical, plutino = kind < 2, kind == 2
+    a = np.where(classical, rng.uniform(42, 48, k), np.where(plutino, rng.uniform(39.2, 39.6, k),
+            rng.uniform(50, 150, k)))
     q = rng.uniform(30, 38, k)
-    e = np.where(kind == 0, rng.uniform(0, 0.1, k), np.where(kind == 1, rng.uniform(0.1, 0.3, k),
+    e = np.where(classical, rng.uniform(0, 0.1, k), np.where(plutino, rng.uniform(0.1, 0.3, k),
             1 - q / a))
     varpi = rng.uniform(0, 2 * math.pi, k)
     lam = rng.uniform(0, 2 * math.pi, k)
     phi = rng.uniform(140, 220, k) * DEG
-    lam = np.where(kind == 1, (phi + 2 * lam_of(nep) + varpi) / 3 + 2 * math.pi / 3 * rng.integers(
+    lam = np.where(plutino, (phi + 2 * lam_of(nep) + varpi) / 3 + 2 * math.pi / 3 * rng.integers(
             0, 3, k), lam)
-    r, v = orbit_state(G * system.total_mass, a * AU, e, varpi, lam - varpi)
-    kuiper = Bodies.group("kuiper-", 1e12, r, v)
+    inc, node = tilts(np.array([2.0, 15.0, 10.0, 15.0])[kind])
+    r, v = orbit_state(G * system.total_mass, a * AU, e, varpi - node, lam - varpi, inc, node)
+    kuiper = Bodies.group("kuiper-", 1e12, r, v).turned(to_ecliptic)
 
-    inner = Bodies.concat(*parts).moved(system.pos[sun], system.vel[sun])
+    inner = Bodies.concat(*parts).turned(to_ecliptic).moved(system.pos[sun], system.vel[sun])
     bodies = Bodies.concat(system, inner, kuiper).in_com_frame()
     T_j = orbital_period(G * M_SUN, a_j)
     return Scenario(bodies, f"The Solar System at J2000 with {n:,} small bodies: the main "
             "asteroid belt with its Kirkwood gaps, the Hilda group in 3:2 resonance with "
-            "Jupiter, Jupiter's Trojan swarms at L4 and L5, and the Kuiper belt (classical "
-            "objects, Plutinos in 3:2 resonance with Neptune, scattered disk). Planets carry "
-            "their moons' mass; small bodies are massless.", View(5.8 * AU),
+            "Jupiter, Jupiter's Trojan swarms at L4 and L5, and the Kuiper belt (cold and hot "
+            "classical objects, Plutinos in 3:2 resonance with Neptune, scattered disk), as thick "
+            "as the real ones: their orbits are inclined to the invariable plane by typically 2 "
+            "degrees (the cold classical objects) to 15 (the hot ones). Planets carry their "
+            "moons' mass; small bodies are massless.", View(5.8 * AU, elevation=30),
             show_period=T_j, show_seconds=40, pairs=pairs, trails=0.3, theta=0.6,
-            check_time=T_j, check=bound_fraction_check("main-belt asteroids",
+            check_time=T_j, check=combined(bound_fraction_check("main-belt asteroids",
                     ids_with_prefix("mainbelt-"), "Sun", required=0.98),
+                    thickness_check("main-belt asteroids", ids_with_prefix("mainbelt-"), "Sun")),
             tips=["The Trojan swarms ride 60 degrees ahead of and behind Jupiter.",
-                    "Zoom out (mouse wheel) for the Kuiper belt at 30-50 AU."],
+                    "Zoom out (mouse wheel) for the Kuiper belt at 30-50 AU.",
+                    "Turn the view edge-on (left-drag) to compare the belts' thickness: the "
+                    "Trojans are the puffiest, the cold classical Kuiper belt the flattest."],
             styles=PLANET_STYLES | {"mainbelt": style("#c9b79c"), "hilda": style("#ffb36b"),
                     "trojan": style("#7fe0b0"), "kuiper": style("#8fb8ff")})
 
@@ -1595,21 +1737,42 @@ def stellar_flyby(rng, scale):
     star_a, pairs = build_system("Star-A", m_a, planets)
     n = scaled(90_000, scale, 1000)
     n_a = 2 * n // 3
+    # Debris disks 5% as thick as wide
     pos, vel = circular_disk(rng, n_a, PowerLawDisk(1.0, 1.0, 25 * AU, 100 * AU),
-            lambda R: np.sqrt(G * star_a.total_mass / R))
+            lambda R: np.sqrt(G * star_a.total_mass / R), inclination=0.05)
     disk_a = Bodies.concat(star_a, Bodies.group("disk-A-", 1e15, pos, vel))
     pos, vel = circular_disk(rng, n - n_a, PowerLawDisk(1.0, 1.0, 10 * AU, 50 * AU),
-            lambda R: np.sqrt(G * m_b / R))
-    disk_b = Bodies.concat(Bodies.single("Star-B", m_b), Bodies.group("disk-B-", 1e15, pos, vel))
-    # Parabolic, prograde encounter (both disks turn the same way as the orbit)
-    bodies = place_parabolic(disk_a, disk_b, 120 * AU, 650 * YEAR).in_com_frame()
+            lambda R: np.sqrt(G * m_b / R), inclination=0.05)
+    # Parabolic, prograde encounter on an orbit tilted by 45 degrees to star A's disk (the x-y
+    # plane), in which star B's disk lies
+    tilt = 45 * DEG
+    disk_b = Bodies.concat(Bodies.single("Star-B", m_b), Bodies.group("disk-B-", 1e15, pos,
+            vel)).turned(euler_rotation(0.0, tilt, 0.0))
+    bodies = place_parabolic(disk_a, disk_b, 120 * AU, 650 * YEAR, inclination=tilt).in_com_frame()
+
+    def inside(prefix, star, radius):  # a disk's particles within `radius` of its star
+        def idx_of(b):
+            idx = ids_with_prefix(prefix)(b)
+            return idx[np.linalg.norm(relative_to(b, idx, star)[0], axis=1) < radius]
+        return idx_of
     return Scenario(bodies, "A Sun-like star with two giant planets and a 25-100 AU debris "
             f"disk meets a 0.6 solar-mass star with its own disk ({n:,} massless particles in "
-            "total). The parabolic, prograde encounter (closest approach 120 AU after ~650 "
-            "years) pulls out tidal tails and a bridge, and the stars steal each other's "
-            "debris, as in models of stellar flybys in birth clusters.", View(330 * AU),
+            "total), on a parabolic, prograde orbit tilted by 45 degrees to the first disk, in "
+            "the plane of its own (closest approach 120 AU after ~650 years). The encounter "
+            "pulls out tidal tails and a bridge, and the stars steal each other's debris, as in "
+            "models of stellar flybys in birth clusters: the passing star's disk is torn apart in "
+            "its plane, while the first disk warps, its outer parts tilting by up to 10 degrees, "
+            "and loses its debris out of its plane.", View(330 * AU, elevation=30),
             show_period=1600 * YEAR, show_seconds=60, softening=eps, pairs=pairs, trails=0.4,
             theta=0.6, check_time=1600 * YEAR,
+            # The passing star tilts the planets' orbits by 0.6 and 1.2 degrees
+            inclination_tolerance=3 * DEG,
+            check=combined(thickness_check("disk-A particles within 40 AU of their star",
+                    inside("disk-A-", "Star-A", 40 * AU), "Star-A"),
+                    thickness_check("disk-B particles within 25 AU of their star",
+                    inside("disk-B-", "Star-B", 25 * AU), "Star-B")),
+            tips=["The stars pass each other ~650 years in. Turn the view (left-drag) to watch "
+                    "the first disk warp out of its plane."],
             styles={"disk-A": style("#8ab4ff"), "disk-B": style("#ffb36b"),
                     "Star-A": style("#fff0d0"), "Star-B": style("#ffd0a0")})
 
@@ -1619,20 +1782,48 @@ def stellar_flyby(rng, scale):
 def protoplanetary_disk(rng, scale):
     star = M_SUN
     disk = PowerLawDisk(0.25 * M_SUN, 1.0, 5 * AU, 100 * AU)
+    # About the particles' mean spacing at 20-30 AU, and below the disk's thickness beyond 10 AU
     eps = 0.5 * AU
     fld = RadialField([disk], eps, point_mass=star)
     n = scaled(200_000, scale, 1000)
-    pos, vel = sample_cold_disk(rng, n - 1, disk, fld, Q=1.3)
+    # The vertical dispersion makes the disk 5% as thick as wide where the star's pull dominates;
+    # its own gravity holds it thinner further out (2% at 90 AU). Thickness dilutes the disk's
+    # self-gravity on the arms' scale, as much as raising a razor-thin disk's Q by ~1.2 (Romeo &
+    # Falstad 2013): at Q = 1.1 the spirals grow as fast as in a razor-thin disk at 1.3.
+    nu = lambda R: np.sqrt(G * star / (R ** 2 + eps ** 2) ** 1.5)
+    pos, vel = sample_cold_disk(rng, n - 1, disk, fld, Q=1.1,
+            sigma_z=lambda R, sigma_r: 0.05 * R * nu(R))
     bodies = Bodies.concat(Bodies.single("Star", star),
             Bodies.group("disk-", disk.mass / (n - 1), pos, vel)).in_com_frame()
+
+    def spiral_check(init, final):
+        def waves(b):  # the m = 2-8 density waves at 20-60 AU, over the particles' noise
+            d = relative_to(b, ids_with_prefix("disk-")(b), "Star")[0]
+            R, phi = np.hypot(d[:, 0], d[:, 1]), np.arctan2(d[:, 1], d[:, 0])
+            power = []
+            for r in (20, 30, 40, 50):
+                ring = (R >= r * AU) & (R < (r + 10) * AU)
+                amp = np.abs(np.exp(1j * np.arange(2, 9)[:, None] * phi[ring]).sum(1)) ** 2
+                power.append(math.sqrt(amp.sum() / (7 * ring.sum())))
+            return np.mean(power)
+        w0, w1 = waves(init), waves(final)
+        return [(w1 > 2, f"spiral arms grew: m = 2-8 density waves at 20-60 AU {w0:.1f} -> "
+                f"{w1:.1f} times the particles' noise (required 2)")]
     return Scenario(bodies, "A young star with a disk of a quarter of its mass (5-100 AU, "
-            f"{n - 1:,} self-gravitating particles, Toomre Q = 1.3). Gravitational instability "
-            "grows multi-armed spirals within a few outer orbits, which then heat the disk, "
-            "as in models of massive protoplanetary disks such as Elias 2-27.",
-            View(105 * AU), show_period=orbital_period(G * 1.12 * M_SUN, 40 * AU),
+            f"{n - 1:,} self-gravitating particles, Toomre Q = 1.1), 5% as thick as wide near the "
+            "star and thinner further out, where its own gravity pulls it flatter. Gravitational "
+            "instability grows multi-armed spirals within a few outer orbits, which then heat the "
+            "disk, as in models of massive protoplanetary disks such as Elias 2-27.",
+            View(105 * AU, elevation=40), show_period=orbital_period(G * 1.12 * M_SUN, 40 * AU),
             show_seconds=30, softening=eps,
-            dt_max=orbital_period(G * star, 5 * AU) / STEPS_PER_ORBIT, trails=0.0, theta=0.6,
-            self_gravitating=True, check_time=orbital_period(G * 1.12 * M_SUN, 40 * AU),
+            dt_max=orbital_period(G * star, 5 * AU) / STEPS_PER_ORBIT, trails=0.0,
+            # The force errors of a razor-thin disk at 0.6: a median of 0.28% on the GPU
+            theta=0.62, self_gravitating=True,
+            check_time=orbital_period(G * 1.12 * M_SUN, 40 * AU),
+            check=combined(thickness_check("disk particles", ids_with_prefix("disk-"), "Star"),
+                    spiral_check),
+            tips=["Turn the disk edge-on (left-drag) to see how thin it is, and T to look down on "
+                    "the spirals."],
             styles={"disk": style("#ffb878"), "Star": style("#ffe0a0")})
 
 
