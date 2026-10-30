@@ -61,8 +61,8 @@ orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, and massless, coincident, collinear or coplanar bodies are handled. They also check the
 viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
-cursor in place), orbital elements (in 3D, and against the elements the Solar System was
-generated from), orbits traced through perspective and orthographic views, named bodies and labels,
+cursor in place), orbital elements (in 3D, and against the elements the generator gives the
+Solar System), orbits traced through perspective and orthographic views, named bodies and labels,
 and the renderer: its colours, tone curve and grid, and its GPU passes and the grid as drawn, read
 back from the GPU (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
@@ -87,9 +87,10 @@ lists another folder; started with a config, the hub lists that config's folder.
 scenario starts, a card shows its description and tips for 10 seconds; any key or click dismisses
 it.
 
-The repository includes one scenario: the Solar System, with the planets and 26 of their moons,
-dwarf planets, large asteroids and Halley's comet. To look at a planet's moons, right-drag a box
-around the planet, press F to follow it and zoom in with the mouse wheel.
+The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
+moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
+look at a planet's moons, right-drag a box around the planet, press F to follow it and zoom in with
+the mouse wheel.
 
 - The simulation starts right away. Close the window (or press Ctrl+C in the terminal) to stop.
 - With `Graphics.enabled` set to `false` in the config it runs without a window, logging its
@@ -290,7 +291,8 @@ pressing.
 
 Generator options: `--scale 0.1` makes 10 times fewer particles for quick tests, `--seed N` gives
 a different random realization, and `--verify` runs the simulator on each scenario at its
-`timestep_max_s` and checks that its orbits hold and its energy is conserved.
+`timestep_max_s` and checks that its orbits hold and keep their inclinations, and that its energy
+and angular momentum are conserved.
 
 Scenarios with more than 300 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
@@ -347,7 +349,8 @@ tells them apart, and every line must have as many columns. Columns are read by 
 header names don't matter, and `id` is any label. Ids must be unique and values finite. Masses can
 be zero: massless bodies feel gravity but don't pull anything. The final state is always written
 in the 3D format. Positions are in a z-up frame whose x-y plane is the scenario's reference plane
-(the ecliptic for the Solar System): the generated scenarios start looking down on it from +z.
+(the ecliptic for the Solar System): the generated scenarios start looking at it from above, most
+of them straight down from +z.
 
 ## Good to know
 

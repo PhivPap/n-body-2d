@@ -6,7 +6,7 @@
 """Scenario generator for n-body.
 
 Every scenario writes two files into scenarios/ (at the repo root):
-    <name>.csv    initial conditions (id,mass,x,y,vel_x,vel_y in SI units)
+    <name>.csv    initial conditions (id,mass,x,y,z,vel_x,vel_y,vel_z in SI units)
     <name>.json   config that runs it (algorithm, timestep, softening, theta, camera, trails, ...)
 The config refers to the CSV by file name (the simulator resolves it next to the config), and the
 simulator writes the final state to output.csv in the same folder when it exits.
@@ -45,9 +45,15 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     softening would weaken an orbit that has to hold.
 
 Physics notes:
-  * Bodies live in a plane but gravity is 3D (F ~ 1/r^2), so disks are razor-thin 3D disks: the
-    rotation curves of disk components are computed exactly (elliptic integrals over rings, with
-    the simulator's Plummer softening) instead of using spherical M(<r)/r formulas.
+  * Positions and velocities are 3D, in a right-handed frame whose x-y plane is the scenario's
+    reference plane: the ecliptic of J2000 for the Solar System, a binary's or a disk's orbital
+    plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
+    inclination, ascending node and argument of periapsis against that plane; the Solar System
+    comes from JPL Horizons' positions and velocities at J2000.
+  * Disks and the components of galaxies are razor-thin (z = 0), and so is the toy universe of
+    cosmic-web: the rotation curves of disk components are computed exactly (elliptic integrals
+    over rings, with the simulator's Plummer softening) instead of using spherical M(<r)/r
+    formulas.
   * Hot (pressure supported) components are sampled from the exact isotropic equilibrium of a
     planar system: f(E) = (1/2pi) dSigma/dPsi, which needs no integral inversion in 2D.
   * Cold disks get Toomre-Q based velocity dispersions and asymmetric-drift corrected rotation.
@@ -161,37 +167,39 @@ def legend_key(bodies, group):
 
 
 def estimate_ips(algorithm, n, theta):
-    """Iterations per second, fitted to measurements on a Ryzen 9 9950X3D + RTX 5070 Ti (in a
-    headless session, so the window was drawn by another GPU; within ~15%).
+    """Iterations per second, fitted to measurements on a Ryzen 9 9950X3D (8 cores) + RTX 5070 Ti
+    in a headless session: within a few per cent for All Pairs, and for the trees within ~1.5x of
+    3D systems, whose shape counts at a given theta (thick disks run up to ~1.5x faster than
+    estimated, spheroidal galaxies at small theta ~1.5x slower, planar systems 1.6-3x faster).
 
-    All Pairs:   single threaded, ~0.70 ns per pair (a bit more for small systems) plus ~50 ns
-                 per iteration (1.0M it/s for 44 bodies, 1.2k for 1.5k).
-    Barnes-Hut:  one thread per 400 bodies, up to CPU_THREADS (32), plus ~6 us per thread per
-                 iteration. A body costs (70 ns + 290 ns / theta) / threads in large systems, less
-                 in small ones (it has fewer interactions). Measured: 33k it/s for 300 bodies at
-                 theta = 0.6, 12k for 1.5k at 0.6, 2.9k for 12.5k at 0.6, 990 for 50k at 0.6, 106
-                 for 300k at 0.3, 27 for 1M at 0.3.
-    GPU:         ~45 us per iteration plus 15 ns per body of fixed costs, capped at ~100 us (from
-                 ~4k bodies), plus 0.64 ns + 0.14 ns * theta^-2 per body (the interactions per body
-                 grow like theta^-2). Measured: 14k it/s for 1.5k bodies, 2.2k for 300k at
-                 theta = 0.5, 760-880 for 1M at 0.6-0.7.
+    All Pairs:   single threaded, ~0.75 ns per pair (a bit more for small systems) plus ~30 ns
+                 per iteration (850k it/s for 44 bodies, 2.5k for 1k).
+    Barnes-Hut:  one thread per 400 bodies, up to CPU_THREADS, plus ~8 us per thread per
+                 iteration. A body costs (140 ns + 460 ns * theta^-1.3) / threads in large systems,
+                 less in small ones (it has fewer interactions). Measured with 8 threads on
+                 Plummer spheres at theta = 0.6: 27k it/s for 300 bodies, 5.6k for 1k, 2.2k for
+                 4k, 25 for 262k.
+    GPU:         ~50 us per iteration plus 55 ns per body of fixed costs, capped at ~190 us (from
+                 ~2.5k bodies), plus 1.1 ns + 0.7 ns * theta^-2 per body. Measured on Plummer
+                 spheres: 14k it/s for 300 bodies, 4.7k for 4k at theta = 0.6; 156, 310 and 436
+                 for 1M at 0.5, 0.7 and 1.
     `theta` is the opening angle of both trees: a cell's side over its distance.
     """
     if algorithm == ALL_PAIRS:
         pairs = n * (n - 1) / 2
-        return 1.0 / (50e-9 + 0.70e-9 * pairs * (1 + 900 / (1250 + pairs)))
+        return 1.0 / (30e-9 + 0.75e-9 * pairs * (1 + 5200 / (7600 + pairs)))
     if algorithm == BH_CPU:
         threads = min(max(n // 400, 1), CPU_THREADS)
-        per_body = (70e-9 + 290e-9 / theta) * min(1.0, (n / 50_000) ** 0.4)
-        return 1.0 / (n * per_body / threads + 6e-6 * threads)
-    return 1.0 / (min(100e-6, 45e-6 + 15e-9 * n) + n * (0.64e-9 + 0.14e-9 * theta ** -2))
+        per_body = (140e-9 + 460e-9 * theta ** -1.3) * min(1.0, (n / 6000) ** 0.75)
+        return 1.0 / (n * per_body / threads + 8e-6 * threads)
+    return 1.0 / (min(190e-6, 50e-6 + 55e-9 * n) + n * (1.1e-9 + 0.7e-9 * theta ** -2))
 
 
 def choose_algorithm(n):
-    """All Pairs (exact) while it keeps up with the GPU tree (they break even at ~380 bodies), the
+    """All Pairs (exact) while it keeps up with the GPU tree (they break even at ~440 bodies), the
     GPU Barnes-Hut above. The CPU Barnes-Hut is never clearly the fastest on the reference machine
-    (about as fast as the exact All Pairs at 300 bodies, 1.25x slower than the GPU at 1.5k, 13x at
-    300k), so only scenarios that ask for it use it."""
+    (about as fast as the exact All Pairs at 300 bodies, 1.7x slower than the GPU at 1k, 34x at
+    262k), so only scenarios that ask for it use it."""
     return ALL_PAIRS if n <= ALL_PAIRS_MAX_BODIES else BH_GPU
 
 
@@ -202,11 +210,11 @@ def choose_algorithm(n):
 class Bodies:
     ids: np.ndarray  # str
     mass: np.ndarray  # (n,)
-    pos: np.ndarray  # (n, 2)
-    vel: np.ndarray  # (n, 2)
+    pos: np.ndarray  # (n, 3)
+    vel: np.ndarray  # (n, 3)
 
     @staticmethod
-    def single(name, mass, pos=(0.0, 0.0), vel=(0.0, 0.0)):
+    def single(name, mass, pos=(0.0, 0.0, 0.0), vel=(0.0, 0.0, 0.0)):
         return Bodies(np.array([name]), np.array([float(mass)]), np.array([pos], float),
                 np.array([vel], float))
 
@@ -235,7 +243,7 @@ class Bodies:
         m = self.mass[:, None]
         return (m * self.pos).sum(0) / self.total_mass, (m * self.vel).sum(0) / self.total_mass
 
-    def moved(self, dpos=(0.0, 0.0), dvel=(0.0, 0.0)):
+    def moved(self, dpos=(0.0, 0.0, 0.0), dvel=(0.0, 0.0, 0.0)):
         return Bodies(self.ids, self.mass, self.pos + np.asarray(dpos, float),
                 self.vel + np.asarray(dvel, float))
 
@@ -244,8 +252,9 @@ class Bodies:
         return self.moved(-p, -v)
 
     def rotated(self, angle):
+        """Turned by `angle` about the z axis."""
         c, s = math.cos(angle), math.sin(angle)
-        rot = np.array([[c, -s], [s, c]])
+        rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
         return Bodies(self.ids, self.mass, self.pos @ rot.T, self.vel @ rot.T)
 
     def index(self, name):
@@ -255,12 +264,25 @@ class Bodies:
         return int(hits[0])
 
 
+def planar(xy):
+    """2D vectors (..., 2) as 3D vectors in the x-y plane."""
+    xy = np.asarray(xy, float)
+    return np.concatenate([xy, np.zeros(xy.shape[:-1] + (1,))], -1)
+
+
 # ------------------------------------------------------------------------------------------------
 # Orbits
 # ------------------------------------------------------------------------------------------------
-def rotate(vec, angle):
-    c, s = np.cos(angle), np.sin(angle)
-    return np.stack([c * vec[..., 0] - s * vec[..., 1], s * vec[..., 0] + c * vec[..., 1]], -1)
+def euler_rotation(node, inclination, arg_periapsis):
+    """The rotations R_z(node) R_x(inclination) R_z(arg_periapsis), broadcast over arrays of angles
+    (shape (..., 3, 3)): from an orbit's perifocal frame to the reference frame. Their columns are
+    the unit vectors towards the periapsis (P), a right angle ahead of it in the direction of
+    motion (Q) and along the angular momentum (the orbit's pole)."""
+    cn, sn, ci, si, cw, sw = np.broadcast_arrays(np.cos(node), np.sin(node), np.cos(inclination),
+            np.sin(inclination), np.cos(arg_periapsis), np.sin(arg_periapsis))
+    return np.stack([np.stack([cn * cw - sn * ci * sw, -cn * sw - sn * ci * cw, sn * si], -1),
+            np.stack([sn * cw + cn * ci * sw, -sn * sw + cn * ci * cw, -cn * si], -1),
+            np.stack([si * sw, si * cw, ci], -1)], -2)
 
 
 def true_anomaly(mean_anomaly, e):
@@ -276,22 +298,26 @@ def true_anomaly(mean_anomaly, e):
     return 2 * np.arctan2(np.sqrt(1 + e) * np.sin(E / 2), np.sqrt(1 - e) * np.cos(E / 2))
 
 
-def conic_state(mu, periapsis, e, nu, arg_periapsis=0.0, retrograde=False):
-    """Relative position & velocity on any conic (e < 1, = 1 or > 1) at true anomaly `nu`."""
+def conic_state(mu, periapsis, e, nu, arg_periapsis=0.0, inclination=0.0, node=0.0):
+    """Relative position & velocity on any conic (e < 1, = 1 or > 1) at true anomaly `nu`, in the
+    orbital plane of `inclination` with its ascending node at `node` (from the x axis), and the
+    periapsis `arg_periapsis` past the node in the direction of motion. At inclination 0 the orbit
+    is in the x-y plane, counter-clockwise seen from +z, its periapsis `node + arg_periapsis` from
+    the x axis."""
     p = np.asarray(periapsis * (1 + e), float)
     nu = np.asarray(nu, float)
     r = p / (1 + e * np.cos(nu))
-    pos = np.stack([r * np.cos(nu), r * np.sin(nu)], -1)
-    vel = np.sqrt(mu / p)[..., None] * np.stack([-np.sin(nu), e + np.cos(nu)], -1)
-    if np.any(retrograde):
-        flip = np.where(np.asarray(retrograde)[..., None], [1.0, -1.0], [1.0, 1.0])
-        pos, vel = pos * flip, vel * flip
-    return rotate(pos, arg_periapsis), rotate(vel, arg_periapsis)
+    rot = euler_rotation(node, inclination, arg_periapsis)
+    P, Q = rot[..., 0], rot[..., 1]
+    v = np.sqrt(mu / p)
+    pos = (r * np.cos(nu))[..., None] * P + (r * np.sin(nu))[..., None] * Q
+    vel = (-v * np.sin(nu))[..., None] * P + (v * (e + np.cos(nu)))[..., None] * Q
+    return pos, vel
 
 
-def orbit_state(mu, a, e, arg_periapsis, mean_anomaly, retrograde=False):
+def orbit_state(mu, a, e, arg_periapsis, mean_anomaly, inclination=0.0, node=0.0):
     return conic_state(mu, np.asarray(a) * (1 - np.asarray(e)), e, true_anomaly(mean_anomaly, e),
-            arg_periapsis, retrograde)
+            arg_periapsis, inclination, node)
 
 
 def orbital_period(mu, a):
@@ -318,8 +344,8 @@ def parabolic_true_anomaly(mu, periapsis, time_to_periapsis):
 
 
 def place_parabolic(b1, b2, periapsis, time_to_periapsis, arg_periapsis=0.0):
-    """Two systems (treated as point masses) on a counter-clockwise parabolic orbit that reaches
-    periapsis after `time_to_periapsis`."""
+    """Two systems (treated as point masses) on a parabolic orbit in the x-y plane,
+    counter-clockwise seen from +z, that reaches periapsis after `time_to_periapsis`."""
     m1, m2 = b1.total_mass, b2.total_mass
     mu = G * (m1 + m2)
     r, v = conic_state(mu, periapsis, 1.0, parabolic_true_anomaly(mu, periapsis,
@@ -330,24 +356,26 @@ def place_parabolic(b1, b2, periapsis, time_to_periapsis, arg_periapsis=0.0):
 
 @dataclass
 class Orbiter:
-    """A body (with its own satellites) on a Keplerian orbit; angles in radians. Orbits are
-    Jacobi orbits: around the barycentre of the central body plus all *inner* orbiters."""
+    """A body (with its own satellites) on a Keplerian orbit; angles in radians, oriented as in
+    conic_state(). Orbits are Jacobi orbits: around the barycentre of the central body plus all
+    *inner* orbiters."""
     name: str
     mass: float
     a: float
     e: float = 0.0
     arg_periapsis: float = 0.0
     mean_anomaly: float = 0.0
-    retrograde: bool = False
+    inclination: float = 0.0
+    node: float = 0.0
     satellites: list = field(default_factory=list)
 
 
 @dataclass
 class BoundPair:
     """An orbit that must hold: the generator resolves it with the timestep and --verify checks
-    that it still exists with a similar semi-major axis. Like the orbits in build_system() these
-    are Jacobi orbits: the barycentre of `outer` (default: the secondary) around the barycentre
-    of `inner` (default: the primary), e.g. Nix around Pluto + Charon."""
+    that it still exists with a similar semi-major axis and inclination. Like the orbits in
+    build_system() these are Jacobi orbits: the barycentre of `outer` (default: the secondary)
+    around the barycentre of `inner` (default: the primary), e.g. Nix around Pluto + Charon."""
     primary: str
     secondary: str
     a: float
@@ -369,7 +397,8 @@ def build_system(name, mass, satellites):
     for sat in sorted(satellites, key=lambda s: s.a):
         sub, sub_pairs = build_system(sat.name, sat.mass, sat.satellites)
         mu = G * (system.total_mass + sub.total_mass)
-        r, v = orbit_state(mu, sat.a, sat.e, sat.arg_periapsis, sat.mean_anomaly, sat.retrograde)
+        r, v = orbit_state(mu, sat.a, sat.e, sat.arg_periapsis, sat.mean_anomaly, sat.inclination,
+                sat.node)
         pairs += [BoundPair(name, sat.name, sat.a, sat.e, mu, tuple(system.ids.tolist()),
                 tuple(sub.ids.tolist()))] + sub_pairs
         system = Bodies.concat(system, sub.moved(r, v)).in_com_frame()
@@ -612,8 +641,9 @@ class RadialField:
 
 
 def random_directions(rng, n):
+    """Unit vectors in the x-y plane."""
     ang = rng.uniform(0, 2 * math.pi, n)
-    return np.stack([np.cos(ang), np.sin(ang)], -1)
+    return np.stack([np.cos(ang), np.sin(ang), np.zeros(n)], -1)
 
 
 def sample_hot(rng, n, profile, fld):
@@ -653,18 +683,18 @@ def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5):
     v_r, v_p = v_r * shrink, v_p * shrink
     th = rng.uniform(0, 2 * math.pi, n)
     c, s = np.cos(th), np.sin(th)
-    pos = np.stack([R * c, R * s], -1)
-    vel = np.stack([v_r * c - v_p * s, v_r * s + v_p * c], -1)
+    pos = planar(np.stack([R * c, R * s], -1))
+    vel = planar(np.stack([v_r * c - v_p * s, v_r * s + v_p * c], -1))
     return pos, vel
 
 
 def circular_disk(rng, n, profile, v_of_r):
-    """Test-particle disk on circular orbits with speed v_of_r(R)."""
+    """Test-particle disk in the x-y plane on circular orbits with speed v_of_r(R)."""
     R = profile.sample_radii(rng, n)
     th = rng.uniform(0, 2 * math.pi, n)
     v = v_of_r(R)
-    pos = np.stack([R * np.cos(th), R * np.sin(th)], -1)
-    vel = np.stack([-v * np.sin(th), v * np.cos(th)], -1)
+    pos = planar(np.stack([R * np.cos(th), R * np.sin(th)], -1))
+    vel = planar(np.stack([-v * np.sin(th), v * np.cos(th)], -1))
     return pos, vel
 
 
@@ -775,6 +805,8 @@ class Scenario:
     check_time: float = 0.0  # simulated time --verify runs (default: 3 show periods)
     self_gravitating: bool = False  # report the virial ratio
     softening_tolerance: float = 0.05  # max softening / periapsis of the bound pairs
+    inclination_tolerance: float = 1.0 * DEG  # max change of the bound pairs' inclinations...
+    precessing: tuple = ()  # ...except these secondaries', whose planes precess about tilted axes
     check: object = None  # extra --verify check: (initial, final) -> [(passed, message), ...]
     virial_prefix: str = ""  # ids of the subsystem whose virial ratio is reported
     color_mode: str = "Groups"  # the starting colour mode, one of COLOR_MODES
@@ -816,7 +848,7 @@ def view_box(half_width, half_height):
 
 def direct_accelerations(pos, mass, eps):
     """Plummer-softened accelerations by direct summation (what All Pairs computes)."""
-    acc = np.zeros((len(pos), 2))
+    acc = np.zeros(pos.shape)
     rows = max(1, 4_000_000 // len(pos))
     for i0 in range(0, len(pos), rows):
         t = np.arange(i0, min(i0 + rows, len(pos)))
@@ -836,8 +868,8 @@ def normalized_three_body(pos, vel, period, r_min, half_size, description, show_
     (the time unit is then 58 days). --verify checks they are back where they started after
     `periods_checked` periods."""
     t_unit = math.sqrt(AU ** 3 / (G * M_SUN))
-    bodies = Bodies.group("star-", M_SUN, np.asarray(pos, float) * AU,
-            np.asarray(vel, float) * AU / t_unit).in_com_frame()
+    bodies = Bodies.group("star-", M_SUN, planar(pos) * AU,
+            planar(vel) * AU / t_unit).in_com_frame()
     T = period * t_unit
 
     def periodic_check(init, final):
@@ -923,11 +955,12 @@ def maxwell_ring(rng, unstable):
     m = 2.298 * planet / n ** 3 * (12.0 if unstable else 0.25)
     eps = 1e-3 * r
     ang = 2 * math.pi * np.arange(n) / n
-    pos = np.concatenate([[[0.0, 0.0]], r * np.stack([np.cos(ang), np.sin(ang)], -1)])
+    pos = planar(np.concatenate([[[0.0, 0.0]], r * np.stack([np.cos(ang), np.sin(ang)], -1)]))
     mass = np.concatenate([[planet], np.full(n, m)])
     a_in = -(direct_accelerations(pos, mass, eps)[1:] * pos[1:]).sum(1) / r
     v = np.sqrt(r * a_in)
-    vel = np.concatenate([[[0.0, 0.0]], v[:, None] * np.stack([-np.sin(ang), np.cos(ang)], -1)])
+    tangent = np.stack([-np.sin(ang), np.cos(ang)], -1)
+    vel = planar(np.concatenate([[[0.0, 0.0]], v[:, None] * tangent]))
     pos[1:] *= 1 + 1e-6 * rng.standard_normal(n)[:, None]
     bodies = Bodies.concat(Bodies.single("Saturn", planet),
             Bodies.group("moonlet-", m, pos[1:], vel[1:])).in_com_frame()
@@ -940,7 +973,7 @@ def maxwell_ring(rng, unstable):
 
     def ring_check(init, final):
         rel = final.pos[1:] - final.pos[final.index("Saturn")]
-        spread = float(np.std(np.hypot(*rel.T)) / r)
+        spread = float(np.std(np.linalg.norm(rel, axis=1)) / r)
         if unstable:
             return [(spread > 0.02, f"the ring broke up (radial spread {spread:.1%} of r)")]
         return [(spread < 1e-3, f"the ring stayed circular (radial spread {spread:.1e} of r)")]
@@ -991,80 +1024,194 @@ def trappist_longitudes(rng):
     return lam
 
 
-# J2000 Keplerian elements (Standish, JPL "Approximate Positions of the Planets"):
-# a [AU], e, mean longitude L [deg], longitude of perihelion varpi [deg]; projected on the ecliptic
-PLANET_ELEMENTS = {
-    "Mercury": (0.38709927, 0.20563593, 252.25032350, 77.45779628),
-    "Venus": (0.72333566, 0.00677672, 181.97909950, 131.60246718),
-    "Earth": (1.00000261, 0.01671123, 100.46457166, 102.93768193),
-    "Mars": (1.52371034, 0.09339410, -4.55343205, -23.94362959),
-    "Jupiter": (5.20288700, 0.04838624, 34.39644051, 14.72847983),
-    "Saturn": (9.53667594, 0.05386179, 49.95424423, 92.59887831),
-    "Uranus": (19.18916464, 0.04725744, 313.23810451, 170.95427630),
-    "Neptune": (30.06992276, 0.00859048, -55.12002969, 44.96476227),
-    "Pluto": (39.48211675, 0.24882730, 238.92903833, 224.06891629),
-}
 # GM [km^3/s^2] of the bodies alone (JPL DE440 / satellite ephemerides)
 PLANET_GM = {"Mercury": 22031.868551, "Venus": 324858.592, "Earth": 398600.435507,
         "Mars": 42828.375816, "Jupiter": 126686531.9, "Saturn": 37931206.234,
         "Uranus": 5793951.256, "Neptune": 6835099.97, "Pluto": 869.326}
-# Moons: name, a [km], e, GM [km^3/s^2], retrograde
+# Major moons: name, GM [km^3/s^2]
 MOONS = {
-    "Earth": [("Moon", 384399, 0.0549, 4902.800118, False)],
-    "Mars": [("Phobos", 9376, 0.0151, 7.087e-4, False), ("Deimos", 23463.2, 0.00033, 9.615e-5,
-            False)],
-    "Jupiter": [("Io", 421700, 0.0041, 5959.916, False), ("Europa", 671034, 0.0094, 3202.739,
-            False), ("Ganymede", 1070412, 0.0013, 9887.834, False),
-            ("Callisto", 1882709, 0.0074, 7179.289, False)],
-    "Saturn": [("Mimas", 185539, 0.0196, 2.5026, False), ("Enceladus", 237948, 0.0047, 7.2027,
-            False), ("Tethys", 294619, 0.0001, 41.2067, False), ("Dione", 377396, 0.0022,
-            73.1146, False), ("Rhea", 527108, 0.0013, 153.9426, False), ("Titan", 1221870,
-            0.0288, 8978.1382, False), ("Hyperion", 1481010, 0.1230, 0.3727, False),
-            ("Iapetus", 3560820, 0.0286, 120.5038, False)],
-    "Uranus": [("Miranda", 129390, 0.0013, 4.3, False), ("Ariel", 190900, 0.0012, 83.5, False),
-            ("Umbriel", 266000, 0.0039, 85.1, False), ("Titania", 435910, 0.0011, 226.9, False),
-            ("Oberon", 583520, 0.0014, 205.3, False)],
-    "Neptune": [("Proteus", 117647, 0.0005, 2.9, False), ("Triton", 354759, 0.000016, 1428.5,
-            True), ("Nereid", 5513818, 0.7507, 2.06, False)],
-    "Pluto": [("Charon", 19591, 0.0002, 106.1, False), ("Nix", 48694, 0.002, 0.003, False),
-            ("Hydra", 64738, 0.0059, 0.003, False)],
+    "Earth": [("Moon", 4902.800118)],
+    "Mars": [("Phobos", 7.087e-4), ("Deimos", 9.615e-5)],
+    "Jupiter": [("Io", 5959.916), ("Europa", 3202.739), ("Ganymede", 9887.834),
+            ("Callisto", 7179.289)],
+    "Saturn": [("Mimas", 2.5026), ("Enceladus", 7.2027), ("Tethys", 41.2067), ("Dione", 73.1146),
+            ("Rhea", 153.9426), ("Titan", 8978.1382), ("Hyperion", 0.3727), ("Iapetus", 120.5038)],
+    "Uranus": [("Miranda", 4.3), ("Ariel", 83.5), ("Umbriel", 85.1), ("Titania", 226.9),
+            ("Oberon", 205.3)],
+    "Neptune": [("Proteus", 2.9), ("Triton", 1428.5), ("Nereid", 2.06)],
+    "Pluto": [("Charon", 106.1), ("Nix", 0.003), ("Hydra", 0.003)],
 }
-# Smaller bodies: name, a [AU], e, varpi [deg], mean anomaly [deg], GM [km^3/s^2], retrograde
-MINOR_BODIES = [
-    ("Ceres", 2.7675, 0.0758, 153.9, 95.99, 62.6284, False),
-    ("Vesta", 2.3615, 0.0887, 254.2, 205.5, 17.288, False),
-    ("Pallas", 2.7720, 0.2302, 283.8, 78.2, 13.665, False),
-    ("Hygiea", 3.1415, 0.1125, 312.3, 152.2, 5.78, False),
-    ("Eris", 67.86, 0.4361, 187.0, 205.99, 1108.0, False),
-    ("Haumea", 43.13, 0.1950, 361.4, 218.2, 267.0, False),
-    ("Makemake", 45.43, 0.1559, 377.5, 165.5, 207.0, False),
-    ("Halley", 17.834, 0.96714, 302.9, 66.4, 1.5e-5, True),  # perihelion 1986.1, P = 75.3 yr
-]
+# Smaller bodies around the Sun: name, GM [km^3/s^2]
+MINOR_BODIES = [("Ceres", 62.6284), ("Vesta", 17.288), ("Pallas", 13.665), ("Hygiea", 5.78),
+        ("Eris", 1108.0), ("Haumea", 267.0), ("Makemake", 207.0), ("Halley", 1.5e-5)]
+# Barycentric states at J2000 (2000-01-01 12:00 TDB) from JPL Horizons, as it gives them: x, y, z
+# [km] and vx, vy, vz [km/s], geometric, in the ecliptic and equinox of J2000. The Sun, Mercury,
+# Venus, the Earth and the Moon come from DE441, the other planets and their moons from the
+# satellite ephemerides (mar099, jup365, sat441l, ura184, nep098, plu060), the smaller bodies from
+# JPL's small-body solutions.
+HORIZONS_J2000 = {
+    "Sun": (-1.067706805380953e+06, -4.182752718194473e+05, 3.086181725476820e+04,
+            9.312571926520472e-03, -1.282475570794162e-02, -1.633507186350417e-04),
+    "Mercury": (-2.052943316123468e+07, -6.733155053534345e+07, -3.648992526494771e+06,
+            3.700430442920571e+01, -1.117724068132644e+01, -4.307791469376854e+00),
+    "Venus": (-1.085242008575715e+08, -5.303290247691983e+06, 6.166496116973171e+06,
+            1.391218601189967e+00, -3.515311993215464e+01, -5.602056890007159e-01),
+    "Earth": (-2.756674048281145e+07, 1.442790215207299e+08, 3.025066782881320e+04,
+            -2.978494749851088e+01, -5.482119695478543e+00, 1.843295986780902e-05),
+    "Moon": (-2.785834886699916e+07, 1.440040417790567e+08, 6.652186445580423e+04,
+            -2.914141610952193e+01, -6.213103678165645e+00, -1.148803177931867e-02),
+    "Mars": (2.069804338364610e+08, -2.425327899844669e+06, -5.125427142013255e+06,
+            1.171984975692608e+00, 2.628323978975472e+01, 5.221336722766505e-01),
+    "Phobos": (2.069784448585325e+08, -2.434615423505503e+06, -5.124868980585227e+06,
+            3.015167323354003e+00, 2.583872363434280e+01, -3.950596977855660e-01),
+    "Deimos": (2.069908002767496e+08, -2.445323238916890e+06, -5.131957686006251e+06,
+            2.212841442567695e+00, 2.698601012611341e+01, 2.246876228549333e-02),
+    "Vesta": (-2.035604580925851e+08, -2.507159566781117e+08, 3.217971520809936e+07,
+            1.667424583221878e+01, -1.283034252124403e+01, -1.637610525239374e+00),
+    "Ceres": (-3.570100653078774e+08, 1.185847423181716e+08, 6.929550944938743e+07,
+            -6.196623976346605e+00, -1.834193785984699e+01, 5.778897808380012e-01),
+    "Pallas": (-1.269002268927843e+08, 2.469776216933174e+08, -1.606207199720683e+08,
+            -2.031372264343589e+01, -7.149845766119767e+00, 6.609604435606539e+00),
+    "Hygiea": (-3.562223996255096e+08, -2.193653460776610e+08, -2.662278064219667e+07,
+            1.058803870658594e+01, -1.550819114673494e+01, 4.444283400610365e-01),
+    "Jupiter": (5.974999178516835e+08, 4.391864046763535e+08, -1.519599985573271e+07,
+            -7.900547720245487e+00, 1.114339277065934e+01, 1.307023308637314e-01),
+    "Io": (5.978996320880131e+08, 4.393156713273001e+08, -1.518533659965944e+07,
+            -1.329762943603226e+01, 2.767781485428385e+01, 6.361369510124106e-01),
+    "Europa": (5.969386733779361e+08, 4.388303916177421e+08, -1.521395395337191e+07,
+            -4.382528730111295e-01, -5.451079209270276e-01, -8.658590387681658e-02),
+    "Ganymede": (5.966785727568232e+08, 4.385010158520235e+08, -1.523055759308106e+07,
+            -9.129106216001031e-01, 2.805854102115390e+00, -9.964373840808893e-02),
+    "Callisto": (5.978249975823166e+08, 4.410386647100552e+08, -1.513124508933461e+07,
+            -1.597351999396830e+01, 1.262412188567395e+01, 7.226664683881800e-02),
+    "Saturn": (9.573176521103407e+08, 9.824380076875086e+08, -5.518211788150036e+07,
+            -7.421900386838120e+00, 6.723930997200832e+00, 1.775749426205731e-01),
+    "Mimas": (9.574586400575420e+08, 9.823303647529302e+08, -5.513771924556029e+07,
+            1.932475383719731e+00, 1.636549760012019e+01, -5.347198248001980e+00),
+    "Enceladus": (9.574793622076818e+08, 9.822786828743815e+08, -5.511433130811954e+07,
+            1.797308777381544e+00, 1.405222536401095e+01, -4.556888049911015e+00),
+    "Tethys": (9.575346858718075e+08, 9.822515666010807e+08, -5.511152688364375e+07,
+            1.788843969187832e-01, 1.389994346958447e+01, -4.246018352589184e+00),
+    "Dione": (9.575462007439398e+08, 9.821641921401753e+08, -5.506097613717985e+07,
+            5.099135006162827e-01, 1.183724554115513e+01, -3.272163261345546e+00),
+    "Rhea": (9.567928897326206e+08, 9.824365232041805e+08, -5.512747680152470e+07,
+            -6.990121492420046e+00, -7.822806889054050e-01, 4.090756412975376e+00),
+    "Titan": (9.563708491718918e+08, 9.832048757192092e+08, -5.548507786917704e+07,
+            -1.098324390619495e+01, 3.244904659561764e+00, 2.322752827158846e+00),
+    "Hyperion": (9.574887013973211e+08, 9.837123185806723e+08, -5.584150369995648e+07,
+            -1.243946986033790e+01, 8.051447472824137e+00, 3.213359361734192e-02),
+    "Iapetus": (9.544638788715684e+08, 9.804180793689809e+08, -5.413136096837211e+07,
+            -5.501123064904944e+00, 4.194523605963446e+00, 3.905260557993433e-01),
+    "Halley": (-2.601975309002679e+09, 2.539630317147503e+09, -1.133619799760787e+09,
+            -2.081535953084302e+00, 3.781248054610444e+00, -1.197014496231413e+00),
+    "Uranus": (2.157907112723417e+09, -2.055043811740037e+09, -3.559463949961483e+07,
+            4.646584677611653e+00, 4.614773473441427e+00, -4.308521888870875e-02),
+    "Miranda": (2.157802783191183e+09, -2.055039214042665e+09, -3.567169200946307e+07,
+            7.701598597639188e-01, 5.835485356307716e+00, 5.263428426550046e+00),
+    "Ariel": (2.158082790658941e+09, -2.055090515557974e+09, -3.565391294787478e+07,
+            2.818792393479228e+00, 4.296489550796622e+00, -5.221930778631120e+00),
+    "Umbriel": (2.158007123047136e+09, -2.055098837026488e+09, -3.583489456751120e+07,
+            4.293174044332977e-01, 5.279151266564238e+00, -1.929211558067879e+00),
+    "Titania": (2.157844005721660e+09, -2.055090252834458e+09, -3.602354596450913e+07,
+            1.121231511584747e+00, 5.447718453981893e+00, 3.765691211005295e-01),
+    "Oberon": (2.157346542763512e+09, -2.054939774843424e+09, -3.571910366672921e+07,
+            4.071335626358008e+00, 5.171015311004836e+00, 3.004565614431359e+00),
+    "Neptune": (2.513978816984908e+09, -3.739132842893970e+09, 1.906307876980734e+07,
+            4.474587918382480e+00, 3.063155143018190e+00, -1.664119952893173e-01),
+    "Proteus": (2.514024868778490e+09, -3.739226854058496e+09, 1.900936406831145e+07,
+            1.092253868954319e+01, 6.934375331453332e+00, -1.405677690943591e+00),
+    "Triton": (2.513773120510440e+09, -3.739008781370148e+09, 1.932407954379749e+07,
+            7.465025800860910e+00, 6.152588553367488e+00, 7.216234115668558e-01),
+    "Nereid": (2.514872581547115e+09, -3.729815065406111e+09, 1.974266553893638e+07,
+            4.028790953581838e+00, 2.934953120867395e+00, -2.006468525545914e-01),
+    "Pluto": (-1.478398629112175e+09, -4.182993142808315e+09, 8.752463426122555e+08,
+            5.269162848777873e+00, -2.669241590379465e+00, -1.250746334721010e+00),
+    "Charon": (-1.478405466833227e+09, -4.183007623407843e+09, 8.752350440563201e+08,
+            5.124836700905305e+00, -2.726180395165470e+00, -1.090460026696852e+00),
+    "Nix": (-1.478401820749566e+09, -4.182970965451414e+09, 8.752874529383302e+08,
+            5.357974519521176e+00, -2.588846571159435e+00, -1.276793714083390e+00),
+    "Hydra": (-1.478367218759039e+09, -4.182994103040323e+09, 8.751893357272640e+08,
+            5.186864200005295e+00, -2.772539468945078e+00, -1.272168785672603e+00),
+    "Haumea": (-6.881037003544247e+09, -7.664315221377339e+08, 3.348873030982962e+09,
+            8.351326925090388e-01, -3.583995304849442e+00, 6.370313659709166e-01),
+    "Makemake": (-6.520315272802880e+09, 1.716717655705926e+09, 3.727742863449289e+09,
+            -1.217917684042170e+00, -3.661265819867451e+00, 2.918646715216384e-01),
+    "Eris": (1.322238802964190e+10, 4.601996926502666e+09, -3.903634360560541e+09,
+            -3.431727170095862e-01, 1.676367939781095e+00, 1.504372209920839e+00),
+}
+# The planet systems' barycentres (DE441) at J2000, likewise
+BARYCENTRES_J2000 = {
+    "Earth": (-2.757028369509406e+07, 1.442756803561715e+08, 3.069138406456262e+04,
+            -2.977712821605761e+01, -5.491001578052183e+00, -1.213773110433358e-04),
+    "Mars": (2.069804338364514e+08, -2.425327900043258e+06, -5.125427142018680e+06,
+            1.171985008531777e+00, 2.628323978397636e+01, 5.221336559764609e-01),
+    "Jupiter": (5.974998767925479e+08, 4.391864532202049e+08, -1.519599883576381e+07,
+            -7.900525116640771e+00, 1.114330834163639e+01, 1.306993263541205e-01),
+    "Saturn": (9.573174174143425e+08, 9.824381819394076e+08, -5.518218567454088e+07,
+            -7.422709426014511e+00, 6.723088956951871e+00, 1.780864069576586e-01),
+    "Uranus": (2.157907312953845e+09, -2.055043522509252e+09, -3.559462760241723e+07,
+            4.646336807878125e+00, 4.614832825625936e+00, -4.305510952280978e-02),
+    "Neptune": (2.513978721723721e+09, -3.739132788548089e+09, 1.906313375764561e+07,
+            4.475214621751308e+00, 3.063802317434378e+00, -1.662267093013879e-01),
+    "Pluto": (-1.478399372814445e+09, -4.182994717884240e+09, 8.752451135691508e+08,
+            5.253463931238531e+00, -2.675435128625950e+00, -1.233311499541177e+00),
+}
 
 
-def solar_system_orbiters(rng, moons=True, minor=True):
-    """Planets (with their moons, or as single barycentre bodies) and minor bodies at J2000."""
-    sats = []
-    for name, (a, e, L, varpi) in PLANET_ELEMENTS.items():
-        moon_list = MOONS.get(name, [])
-        if moons:
-            subs = [Orbiter(m, mass_from_gm(gm), am * KM, em, rng.uniform(0, 2 * math.pi),
-                    rng.uniform(0, 2 * math.pi), retro) for m, am, em, gm, retro in moon_list]
-            if name == "Jupiter":  # Laplace resonance: L_Io - 3 L_Europa + 2 L_Ganymede = 180
-                io, eu, ga = subs[0], subs[1], subs[2]
-                lam_io = 3 * (eu.arg_periapsis + eu.mean_anomaly) - 2 * (
-                        ga.arg_periapsis + ga.mean_anomaly) + math.pi
-                io.mean_anomaly = lam_io - io.arg_periapsis
-            mass = mass_from_gm(PLANET_GM[name])
-        else:
-            subs = []
-            mass = mass_from_gm(PLANET_GM[name] + sum(gm for _, _, _, gm, _ in moon_list))
-        sats.append(Orbiter(name, mass, a * AU, e, varpi * DEG, (L - varpi) * DEG,
-                satellites=subs))
-    if minor:
-        for name, a, e, varpi, M, gm, retro in MINOR_BODIES:
-            sats.append(Orbiter(name, mass_from_gm(gm), a * AU, e, varpi * DEG, M * DEG, retro))
-    return sats
+def jacobi_pairs(b, primary, orbiters):
+    """The BoundPairs of `orbiters` (tuples of ids: an orbiter, then its satellites) around
+    `primary`, in the order given: Jacobi orbits as in build_system(), each around the barycentre
+    of the primary and the orbiters before it, with the semi-major axis and eccentricity they have
+    in state `b`."""
+    pairs, inner = [], (primary,)
+    for outer in orbiters:
+        mu = G * sum(b.mass[b.index(i)] for i in inner + outer)
+        a, e, _ = pair_elements(b, BoundPair(primary, outer[0], 0.0, 0.0, mu, inner, outer))
+        pairs.append(BoundPair(primary, outer[0], a, e, mu, inner, outer))
+        inner += outer
+    return pairs
+
+
+def solar_system_j2000(moons=True):
+    """The Sun, the planets with their moons (or without `moons` each planet system as one body at
+    its barycentre) and the smaller bodies at J2000 from JPL Horizons, in the barycentric frame,
+    with the bound pairs of every orbit: each moon around its planet and the moons inside it, each
+    planet system or smaller body around the Sun and the ones inside it, outwards by semi-major
+    axis. Each planet system is moved as a whole onto its DE441 barycentre: the satellite
+    ephemerides' planets stray from it by up to 364 km (Uranus), more than the moons' masses
+    allow."""
+    def bodies(names, gms):
+        s = np.array([HORIZONS_J2000[name] for name in names]) * KM  # [m, m/s]
+        return Bodies(np.array(names), np.array([mass_from_gm(gm) for gm in gms]), s[:, :3],
+                s[:, 3:])
+
+    def outwards(center, parts):  # by the semi-major axes of their orbits around `center`
+        def a(part):
+            (p, v), (q, u) = part.com(), center.com()
+            mu = G * (center.total_mass + part.total_mass)
+            return 1 / (2 / np.linalg.norm(p - q) - (v - u) @ (v - u) / mu)
+        return sorted(parts, key=a)
+
+    sun = Bodies.single("Sun", M_SUN, *np.split(np.array(HORIZONS_J2000["Sun"]) * KM, 2))
+    systems = []
+    for planet, gm in PLANET_GM.items():
+        main = bodies([planet], [gm])
+        system = Bodies.concat(main, *outwards(main, [bodies([moon], [moon_gm])
+                for moon, moon_gm in MOONS.get(planet, [])]))
+        if planet in BARYCENTRES_J2000:
+            p, v = system.com()
+            q, u = np.split(np.array(BARYCENTRES_J2000[planet]) * KM, 2)
+            system = system.moved(q - p, u - v)
+        systems.append(system if moons else Bodies.single(planet, system.total_mass,
+                *system.com()))
+    systems = outwards(sun, systems + [bodies([name], [gm]) for name, gm in MINOR_BODIES])
+    b = Bodies.concat(sun, *systems).in_com_frame()
+    pairs = []
+    for sun_pair, system in zip(jacobi_pairs(b, "Sun", [tuple(s.ids.tolist()) for s in systems]),
+            systems):
+        ids = system.ids.tolist()
+        pairs += [sun_pair] + jacobi_pairs(b, ids[0], [(moon,) for moon in ids[1:]])
+    return b, pairs
 
 
 # The planets' and the Sun's colours (their moons are white)
@@ -1077,20 +1224,30 @@ PLANET_STYLES = {name: style(color) for name, color in (("Sun", "#ffd27f"), ("Me
 @scenario("solar-system", "systems",
         "Sun, planets with 26 major moons, dwarf planets and Halley's comet at J2000")
 def solar_system(rng, scale):
-    bodies, pairs = build_system("Sun", M_SUN, solar_system_orbiters(rng))
-    a_jup = PLANET_ELEMENTS["Jupiter"][0] * AU
-    return Scenario(bodies, "The Solar System at J2000 (orbits projected onto the ecliptic): "
-            "Sun, eight planets with their major moons (Moon, Phobos, Deimos, the Galilean moons "
-            "in their Laplace resonance, Saturn's eight major moons, Uranus' five, Proteus, "
-            "retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, Vesta, "
-            "Pallas, Hygiea, Eris, Haumea, Makemake and retrograde Halley's comet. No softening, "
-            "and a timestep that resolves Phobos' 7.7 hour orbit.",
-            View(1.12 * a_jup), show_period=orbital_period(G * M_SUN, a_jup),
-            show_seconds=30, pairs=pairs, trails=3, check_time=2 * orbital_period(
-            G * M_SUN, a_jup), tips=["Right-drag around a planet to select it with its moons, "
-            "press F to follow it and C to centre it, then zoom in with the mouse wheel.",
-            "Slow time down (Left arrow) to watch the moons; the speed-up limit "
-            "(timestep_max_s) is set by Phobos."], styles=PLANET_STYLES)
+    bodies, pairs = solar_system_j2000()
+    a_jup = next(p.a for p in pairs if p.secondary == "Jupiter")
+    return Scenario(bodies, "The Solar System at J2000 from JPL Horizons' positions and "
+            "velocities: Sun, eight planets with their major moons (Moon, Phobos, Deimos, the "
+            "Galilean moons in their Laplace resonance, Saturn's eight major moons, Uranus' five, "
+            "Proteus, retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, "
+            "Vesta, Pallas, Hygiea, Eris, Haumea, Makemake and Halley's comet, at their real "
+            "inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, "
+            "Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, "
+            "tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour "
+            "orbit.", View(0.8 * a_jup, elevation=30),
+            show_period=orbital_period(G * M_SUN, a_jup), show_seconds=30, pairs=pairs,
+            trails=3, check_time=2 * orbital_period(G * M_SUN, a_jup),
+            tips=["Right-drag around a planet to select it with its moons, press F to follow it "
+                    "and C to centre it, then zoom in with the mouse wheel.",
+                    "Slow time down (Left arrow) to watch the moons; the speed-up limit "
+                    "(timestep_max_s) is set by Phobos.",
+                    "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
+                    "left-drag turns the view, T looks down on the ecliptic."],
+            styles=PLANET_STYLES,
+            # Without their planets' oblateness to hold them to the equators, Miranda's orbit
+            # precesses about the plane of Uranus' other moons, 4.4 degrees from its own, and
+            # Proteus' about Triton's, 22 degrees from its own: they tilt by degrees in decades
+            precessing=("Miranda", "Proteus"))
 
 
 @scenario("sgr-a-star", "systems",
@@ -1204,10 +1361,15 @@ def saturn_rings(rng, scale):
             ("Atlas", 137670, 0.0012, 6.6e15), ("Prometheus", 139380, 0.0022, 1.595e17),
             ("Pandora", 141720, 0.0042, 1.371e17), ("Epimetheus", 151422, 0.0098, 5.266e17),
             ("Janus", 151472, 0.0068, 1.8975e18)]
+    # The major moons: name, a [km], e
+    major = [("Mimas", 185539, 0.0196), ("Enceladus", 237948, 0.0047), ("Tethys", 294619, 0.0001),
+            ("Dione", 377396, 0.0022), ("Rhea", 527108, 0.0013), ("Titan", 1221870, 0.0288),
+            ("Hyperion", 1481010, 0.1230), ("Iapetus", 3560820, 0.0286)]
+    gm = dict(MOONS["Saturn"])
     moons = [Orbiter(n, m, a * KM, e, rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi))
             for n, a, e, m in small]
-    moons += [Orbiter(n, mass_from_gm(gm), a * KM, e, rng.uniform(0, 2 * math.pi),
-            rng.uniform(0, 2 * math.pi)) for n, a, e, gm, _ in MOONS["Saturn"]]
+    moons += [Orbiter(n, mass_from_gm(gm[n]), a * KM, e, rng.uniform(0, 2 * math.pi),
+            rng.uniform(0, 2 * math.pi)) for n, a, e in major]
     system, pairs = build_system("Saturn", saturn, moons)
     s = system.index("Saturn")
 
@@ -1238,10 +1400,10 @@ def saturn_rings(rng, scale):
     r = np.concatenate(radii) * KM
     th = rng.uniform(0, 2 * math.pi, len(r))
     v = np.sqrt(G * saturn / r)
-    ring = Bodies.group("ring-", 1e3, np.stack([r * np.cos(th), r * np.sin(th)], -1),
-            np.stack([-v * np.sin(th), v * np.cos(th)], -1))
+    ring = Bodies.group("ring-", 1e3, planar(np.stack([r * np.cos(th), r * np.sin(th)], -1)),
+            planar(np.stack([-v * np.sin(th), v * np.cos(th)], -1)))
     bodies = Bodies.concat(system, ring.moved(system.pos[s], system.vel[s])).in_com_frame()
-    mimas = MOONS["Saturn"][0][1] * KM
+    mimas = major[0][1] * KM
     return Scenario(bodies, f"Saturn with {n:,} ring particles (D, C, B and A rings, the "
             "Cassini Division, the Encke and Keeler gaps with Pan and Daphnis inside them, and "
             "the narrow F ring between its shepherds Prometheus and Pandora), co-orbital Janus "
@@ -1289,11 +1451,11 @@ def binary_black_hole(rng, scale):
 @scenario("solar-system-belts", "disks",
         "Planets plus the asteroid belt, Hildas, Trojans and Kuiper belt (50k bodies)")
 def solar_system_belts(rng, scale):
-    system, pairs = build_system("Sun", M_SUN, solar_system_orbiters(rng, moons=False))
+    system, pairs = solar_system_j2000(moons=False)
     sun = system.index("Sun")
     jup = system.index("Jupiter")
     nep = system.index("Neptune")
-    lam_of = lambda i: math.atan2(*(system.pos[i] - system.pos[sun])[::-1])
+    lam_of = lambda i: math.atan2(*(system.pos[i] - system.pos[sun])[1::-1])
     n = scaled(50_000, scale, 1000)
     counts = particle_counts(n, [0.55, 0.04, 0.09, 0.32])
     mu_sun = G * M_SUN
@@ -1321,7 +1483,7 @@ def solar_system_belts(rng, scale):
 
     # Jupiter Trojans: tadpole orbits around L4 (60 deg ahead of Jupiter) and L5 (60 behind)
     k = counts[2]
-    a_j = PLANET_ELEMENTS["Jupiter"][0] * AU
+    a_j = next(p.a for p in pairs if p.secondary == "Jupiter")
     a = a_j * (1 + 0.003 * rng.standard_normal(k))
     e = rng.uniform(0, 0.08, k)
     varpi = rng.uniform(0, 2 * math.pi, k)
@@ -1629,7 +1791,7 @@ def cosmic_web(rng, scale):
     x0, x = to_maclaurin(q), to_maclaurin(q + disp)
     vel = h0 * x + h0 * (x - x0)  # Hubble flow + growing-mode peculiar velocity
     n = len(x)
-    bodies = Bodies.group("p", mass / n, x, vel).in_com_frame()
+    bodies = Bodies.group("p", mass / n, planar(x), planar(vel)).in_com_frame()
     eps = 2.5 * r0 / k
     t_max = math.sqrt((a_max / 2) ** 3) / omega0 * (math.pi - math.acos(1 - 2 / a_max)
             + math.sin(math.acos(1 - 2 / a_max)))
@@ -1709,8 +1871,8 @@ def plan(sc):
     if not CAMERA_DISTANCE_RANGE[0] <= distance <= CAMERA_DISTANCE_RANGE[1]:
         raise ValueError(f"camera distance {distance:g} m outside {CAMERA_DISTANCE_RANGE}")
     camera = {"projection": "Perspective", "target_m": [float(x) for x in sc.view.target],
-            "distance_m": distance, "yaw_deg": sc.view.azimuth, "pitch_deg": sc.view.elevation,
-            "fov_deg": FOV_DEG}
+            "distance_m": distance, "yaw_deg": float(sc.view.azimuth),
+            "pitch_deg": float(sc.view.elevation), "fov_deg": FOV_DEG}
     return Plan(algorithm, round_sig(sc.theta, 3), ips, dt, dt_max,
             limiter, camera)
 
@@ -1799,8 +1961,8 @@ def validate_bodies(b):
     if len(np.unique(b.pos, axis=0)) != len(b):
         problems.append("coincident bodies (they wouldn't pull each other)")
     com_p, com_v = b.com()
-    if np.hypot(*com_p) > 1e-6 * np.abs(b.pos).max() or np.hypot(*com_v) > 1e-6 * np.abs(
-            b.vel).max():
+    p_max, v_max = np.abs(b.pos).max(), np.abs(b.vel).max()
+    if np.linalg.norm(com_p) > 1e-6 * p_max or np.linalg.norm(com_v) > 1e-6 * v_max:
         problems.append("not in the centre-of-mass frame (the system would drift off screen)")
     if problems:
         raise ValueError("invalid bodies: " + "; ".join(problems))
@@ -1809,30 +1971,23 @@ def validate_bodies(b):
 def write_csv(path, b):
     """Full round-trip precision up to 100k bodies, 10 significant digits above (positions then
     stay ~1e-10 of the system size, far below any softening length)."""
-    row = "{},{!r},{!r},{!r},{!r},{!r}\n"
+    row = "{},{!r},{!r},{!r},{!r},{!r},{!r},{!r}\n"
     if len(b) > 100_000:
-        row = "{},{!r},{:.10g},{:.10g},{:.10g},{:.10g}\n"
+        row = "{},{!r},{:.10g},{:.10g},{:.10g},{:.10g},{:.10g},{:.10g}\n"
     with open(path, "w") as f:
-        f.write("id,mass,x,y,vel_x,vel_y\n")
+        f.write("id,mass,x,y,z,vel_x,vel_y,vel_z\n")
         for i0 in range(0, len(b), 100_000):
             s = slice(i0, i0 + 100_000)
-            cols = (b.ids[s].tolist(), b.mass[s].tolist(), b.pos[s, 0].tolist(),
-                    b.pos[s, 1].tolist(), b.vel[s, 0].tolist(), b.vel[s, 1].tolist())
+            cols = (b.ids[s].tolist(), b.mass[s].tolist(), *b.pos[s].T.tolist(),
+                    *b.vel[s].T.tolist())
             f.write("".join(row.format(*r) for r in zip(*cols)))
 
 
 def read_csv(path):
-    """The simulator's output (id,mass,x,y,z,vel_x,vel_y,vel_z), or a planar universe
-    (id,mass,x,y,vel_x,vel_y). The scenarios are planar, so their output must stay at z = 0."""
-    with open(path) as f:
-        columns = f.readline().count(",") + 1
-    data = np.loadtxt(path, delimiter=",", skiprows=1, usecols=range(1, columns), ndmin=2)
+    """The simulator's output: id,mass,x,y,z,vel_x,vel_y,vel_z."""
+    data = np.loadtxt(path, delimiter=",", skiprows=1, usecols=range(1, 8), ndmin=2)
     ids = np.loadtxt(path, delimiter=",", skiprows=1, usecols=0, dtype=str, ndmin=1)
-    if columns == 8:
-        if data[:, [3, 6]].any():
-            raise ValueError(f"{path}: bodies left the plane z = 0")
-        data = data[:, [0, 1, 2, 4, 5]]
-    return Bodies(ids, data[:, 0], data[:, 1:3], data[:, 3:5])
+    return Bodies(ids, data[:, 0], data[:, 1:4], data[:, 4:7])
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1852,14 +2007,15 @@ def subsystem(b, prefix):
 
 def lagrangian_radii(b, fractions=(0.1, 0.5, 0.9)):
     com = b.com()[0]
-    r = np.hypot(*(b.pos - com).T)
+    r = np.linalg.norm(b.pos - com, axis=1)
     order = np.argsort(r)
     cum = np.cumsum(b.mass[order]) / b.total_mass
     return [float(r[order][np.searchsorted(cum, f)]) for f in fractions]
 
 
 def pair_elements(b, bp):
-    """Semi-major axis and eccentricity of a (Jacobi) BoundPair in state `b`."""
+    """Semi-major axis, eccentricity and inclination (to the x-y plane) of a (Jacobi) BoundPair in
+    state `b`; an unbound pair has an infinite semi-major axis and eccentricity."""
     def bary(names):
         idx = np.array([b.index(nm) for nm in names])
         m = b.mass[idx]
@@ -1870,12 +2026,23 @@ def pair_elements(b, bp):
     m_out, p_out, v_out = bary(bp.outer or (bp.secondary,))
     mu = G * (m_in + m_out)
     dr, dv = p_out - p_in, v_out - v_in
-    energy = 0.5 * dv @ dv - mu / math.hypot(*dr)
+    h = np.cross(dr, dv)
+    inclination = math.atan2(math.hypot(h[0], h[1]), h[2])
+    energy = 0.5 * dv @ dv - mu / np.linalg.norm(dr)
     if energy >= 0:
-        return math.inf, math.inf
+        return math.inf, math.inf, inclination
     a = -mu / (2 * energy)
-    h = dr[0] * dv[1] - dr[1] * dv[0]
-    return a, math.sqrt(max(0.0, 1 - h * h / (mu * a)))
+    return a, math.sqrt(max(0.0, 1 - h @ h / (mu * a))), inclination
+
+
+def angular_momentum(b):
+    """The total angular momentum about the barycentre, and its scale, the sum of m |r| |v| about
+    the barycentre, which unlike the total doesn't vanish in a system that moves (not even in an
+    expanding one, whose bodies move radially)."""
+    p, v = b.com()
+    r, u = b.pos - p, b.vel - v
+    scale = (b.mass * np.linalg.norm(r, axis=1) * np.linalg.norm(u, axis=1)).sum()
+    return (b.mass[:, None] * np.cross(r, u)).sum(0), float(scale)
 
 
 def verify(sc, p, cfg, csv_path, simulator, duration=None):
@@ -1931,23 +2098,35 @@ def compare(sc, final, p):
         label = f" of {sc.virial_prefix}*" if sc.virial_prefix else ""
         print(f"  info: 10/50/90% mass radii{label} " + ", ".join(
                 f"{fmt_dist(a)} -> {fmt_dist(b)}" for a, b in zip(r0, r1)))
-    worst, failed = 0.0, []
+    # Exact for All Pairs (pairwise central forces), up to the force errors for the trees
+    l0, scale = angular_momentum(init)
+    l1, _ = angular_momentum(final)
+    change = float(np.linalg.norm(l1 - l0)) / scale
+    tol = 1e-9 if p.algorithm == ALL_PAIRS else 1e-3
+    print(f"  {'ok' if change < tol else 'FAIL'}: total angular momentum changed by {change:.2e} "
+            f"of sum m |r| |v| (tolerance {tol:g})")
+    ok &= change < tol
+    worst, worst_tilt, failed, tilted = 0.0, 0.0, [], []
     for bp in sc.pairs:
-        a0, _ = pair_elements(init, bp)
-        a1, _ = pair_elements(final, bp)
-        change = abs(a1 / a0 - 1)
-        worst = max(worst, change)
+        a0, _, i0 = pair_elements(init, bp)
+        a1, _, i1 = pair_elements(final, bp)
+        change, tilt = abs(a1 / a0 - 1), abs(i1 - i0)
+        worst, worst_tilt = max(worst, change), max(worst_tilt, tilt)
         if not change < 0.1:
             failed.append(f"{bp.secondary} around {bp.primary} (a {fmt_dist(a0)} -> "
                     f"{fmt_dist(a1)})")
-    if sc.pairs:
-        if failed:
-            print(f"  FAIL: {len(failed)}/{len(sc.pairs)} bound pairs broke: " + "; ".join(
-                    failed[:8]))
-            ok = False
-        else:
-            print(f"  ok: all {len(sc.pairs)} bound pairs hold (largest semi-major axis change "
-                    f"{worst:.2%})")
+        elif not tilt < sc.inclination_tolerance and bp.secondary not in sc.precessing:
+            tilted.append(f"{bp.secondary} around {bp.primary} (i {i0 / DEG:.2f} -> "
+                    f"{i1 / DEG:.2f} deg)")
+    if failed:
+        print(f"  FAIL: {len(failed)}/{len(sc.pairs)} bound pairs broke: " + "; ".join(failed[:8]))
+    if tilted:
+        print(f"  FAIL: {len(tilted)}/{len(sc.pairs)} bound pairs tilted by "
+                f"{sc.inclination_tolerance / DEG:g} deg or more: " + "; ".join(tilted[:8]))
+    if sc.pairs and not failed and not tilted:
+        print(f"  ok: all {len(sc.pairs)} bound pairs hold (largest semi-major axis change "
+                f"{worst:.2%}, largest inclination change {worst_tilt / DEG:.2g} deg)")
+    ok &= not failed and not tilted
     for passed, message in (sc.check(init, final) if sc.check else []):
         print(f"  {'ok' if passed else 'FAIL'}: {message}")
         ok &= passed

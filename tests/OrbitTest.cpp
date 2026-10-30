@@ -28,6 +28,7 @@ constexpr double MU = G * 2e30;  // a star of 2e30 kg
 constexpr double PI = std::numbers::pi;
 constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double AU = 149'597'870'700;  // m
+constexpr double DEG = PI / 180.0;
 
 // The elements of a state that has them
 Orbit::Elements elements(Vec rel_pos, Vec rel_vel, double mu = MU) {
@@ -1329,21 +1330,24 @@ void test_dashes_chasing() {
     }
 }
 
-// A selection of committed Solar System bodies, treated as one body, and the generator's input
-// elements of its orbit
+// A selection of committed Solar System bodies, treated as one body, and the generator's elements
+// of its orbit
 struct Golden {
     std::vector<std::string> selection;
     std::string primary;  // "" for none
     uint32_t inner_count;
     double semi_major_axis;  // m
     double eccentricity;
-    double tolerance;        // relative on the semi-major axis, absolute on the eccentricity
+    double inclination;      // rad
+    double tolerance;        // relative on the semi-major axis, absolute on the rest
 };
 
-// Elements at t = 0 of the committed solar-system.csv, which the generator built around the
-// barycentre of each primary with its inner orbiters, like the attractors here. Halley's inner
-// bodies, counted by distance, include Uranus, which the generator orders by semi-major axis. The
-// file is planar: every orbit is in the x-y plane, Halley's and Triton's the other way round.
+// Elements at t = 0 of the committed solar-system.csv, JPL Horizons' states at J2000, as the
+// generator's bound pairs have them: around the barycentre of each primary with the orbiters inside
+// it by semi-major axis, like the attractors here, which count them by distance. Halley's inner
+// bodies by distance include Uranus and its moons; Ceres' and Uranus' differ by a body too light
+// to count. The x-y plane is the ecliptic: the Moon is inclined to it by 5 degrees, Pluto by 17,
+// Uranus' and Pluto's moons by 98 and 113, and Triton and Halley go round the other way.
 void test_golden(const char* csv_path) {
     const Bodies bodies = IO::parse_csv(csv_path, false);
     const Vec* const pos = bodies.pos_data();
@@ -1409,38 +1413,40 @@ void test_golden(const char* csv_path) {
     };
 
     const std::vector<Golden> golden = {
-            {{"Mercury"}, "Sun", 0, 0.38709927 * AU, 0.20563593, 1e-8},
-            {{"Venus"}, "Sun", 1, 0.72333566 * AU, 0.00677672, 1e-8},
-            {{"Earth", "Moon"}, "Sun", 2, 1.00000261 * AU, 0.01671123, 1e-8},
-            {{"Mars", "Phobos", "Deimos"}, "Sun", 4, 1.52371034 * AU, 0.09339410, 1e-8},
-            {{"Jupiter", "Io", "Europa", "Ganymede", "Callisto"}, "Sun", 11, 5.20288700 * AU,
-                    0.04838624, 1e-8},
+            {{"Mercury"}, "Sun", 0, 57'909'068'294.6, 0.2056302934, 7.00501430 * DEG, 1e-8},
+            {{"Venus"}, "Sun", 1, 108'208'129'545, 0.0067556366, 3.39458983 * DEG, 1e-8},
+            {{"Earth", "Moon"}, "Sun", 2, 149'596'812'967, 0.0166990470, 0.00011010 * DEG, 1e-8},
+            {{"Mars", "Phobos", "Deimos"}, "Sun", 4, 227'940'667'688, 0.0933197193,
+                    1.84987847 * DEG, 1e-8},
+            {{"Jupiter", "Io", "Europa", "Ganymede", "Callisto"}, "Sun", 11, 778'546'023'119,
+                    0.0487763062, 1.30463346 * DEG, 1e-8},
             {{"Saturn", "Mimas", "Enceladus", "Tethys", "Dione", "Rhea", "Titan", "Hyperion",
                      "Iapetus"},
-                    "Sun", 16, 9.53667594 * AU, 0.05386179, 1e-8},
+                    "Sun", 16, 1'426'518'048'166, 0.0528238205, 2.48583256 * DEG, 1e-8},
             {{"Uranus", "Miranda", "Ariel", "Umbriel", "Titania", "Oberon"}, "Sun", 25,
-                    19.18916464 * AU, 0.04725744, 1e-8},
-            {{"Neptune", "Proteus", "Triton", "Nereid"}, "Sun", 32, 30.06992276 * AU, 0.00859048,
-                    1e-8},
-            {{"Pluto", "Charon", "Nix", "Hydra"}, "Sun", 36, 39.48211675 * AU, 0.24882730, 1e-8},
-            {{"Moon"}, "Earth", 0, 384'399e3, 0.0549, 1e-8},
-            {{"Phobos"}, "Mars", 0, 9'376e3, 0.0151, 1e-8},
-            {{"Deimos"}, "Mars", 1, 23'463.2e3, 0.00033, 1e-8},
-            {{"Io"}, "Jupiter", 0, 421'700e3, 0.0041, 1e-8},
-            {{"Callisto"}, "Jupiter", 3, 1'882'709e3, 0.0074, 1e-8},
-            {{"Titan"}, "Saturn", 5, 1'221'870e3, 0.0288, 1e-8},
-            {{"Iapetus"}, "Saturn", 7, 3'560'820e3, 0.0286, 1e-8},
-            {{"Triton"}, "Neptune", 1, 354'759e3, 0.000016, 1e-8},
-            {{"Nereid"}, "Neptune", 2, 5'513'818e3, 0.7507, 1e-8},
-            {{"Charon"}, "Pluto", 0, 19'591e3, 0.0002, 1e-8},
-            {{"Nix"}, "Pluto", 1, 48'694e3, 0.002, 1e-8},
-            {{"Hydra"}, "Pluto", 2, 64'738e3, 0.0059, 1e-8},
-            {{"Ceres"}, "Sun", 9, 2.7675 * AU, 0.0758, 1e-8},
-            {{"Eris"}, "Sun", 42, 67.86 * AU, 0.4361, 1e-8},
-            {{"Halley"}, "Sun", 31, 17.834 * AU, 0.96714, 1e-4},
+                    2'871'576'713'443, 0.0470508902, 0.77220373 * DEG, 1e-8},
+            {{"Neptune", "Proteus", "Triton", "Nereid"}, "Sun", 32, 4'498'774'930'901,
+                    0.0086778670, 1.77020799 * DEG, 1e-8},
+            {{"Pluto", "Charon", "Nix", "Hydra"}, "Sun", 36, 5'907'233'032'384, 0.2489763396,
+                    17.14055929 * DEG, 1e-8},
+            {{"Moon"}, "Earth", 0, 381'874'524.850, 0.0631472168, 5.24027300 * DEG, 1e-8},
+            {{"Phobos"}, "Mars", 0, 9'378'610.12452, 0.0146984403, 26.05670196 * DEG, 1e-8},
+            {{"Deimos"}, "Mars", 1, 23'458'180.4920, 0.0003298804, 27.56936984 * DEG, 1e-8},
+            {{"Io"}, "Jupiter", 0, 422'036'431.484, 0.0047156889, 2.21261776 * DEG, 1e-8},
+            {{"Callisto"}, "Jupiter", 3, 1'882'852'288.84, 0.0074237198, 2.01691606 * DEG, 1e-8},
+            {{"Titan"}, "Saturn", 5, 1'221'929'721.82, 0.0286054806, 27.71833660 * DEG, 1e-8},
+            {{"Iapetus"}, "Saturn", 7, 3'561'197'573.69, 0.0283429347, 17.23866685 * DEG, 1e-8},
+            {{"Triton"}, "Neptune", 1, 354'765'524.338, 0.0001444357, 130.26140846 * DEG, 1e-8},
+            {{"Nereid"}, "Neptune", 2, 5'514'220'562.02, 0.7501102761, 5.06830521 * DEG, 1e-8},
+            {{"Charon"}, "Pluto", 0, 19'595'787.3765, 0.0001599642, 112.89080977 * DEG, 1e-8},
+            {{"Nix"}, "Pluto", 1, 49'205'973.4822, 0.0134539469, 112.88867065 * DEG, 1e-8},
+            {{"Hydra"}, "Pluto", 2, 65'355'197.2239, 0.0154335634, 112.70418040 * DEG, 1e-8},
+            {{"Ceres"}, "Sun", 9, 413'852'265'202, 0.0783550488, 10.58337415 * DEG, 1e-8},
+            {{"Eris"}, "Sun", 42, 10'147'991'943'734, 0.4384299849, 43.99285595 * DEG, 1e-8},
+            {{"Halley"}, "Sun", 31, 2'672'498'799'085, 0.9672688563, 162.24709631 * DEG, 1e-4},
             // Not merged with the Moon, whose primary is in the target
-            {{"Earth"}, "Sun", 2, 149'737'337'272.1, 0.0175941387, 1e-8},
-            {{"Sun"}, "", 0, 0.0, 0.0, 0.0}};
+            {{"Earth"}, "Sun", 2, 149'664'490'966, 0.0171153334, 0.00042455 * DEG, 1e-8},
+            {{"Sun"}, "", 0, 0.0, 0.0, 0.0, 0.0}};
 
     const auto check_row = [&bodies](const Golden& row, const Result& result) {
         if (row.primary.empty()) {
@@ -1454,19 +1460,18 @@ void test_golden(const char* csv_path) {
         }
         const Orbit::Elements& el = *result.elements;
         const std::string& id = row.selection.front();
-        const bool other_way = id == "Halley" || id == "Triton";
         const bool ok = bodies.id(result.attractor->primary) == row.primary
                         && result.attractor->inner_count == row.inner_count
                         && std::abs(el.semi_major_axis / row.semi_major_axis - 1.0)
                                    <= row.tolerance
                         && std::abs(el.eccentricity - row.eccentricity) <= row.tolerance
-                        && el.inclination == (other_way ? PI : 0.0) && !el.ascending_node
-                        && !el.argument_of_periapsis;
+                        && std::abs(el.inclination - row.inclination) <= row.tolerance
+                        && el.ascending_node && el.argument_of_periapsis;
         CHECK(ok);
         if (!ok) {
-            fmt::println("  {}: {} (+{} inner), a = {} m, e = {}, i = {} rad", id,
+            fmt::println("  {}: {} (+{} inner), a = {} m, e = {}, i = {} deg", id,
                     bodies.id(result.attractor->primary), result.attractor->inner_count,
-                    el.semi_major_axis, el.eccentricity, el.inclination);
+                    el.semi_major_axis, el.eccentricity, el.inclination / DEG);
         }
     };
     size_t body_rows = 0;
@@ -1493,9 +1498,9 @@ void test_golden(const char* csv_path) {
         const Result result = inspect(selection);
         return result.elements ? result.elements->time_to_periapsis : -1.0;
     };
-    CHECK_REL(time_to_periapsis({"Earth", "Moon"}), 216'797.18, 1e-6);
-    CHECK_REL(time_to_periapsis({"Moon"}), 434'288.51, 1e-6);
-    CHECK_REL(time_to_periapsis({"Nix"}), 1'654'764.06, 1e-6);
+    CHECK_REL(time_to_periapsis({"Earth", "Moon"}), 214'906.01, 1e-6);
+    CHECK_REL(time_to_periapsis({"Moon"}), 1'383'184.63, 1e-6);
+    CHECK_REL(time_to_periapsis({"Nix"}), 153'599.08, 1e-6);
     const auto angular_momentum = [&](const std::string& id) {
         const Result result = inspect({id});
         return result.elements ? result.elements->angular_momentum.z : 0.0;
@@ -1508,11 +1513,13 @@ void test_golden(const char* csv_path) {
     };
     CHECK(angular_momentum("Triton") < 0.0 && retrograde("Triton"));
     CHECK(angular_momentum("Earth") > 0.0 && !retrograde("Earth"));
-    CHECK(!retrograde("Moon") && !retrograde("Nereid") && !retrograde("Nix"));
+    CHECK(!retrograde("Moon") && !retrograde("Nereid"));
+    // More than 90 degrees from their planets' orbits, which their planets' equators are too
+    CHECK(retrograde("Nix") && retrograde("Ariel"));
     // Halley goes round the Sun, which has no primary, the other way than +z turns
     CHECK(angular_momentum("Halley") < 0.0 && retrograde("Halley"));
     // As the inspector shows them
-    for (const char* id : {"Triton", "Earth", "Moon", "Nereid", "Nix", "Halley"}) {
+    for (const char* id : {"Triton", "Earth", "Moon", "Nereid", "Nix", "Ariel", "Halley"}) {
         const auto orbit = body_orbit(id);
         CHECK(orbit && orbit->retrograde == retrograde(id));
     }
