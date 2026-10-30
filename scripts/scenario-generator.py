@@ -688,11 +688,16 @@ def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5):
     return pos, vel
 
 
-def circular_disk(rng, n, profile, v_of_r):
-    """Test-particle disk in the x-y plane on circular orbits with speed v_of_r(R)."""
+def circular_disk(rng, n, profile, v_of_r, inclination=0.0):
+    """Test-particle disk on circular orbits with speed v_of_r(R): in the x-y plane, or inclined to
+    it by a Rayleigh distribution of width `inclination` [rad] with random nodes, which makes the
+    disk's RMS thickness `inclination` times its radius."""
     R = profile.sample_radii(rng, n)
     th = rng.uniform(0, 2 * math.pi, n)
     v = v_of_r(R)
+    if inclination:
+        inc, node = rng.rayleigh(inclination, n), rng.uniform(0, 2 * math.pi, n)
+        return conic_state(R * v ** 2, R, 0.0, th, 0.0, inc, node)
     pos = planar(np.stack([R * np.cos(th), R * np.sin(th)], -1))
     vel = planar(np.stack([-v * np.sin(th), v * np.cos(th)], -1))
     return pos, vel
@@ -991,23 +996,30 @@ def maxwell_ring(rng, unstable):
         "Seven Earth-sized planets in a resonant chain around a red dwarf")
 def trappist_1(rng, scale):
     star = 0.0898 * M_SUN
-    # name, period [d], mass [M_earth], e   (Agol et al. 2021; e from Grimm et al. 2018)
-    planets = [("b", 1.510826, 1.374, 0.006), ("c", 2.421937, 1.308, 0.007),
-            ("d", 4.049219, 0.388, 0.008), ("e", 6.101013, 0.692, 0.005),
-            ("f", 9.207540, 1.039, 0.010), ("g", 12.352446, 1.321, 0.002),
-            ("h", 18.772866, 0.326, 0.006)]
+    # name, period [d], mass [M_earth], e, inclination to the sky [deg]   (Agol et al. 2021; e from
+    # Grimm et al. 2018)
+    planets = [("b", 1.510826, 1.374, 0.006, 89.728), ("c", 2.421937, 1.308, 0.007, 89.778),
+            ("d", 4.049219, 0.388, 0.008, 89.896), ("e", 6.101013, 0.692, 0.005, 89.793),
+            ("f", 9.207540, 1.039, 0.010, 89.740), ("g", 12.352446, 1.321, 0.002, 89.742),
+            ("h", 18.772866, 0.326, 0.006, 89.805)]
+    # The x-y plane is the planets' mean plane and the x axis their line of nodes on the sky, which
+    # transits don't measure: the nodes are aligned and the planets transit the same side of the
+    # star, as Agol et al. argue, so the orbits are within 0.17 degrees of each other.
+    mean_inclination = sum(planet[4] for planet in planets) / len(planets)
     # Mean longitudes satisfying the measured three-body Laplace angles (Luger et al. 2017)
     lam = trappist_longitudes(rng)
     sats = []
-    for (p, period, m_e, e), l in zip(planets, lam):
+    for (p, period, m_e, e, inclination), l in zip(planets, lam):
         m = m_e * M_EARTH
         a = (G * (star + m) * (period * DAY) ** 2 / (4 * math.pi ** 2)) ** (1 / 3)
         varpi = rng.uniform(0, 2 * math.pi)
-        sats.append(Orbiter(f"TRAPPIST-1{p}", m, a, e, varpi, l - varpi))
+        sats.append(Orbiter(f"TRAPPIST-1{p}", m, a, e, varpi, l - varpi,
+                (inclination - mean_inclination) * DEG))
     bodies, pairs = build_system("TRAPPIST-1", star, sats)
     a_h = sats[-1].a
     return Scenario(bodies, "TRAPPIST-1: seven roughly Earth-mass planets packed inside 0.07 AU, "
-            "locked in a chain of near-resonances (8:5, 5:3, 3:2, 3:2, 4:3, 3:2).",
+            "locked in a chain of near-resonances (8:5, 5:3, 3:2, 3:2, 4:3, 3:2), their orbits "
+            "within 0.17 degrees of each other, as their transits show.",
             View(1.15 * a_h), show_period=planets[-1][1] * DAY, show_seconds=12,
             pairs=pairs, trails=12, check_time=2000 * planets[-1][1] * DAY,
             tips=["The whole system would fit well inside Mercury's orbit."],
@@ -1255,36 +1267,71 @@ def solar_system(rng, scale):
 def sgr_a_star(rng, scale):
     m_bh = 4.297e6 * M_SUN  # GRAVITY Collaboration (2022)
     arcsec = 8277 * AU  # 1" at R0 = 8.277 kpc
-    # a ["], e (Gillessen et al. 2017; S2 orientation from GRAVITY 2018). Orientations and phases
-    # of the others are random: in 2D only a, e and the period matter for the picture.
-    stars = [("S2", 0.1255, 0.8839), ("S1", 0.595, 0.556), ("S4", 0.3570, 0.3905),
-            ("S6", 0.6574, 0.840), ("S8", 0.4047, 0.8031), ("S9", 0.2724, 0.644),
-            ("S12", 0.2987, 0.8883), ("S13", 0.2641, 0.4250), ("S14", 0.2863, 0.9761),
-            ("S17", 0.3559, 0.397), ("S18", 0.2379, 0.471), ("S19", 0.520, 0.750),
-            ("S21", 0.2190, 0.764), ("S22", 1.31, 0.449), ("S23", 0.253, 0.56),
-            ("S24", 0.944, 0.897), ("S29", 0.428, 0.728), ("S31", 0.449, 0.5497),
-            ("S33", 0.657, 0.608), ("S38", 0.1416, 0.8201), ("S39", 0.370, 0.9236),
-            ("S42", 0.95, 0.567), ("S54", 1.20, 0.893), ("S55", 0.1078, 0.7209),
-            ("S60", 0.3877, 0.7179), ("S66", 1.502, 0.128), ("S67", 1.126, 0.293),
-            ("S71", 0.973, 0.899), ("S83", 2.785, 0.365), ("S85", 4.6, 0.78),
-            ("S87", 2.74, 0.224), ("S89", 1.081, 0.639), ("S91", 1.917, 0.303),
-            ("S96", 1.499, 0.174), ("S97", 2.32, 0.35), ("S145", 1.1, 0.5),
-            ("S175", 0.414, 0.9867)]
+    m_star = 10 * M_SUN
+    epoch = 2010.0
+    # a ["], e, inclination, ascending node, argument of periapsis [deg] and periapsis time [yr] as
+    # astrometry gives them: the node's position angle on the sky from north through east, at
+    # which the star moves away from us, inclinations above 90 degrees clockwise on the sky
+    # (Gillessen et al. 2017; S2, S29, S38 and S55 from GRAVITY 2022, fitted with the mass and the
+    # distance above)
+    stars = [("S2", 0.12495, 0.88441, 134.70, 228.19, 66.25, 2018.3789),
+            ("S1", 0.595, 0.556, 119.14, 342.04, 122.3, 2001.80),
+            ("S4", 0.3570, 0.3905, 80.33, 258.84, 290.8, 1957.4),
+            ("S6", 0.6574, 0.8400, 87.24, 85.07, 116.23, 2108.61),
+            ("S8", 0.4047, 0.8031, 74.37, 315.43, 346.70, 1983.64),
+            ("S9", 0.2724, 0.644, 82.41, 156.60, 150.6, 1976.71),
+            ("S12", 0.2987, 0.8883, 33.56, 230.1, 317.9, 1995.59),
+            ("S13", 0.2641, 0.4250, 24.70, 74.5, 245.2, 2004.86),
+            ("S14", 0.2863, 0.9761, 100.59, 226.38, 334.59, 2000.12),
+            ("S17", 0.3559, 0.397, 96.83, 191.62, 326.0, 1991.19),
+            ("S18", 0.2379, 0.471, 110.67, 49.11, 349.46, 1993.86),
+            ("S19", 0.520, 0.750, 71.96, 344.60, 155.2, 2005.39),
+            ("S21", 0.2190, 0.764, 58.8, 259.64, 166.4, 2027.40),
+            ("S22", 1.31, 0.449, 105.76, 291.7, 95, 1996.9),
+            ("S23", 0.253, 0.56, 48.0, 249, 39.0, 2024.7),
+            ("S24", 0.944, 0.8970, 103.67, 7.93, 290, 2024.50),
+            ("S29", 0.3975, 0.9693, 144.37, 7.00, 205.79, 2021.4104),
+            ("S31", 0.449, 0.5497, 109.03, 137.16, 308.0, 2018.07),
+            ("S33", 0.657, 0.608, 60.5, 100.1, 303.7, 1928),
+            ("S38", 0.14254, 0.8145, 166.65, 109.45, 27.17, 2022.7044),
+            ("S39", 0.370, 0.9236, 89.36, 159.03, 23.3, 2000.06),
+            ("S42", 0.95, 0.567, 67.16, 196.14, 35.8, 2008.24),
+            ("S54", 1.20, 0.893, 62.2, 288.35, 140.8, 2004.46),
+            ("S55", 0.10440, 0.7267, 158.52, 314.94, 322.78, 2021.6940),
+            ("S60", 0.3877, 0.7179, 126.87, 170.54, 29.37, 2023.89),
+            ("S66", 1.502, 0.128, 128.5, 92.3, 134, 1771),
+            ("S67", 1.126, 0.293, 136.0, 96.5, 213.5, 1705),
+            ("S71", 0.973, 0.899, 74.0, 35.16, 337.8, 1695),
+            ("S83", 1.49, 0.365, 127.2, 87.7, 203.6, 2046.8),
+            ("S85", 4.6, 0.78, 84.78, 107.36, 156.3, 1930.2),
+            ("S87", 2.74, 0.224, 119.54, 106.32, 336.1, 611),
+            ("S89", 1.081, 0.639, 87.61, 238.99, 126.4, 1783),
+            ("S91", 1.917, 0.303, 114.49, 105.35, 356.4, 1108),
+            ("S96", 1.499, 0.174, 126.36, 115.66, 233.6, 1646),
+            ("S97", 2.32, 0.35, 113.0, 113.2, 28, 2132),
+            ("S145", 1.12, 0.50, 83.7, 263.92, 185, 1808),
+            ("S175", 0.414, 0.9867, 88.53, 326.83, 68.52, 2009.51)]
     sats = []
-    for name, a, e in stars:
-        if name == "S2":  # periapsis 2018.38, P = 16.05 yr -> shown at epoch 2010.0
-            argp, M = (66.13 + 227.85) * DEG, 2 * math.pi * (2010.0 - 2018.38) / 16.05
-        else:
-            argp, M = rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi)
-        sats.append(Orbiter(name, 10 * M_SUN, a * arcsec, e, argp, M))
+    for name, a, e, inclination, node, argp, t_p in stars:
+        period = orbital_period(G * (m_bh + m_star), a * arcsec)
+        # In the right-handed frame of x towards east, y north and z away from Earth
+        sats.append(Orbiter(name, m_star, a * arcsec, e, argp * DEG,
+                2 * math.pi * (epoch - t_p) * YEAR / period, (180 - inclination) * DEG,
+                (90 - node) * DEG))
     bodies, pairs = build_system("Sgr A*", m_bh, sats)
     s2 = stars[0][1] * arcsec
-    return Scenario(bodies, "37 S-stars around Sagittarius A* (4.3 million solar masses), with "
-            "semi-major axes and eccentricities from Gillessen et al. (2017). S2 reaches 7650 "
-            "km/s at periapsis; S175 and S14 dive within ~50 AU. Newtonian (no relativistic "
-            "precession).", View(2.6 * s2), show_period=orbital_period(G * m_bh, s2),
+    return Scenario(bodies, "37 S-stars around Sagittarius A* (4.3 million solar masses) from "
+            "2010.0 on, on their measured orbits (Gillessen et al. 2017; S2, S29, S38 and S55 "
+            "from the GRAVITY Collaboration 2022). The view is the sky seen from Earth, north up "
+            "and east left, with the line of sight along z. S2 passes 120 AU from the black hole "
+            "at 7,750 km/s in May 2018 and S29 101 AU at 8,600 km/s in 2021; S175 and S14 dive "
+            "within ~50 AU. Newtonian (no relativistic precession).",
+            View(2.6 * s2, elevation=-90, azimuth=90), show_period=orbital_period(G * m_bh, s2),
             show_seconds=12, pairs=pairs, trails=10, check_time=4 * orbital_period(G * m_bh, s2),
-            tips=["Zoom out to see the outer S-stars (periods up to ~3500 years)."],
+            tips=["Press V twice for the Doppler colours, the stars' radial velocities as seen "
+                    "from Earth: S2 swings from 4,000 km/s away from us to 2,000 towards us as "
+                    "it rounds the black hole.",
+                    "Zoom out to see the outer S-stars (periods up to ~3600 years)."],
             styles={"S": style("#a8c4ff")})  # young blue stars
 
 
@@ -1295,31 +1342,41 @@ def kepler_16(rng, scale):
     p_bin, e_bin = 41.079220 * DAY, 0.15944
     mu_bin = G * (m_a + m_b)
     a_bin = (mu_bin * p_bin ** 2 / (4 * math.pi ** 2)) ** (1 / 3)
+    # The binary's orbit is in the x-y plane, the x axis its line of nodes on the sky
     stars, pairs = build_system("Kepler-16A", m_a, [Orbiter("Kepler-16B", m_b, a_bin, e_bin,
             263.464 * DEG, rng.uniform(0, 2 * math.pi))])
     m_p = 0.333 * M_JUPITER
     p_planet = 228.776 * DAY
     a_p = (G * (m_a + m_b + m_p) * p_planet ** 2 / (4 * math.pi ** 2)) ** (1 / 3)
-    r, v = orbit_state(G * (m_a + m_b + m_p), a_p, 0.0069, 318.0 * DEG, rng.uniform(0, 2 * math.pi))
+    # The planet's orbit is turned about the x axis by its inclination to the sky (90.0322 degrees)
+    # less the binary's (90.3401); their nodes on the sky are 0.003 +- 0.013 degrees apart
+    r, v = orbit_state(G * (m_a + m_b + m_p), a_p, 0.0069, 318.0 * DEG, rng.uniform(0, 2 * math.pi),
+            (90.0322 - 90.3401) * DEG)
     planet = Bodies.single("Kepler-16b", m_p, r, v)
-    # Test-particle ring from inside the stability limit (~2.9 a_bin) outwards. Circular speeds
-    # include the binary's time-averaged quadrupole.
+    # Test-particle ring from inside the stability limit (~2.9 a_bin) outwards, as thick as debris
+    # disks are (inclinations of 1-3 degrees). Circular speeds include the binary's time-averaged
+    # quadrupole.
     n = scaled(1500, scale, 10)
     ring = PowerLawDisk(1.0, 1.0, 1.5 * a_bin, 7.0 * a_bin)
     q_coef = m_a * m_b / (m_a + m_b) ** 2 * (1 + 1.5 * e_bin ** 2)
     pos, vel = circular_disk(rng, n, ring, lambda R: np.sqrt(mu_bin / R * (1 + 0.75 * q_coef * (
-            a_bin / R) ** 2)))
+            a_bin / R) ** 2)), inclination=1.5 * DEG)
     debris = Bodies.group("debris-", 1e10, pos, vel)
     bodies = Bodies.concat(stars, planet, debris).in_com_frame()
     pairs.append(BoundPair("Kepler-16AB", "Kepler-16b", a_p, 0.0069, G * (m_a + m_b + m_p),
             ("Kepler-16A", "Kepler-16B")))
+    # Beyond the planet's chaotic zone (out to ~3.6 a_bin) the debris stays on its orbits
+    outer = lambda b: np.flatnonzero(np.char.startswith(b.ids, "debris-")
+            & (np.linalg.norm(b.pos, axis=1) > 4 * a_bin))
     return Scenario(bodies, "Kepler-16, the first known circumbinary planet: an orange and a red "
-            "dwarf on a 41-day eccentric orbit, Saturn-mass Kepler-16b at 0.70 AU, and a ring of "
-            f"{n} massless debris particles from 1.5 to 7 binary separations. Debris inside the "
-            "stability limit (~2.9 a_bin = 0.65 AU, right where the planet sits) is stirred into "
-            "chaos and cleared within a few dozen binary orbits.", View(1.75 * AU),
-            show_period=p_bin, show_seconds=2.5, softening=0.005 * AU,
+            "dwarf on a 41-day eccentric orbit, Saturn-mass Kepler-16b at 0.70 AU in an orbit "
+            f"0.3 degrees from theirs, and a ring of {n} massless debris particles from 1.5 to 7 "
+            "binary separations, inclined by 1-3 degrees. Debris inside the stability limit (~2.9 "
+            "a_bin = 0.65 AU, right where the planet sits) is stirred into chaos and cleared "
+            "within a few dozen binary orbits.",
+            View(1.75 * AU), show_period=p_bin, show_seconds=2.5, softening=0.005 * AU,
             pairs=pairs, trails=1.0, theta=0.6, check_time=40 * p_bin,
+            check=bound_fraction_check("outer debris", outer, ("Kepler-16A", "Kepler-16B")),
             tips=["The two stars and the planet are the bodies that never leave the centre."],
             styles={"debris": style("#c8b89a"), "Kepler-16A": style("#ffd9a0"),
                     "Kepler-16B": style("#ff9f6a")})
@@ -1328,23 +1385,26 @@ def kepler_16(rng, scale):
 # ------------------------------------------------------------------------------------------------
 # Scenarios: rings and disks (test particles around massive bodies, Barnes-Hut GPU)
 # ------------------------------------------------------------------------------------------------
-def bound_fraction_check(label, idx_of, center_name, a_tolerance=0.1, required=0.98):
-    """--verify check: the share of particles still orbiting `center_name` with a similar
-    semi-major axis."""
+def bound_fraction_check(label, idx_of, center, a_tolerance=0.1, required=0.98):
+    """--verify check: the share of particles still orbiting `center` (a body's id, or a tuple of
+    ids for their barycentre) with a similar semi-major axis."""
+    names = center if isinstance(center, tuple) else (center,)
 
     def check(init, final):
-        c = final.index(center_name)
         idx = idx_of(init)
 
         def axes(b):
-            mu = G * (b.mass[c] + b.mass[idx])
-            dr, dv = b.pos[idx] - b.pos[c], b.vel[idx] - b.vel[c]
-            energy = 0.5 * (dv ** 2).sum(1) - mu / np.hypot(*dr.T)
+            c = [b.index(name) for name in names]
+            m = b.mass[c].sum()
+            mu = G * (m + b.mass[idx])
+            dr = b.pos[idx] - b.mass[c] @ b.pos[c] / m
+            dv = b.vel[idx] - b.mass[c] @ b.vel[c] / m
+            energy = 0.5 * (dv ** 2).sum(1) - mu / np.linalg.norm(dr, axis=1)
             return np.where(energy < 0, -mu / (2 * np.minimum(energy, -1e-300)), np.inf)
 
         kept = np.mean(np.abs(axes(final) / axes(init) - 1) < a_tolerance)
-        return [(kept >= required, f"{kept:.2%} of the {label} still orbit {center_name} within "
-                f"{a_tolerance:.0%} of their semi-major axis (required {required:.1%})")]
+        return [(kept >= required, f"{kept:.2%} of the {label} still orbit {'+'.join(names)} "
+                f"within {a_tolerance:.0%} of their semi-major axis (required {required:.1%})")]
 
     return check
 
@@ -2110,12 +2170,13 @@ def compare(sc, final, p):
     for bp in sc.pairs:
         a0, _, i0 = pair_elements(init, bp)
         a1, _, i1 = pair_elements(final, bp)
-        change, tilt = abs(a1 / a0 - 1), abs(i1 - i0)
+        change = abs(a1 / a0 - 1)
+        tilt = 0.0 if bp.secondary in sc.precessing else abs(i1 - i0)
         worst, worst_tilt = max(worst, change), max(worst_tilt, tilt)
         if not change < 0.1:
             failed.append(f"{bp.secondary} around {bp.primary} (a {fmt_dist(a0)} -> "
                     f"{fmt_dist(a1)})")
-        elif not tilt < sc.inclination_tolerance and bp.secondary not in sc.precessing:
+        elif not tilt < sc.inclination_tolerance:
             tilted.append(f"{bp.secondary} around {bp.primary} (i {i0 / DEG:.2f} -> "
                     f"{i1 / DEG:.2f} deg)")
     if failed:
@@ -2124,8 +2185,9 @@ def compare(sc, final, p):
         print(f"  FAIL: {len(tilted)}/{len(sc.pairs)} bound pairs tilted by "
                 f"{sc.inclination_tolerance / DEG:g} deg or more: " + "; ".join(tilted[:8]))
     if sc.pairs and not failed and not tilted:
+        unchecked = f", not checked for {' and '.join(sc.precessing)}" if sc.precessing else ""
         print(f"  ok: all {len(sc.pairs)} bound pairs hold (largest semi-major axis change "
-                f"{worst:.2%}, largest inclination change {worst_tilt / DEG:.2g} deg)")
+                f"{worst:.2%}, largest inclination change {worst_tilt / DEG:.2g} deg{unchecked})")
     ok &= not failed and not tilted
     for passed, message in (sc.check(init, final) if sc.check else []):
         print(f"  {'ok' if passed else 'FAIL'}: {message}")

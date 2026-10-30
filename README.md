@@ -273,8 +273,8 @@ pressing.
 | `maxwell-ring-stable`     |     37 | 36 moonlets sharing one circular orbit, light enough to stay stable  |
 | `maxwell-ring-unstable`   |     37 | The same ring with heavier moonlets, which breaks up into clumps     |
 | `trappist-1`              |      8 | Seven Earth-sized planets in a resonant chain around a red dwarf     |
-| `solar-system`            |     44 | The Sun, planets, 26 major moons, dwarf planets and Halley's comet  |
-| `sgr-a-star`              |     38 | The S-stars whipping around the Milky Way's central black hole       |
+| `solar-system`            |     44 | The Sun, planets, 26 major moons, dwarf planets and Halley's comet, where JPL puts them |
+| `sgr-a-star`              |     38 | The S-stars on their measured orbits around the Milky Way's central black hole, seen from Earth |
 | `kepler-16`               |   1.5k | A planet and a debris ring around a pair of suns (a real "Tatooine") |
 | `saturn-rings`            |   250k | Saturn's rings with their gaps, shepherd moons and major moons       |
 | `binary-black-hole`       |   100k | Two supermassive black holes clearing a cavity in a disk             |
@@ -349,8 +349,9 @@ tells them apart, and every line must have as many columns. Columns are read by 
 header names don't matter, and `id` is any label. Ids must be unique and values finite. Masses can
 be zero: massless bodies feel gravity but don't pull anything. The final state is always written
 in the 3D format. Positions are in a z-up frame whose x-y plane is the scenario's reference plane
-(the ecliptic for the Solar System): the generated scenarios start looking at it from above, most
-of them straight down from +z.
+(the ecliptic for the Solar System, the sky for the S-stars): the generated scenarios start with
+a view that suits them, most of them straight down from +z, the Solar System from 30 degrees above
+the ecliptic and the S-stars from Earth.
 
 ## Good to know
 
