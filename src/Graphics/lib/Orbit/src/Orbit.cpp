@@ -21,6 +21,9 @@ constexpr double EQUATORIAL_SINE = 1e-12;
 // Lengths along an orbit beyond this many pixels can't place dashes to the pixel in double
 // precision: past it, dashes start wherever a visible stretch of the orbit does
 constexpr double MAX_ANCHORED_ARC_PX = 1e14;
+// Where chords are this many times longer on screen for their length along the orbit than the
+// least since it was last measured, the length along the orbit is measured anew
+constexpr double REMEASURE_SPREAD = 4.0;
 
 using Point = sf::Vector2<double>;  // a window position [px]
 
@@ -351,30 +354,21 @@ private:
 
     // Keeps the chord c0..c1 of the arc nu0..nu1, whose midpoint is at c_mid, cut at the near
     // plane unless the arc is in front of it, and clipped to the window, with how far along the
-    // orbit its ends are: on from the chord before it if they meet, else measured from the
-    // periapsis. The arc's length comes from the chords to its midpoint and between its ends
-    // (Richardson's extrapolation, exact to the fourth order), so that dashes keep their places
-    // to a fraction of a pixel however the window cuts the orbit into stretches.
+    // orbit its ends are (along()). The arc's length comes from the chords to its midpoint and
+    // between its ends (Richardson's extrapolation, exact to the fourth order), so that dashes
+    // keep their places to a fraction of a pixel however the window cuts the orbit into
+    // stretches.
     void keep(double nu0, double nu1, Orbit::Vec c0, Orbit::Vec c_mid, Orbit::Vec c1,
             bool in_front) {
-        const double reference_scale = projection.reference_scale;
-        if (nu0 != last_nu1) {
-            arc_end_px = Orbit::arc_length(el, nu0) * reference_scale;
-            if (!(std::abs(arc_end_px) < MAX_ANCHORED_ARC_PX)) {
-                arc_end_px = 0.0;
-            }
-        }
-        last_nu1 = nu1;
-        const double arc_px = arc_end_px;
         const double length_px = (4.0 * ((c_mid - c0).length() + (c1 - c_mid).length())
                                          - (c1 - c0).length())
-                                 / 3.0 * reference_scale;
-        arc_end_px += length_px;
+                                 / 3.0 * projection.reference_scale;
         // The part s0..s1 of the chord in front of the near plane
         double s0 = 0.0, s1 = 1.0;
         if (!in_front) {
             const double near = projection.near_m;
             if (!(c0.z >= near || c1.z >= near)) {
+                along(nu0, nu1, length_px, 0.0);
                 return;
             }
             if (c0.z < near) {
@@ -386,6 +380,9 @@ private:
         }
         const Orbit::Vec a = c0 + s0 * (c1 - c0), b = c0 + s1 * (c1 - c0);
         const Point wa = window(a), wb = window(b);
+        const double seen_px = (s1 - s0) * length_px;
+        const double arc_px =
+                along(nu0, nu1, length_px, seen_px > 0.0 ? (wb - wa).length() / seen_px : 0.0);
         if (const auto clipped = clip(wa, wb, lo, hi)) {
             // Where the window cuts the chord, t0..t1 of it on screen: in perspective, the inverse
             // depth varies linearly between its ends on screen, and so does the fraction of the
@@ -404,6 +401,34 @@ private:
         }
     }
 
+    // How far along the orbit the chord nu0..nu1 starts, in pixels at the reference scale, the
+    // chord being `length_px` along it and `spread` times as long on screen (0 if unseen): on from
+    // the chord before it if they meet, else measured from the periapsis. The sums' errors add up
+    // most where arcs are long for their length on screen, like the far side of an orbit seen
+    // from close to it, where dashes are too dense to see: so where chords spread out
+    // REMEASURE_SPREAD times more than the least since the length was measured, it is measured
+    // anew (chasing a body along its orbit, the dashes near it were hundreds of pixels off).
+    double along(double nu0, double nu1, double length_px, double spread) {
+        const bool starts = nu0 != last_nu1;
+        if (starts || spread > REMEASURE_SPREAD * least_spread) {
+            const double measured_px = Orbit::arc_length(el, nu0) * projection.reference_scale;
+            if (std::abs(measured_px) < MAX_ANCHORED_ARC_PX) {
+                arc_end_px = measured_px;
+            }
+            else if (starts) {
+                arc_end_px = 0.0;
+            }
+            least_spread = spread;
+        }
+        else {
+            least_spread = std::min(least_spread, spread);
+        }
+        last_nu1 = nu1;
+        const double arc_px = arc_end_px;
+        arc_end_px += length_px;
+        return arc_px;
+    }
+
     const Orbit::Elements& el;
     const Projection& projection;
     const Frustum frustum;
@@ -414,6 +439,7 @@ private:
     const size_t max_size;
     double last_nu1 = std::numeric_limits<double>::quiet_NaN();  // where the last chord ended
     double arc_end_px = 0.0;                                     // and how far along the orbit
+    double least_spread = 0.0;                                   // since it was measured (along())
 };
 
 // Whether a body at `distance` from P (of mass `mass`) is inside P's sphere of influence, P being

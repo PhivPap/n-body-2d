@@ -1170,10 +1170,11 @@ void test_trace_oblique() {
             const auto segments = trace(el, projection);
             CHECK(segments.size() > 50 && segments.size() < 4000);
             check_errors(trace_errors(el, {}, projection, segments, 0.0, 2.0 * PI, 4000), 3000);
-            // One stretch around the orbit, from the periapsis
+            // One stretch around the orbit, from the periapsis, its length measured anew where it
+            // spreads out on screen
             CHECK(segments.front().arc_a_px == 0.0);
             for (size_t i = 1; i < segments.size(); i++) {
-                CHECK(segments[i].arc_a_px == segments[i - 1].arc_b_px);
+                CHECK_NEAR(segments[i].arc_a_px, segments[i - 1].arc_b_px, 1e-3);
             }
         }
     }
@@ -1283,6 +1284,47 @@ void test_dashes_turning() {
         CHECK(starts.size() > 20 && worst <= TOLERANCE_PX + 0.1);
         if (!(worst <= TOLERANCE_PX + 0.1)) {
             fmt::println("  dash starts {} px off", worst);
+        }
+    }
+}
+
+// Chasing a body along its orbit, 100 km from it and a tenth of a degree above the orbit's plane,
+// from behind it or looking back from ahead of it: from the far side, where dashes are too dense
+// to see, the orbit comes round to the body, where they spread out on screen. Each segment end
+// with dashes at least 2 px apart is where the orbit's point as far along it is.
+void test_dashes_chasing() {
+    using namespace Constants::Graphics;
+    const double period = static_cast<double>(ORBIT_DASH_PX) + ORBIT_GAP_PX;
+    const Orbit::Elements el = ellipse();
+    const double elevation = 0.1 * PI / 180.0;
+    for (const double nu : {2.5, 4.0}) {
+        for (const double along : {1.0, -1.0}) {
+            const Vec target = el.position_at(nu);
+            const Vec ahead = el.position_at(nu + along * 1e-6) - el.position_at(nu);
+            // From the target to the eye
+            const Vec back = -std::cos(elevation) * ahead / ahead.length()
+                             + std::sin(elevation) * Vec(0.0, 0.0, 1.0);
+            const Projection projection = camera_view(Projection::Kind::PERSPECTIVE, target, 1e5,
+                    std::atan2(back.y, back.x), std::asin(back.z));
+            const auto segments = trace(el, projection);
+            double worst = 0.0;
+            size_t visible = 0;
+            for (const Orbit::Segment& segment : segments) {
+                const double length = segment.arc_b_px - segment.arc_a_px;
+                if (!(period * (segment.b - segment.a).length() >= 2.0 * length)) {
+                    continue;
+                }
+                visible++;
+                for (const auto& [end, arc_px] : {std::pair(segment.a, segment.arc_a_px),
+                             std::pair(segment.b, segment.arc_b_px)}) {
+                    worst = std::max(worst,
+                            (window_at_length(el, {}, projection, arc_px) - Point(end)).length());
+                }
+            }
+            CHECK(visible > 0 && worst <= TOLERANCE_PX + 0.1);
+            if (!(worst <= TOLERANCE_PX + 0.1)) {
+                fmt::println("  chasing at {} ({}): dashes {} px off", nu, along, worst);
+            }
         }
     }
 }
@@ -1514,6 +1556,7 @@ int main(int argc, const char* argv[]) {
     test_trace_edge_on();
     test_trace_close_to_eye();
     test_dashes_turning();
+    test_dashes_chasing();
     if (argc > 1) {
         test_golden(argv[1]);
     }

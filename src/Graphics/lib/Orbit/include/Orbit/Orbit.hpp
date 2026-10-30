@@ -169,8 +169,9 @@ struct Segment {
 // The conic of `el` around `focus` as window-pixel segments through `projection`, in order along
 // the orbit from its periapsis (closed orbits) or its incoming end (open ones, out to extent()),
 // refined until the projected curve is within `tolerance_px` of its chords, and clipped to the
-// near plane and to the window grown by `margin_px`. Where a stretch of them starts, its length
-// along the orbit is arc_length(); along it, the arcs' lengths, from their chords, add up.
+// near plane and to the window grown by `margin_px`. Where a stretch of them starts, and where
+// they spread out on screen, their length along the orbit is arc_length(); along it, the arcs'
+// lengths, from their chords, add up.
 void trace(const Elements& el, Vec focus, const Projection& projection,
         sf::Vector2f window_size, std::vector<Segment>& out, double tolerance_px,
         double margin_px);
