@@ -32,13 +32,17 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     STEPS_PER_ORBIT steps per orbit and fine steps through every periapsis) caps the default
     timestep, which is otherwise picked so the scenario plays at a watchable speed. You can speed a
     scenario up at runtime (Right arrow) up to `timestep_max_s` without breaking its tight orbits.
-  * Opening angle (a cell's side over its distance, for both trees): 0.3 for self-gravitating
-    systems and 0.6 where one dominant body sets the forces (0.62 for the thick protoplanetary
-    disk, which gives it a razor-thin disk's force errors at 0.6). The trees are monopole-only:
-    their median force error is 0.45% at 0.3, 1.2% at 0.5 and 2.5% at 0.7 (100k-body spiral
-    galaxy), and these errors slowly puff up hot components. In galaxy-spiral the dark halo's
-    half-mass radius grows by an extra ~13% * theta^2 over two rotations (1.2% at 0.3, 3.4% at 0.5,
-    6.6% at 0.7), while a 3x smaller timestep changes nothing.
+  * Opening angle (a cell's side over its distance, for both trees): 0.3 for razor-thin
+    self-gravitating systems, 0.5-0.7 for 3D galaxies and 0.6 where one dominant body sets the
+    forces (0.62 for the thick protoplanetary disk, which gives it a razor-thin disk's force
+    errors at 0.6). The trees are monopole-only: in a razor-thin 100k-body spiral galaxy their
+    median force error is 0.45% at 0.3, 1.2% at 0.5 and 2.5% at 0.7, and these errors slowly puff
+    up hot components (the dark halo's half-mass radius grows by an extra ~13% * theta^2 over two
+    rotations, while a 3x smaller timestep changes nothing). A 3D galaxy's are far smaller at the
+    same theta, the more so the more its halo dominates: at 0.7 the 300k-body galaxy-spiral's
+    median is 0.43% (its 99th percentile 1.5%, the razor-thin version's 0.85% at 0.3), and its
+    halo's half-mass radius grows by 0.8% in two rotations (0.6% at 0.5); the disk-dominated
+    galaxy-barred's median is 1.1% at 0.7 and 0.46% at 0.5 (p99 1.0%, razor-thin 0.76%).
   * The simulator integrates with a fixed global timestep, so a scenario can only contain orbits
     whose periods are within a few orders of magnitude of each other (a moon around a planet inside
     a galaxy would need ~1e10 steps per galactic orbit). Scenarios are designed around that: the
@@ -53,16 +57,22 @@ Physics notes:
     comes from JPL Horizons' positions and velocities at J2000.
   * Disks around a dominant mass (rings, belts, debris) are test particles on orbits inclined by a
     Rayleigh distribution with random nodes, which makes their RMS thickness the distribution's
-    width times the radius. The self-gravitating protoplanetary disk is isothermal in z, in
-    vertical equilibrium in its star's pull and its own (vertical_structure()).
-  * The components of galaxies are razor-thin (z = 0), and so is the toy universe of cosmic-web.
-    The rotation curves of disk components are computed exactly for razor-thin disks (elliptic
-    integrals over rings, with the simulator's Plummer softening) instead of using spherical
-    M(<r)/r formulas; away from its edges, a disk's thickness h changes its midplane field by
-    ~(h / R)^2.
-  * Hot (pressure supported) components are sampled from the exact isotropic equilibrium of a
-    planar system: f(E) = (1/2pi) dSigma/dPsi, which needs no integral inversion in 2D.
-  * Cold disks get Toomre-Q based velocity dispersions and asymmetric-drift corrected rotation.
+    width times the radius. Self-gravitating disks are isothermal in z, in vertical equilibrium in
+    their own pull and their central mass's or spheroids' (VerticalProfile).
+  * The galaxies of galaxy-spiral and galaxy-barred are 3D (make_galaxy()): spherical Hernquist
+    bulges and halos, isotropic, with Eddington's f(E) in the potential averaged over spheres
+    (exact without a disk, the usual approximation with one), and exponential disks as thick as
+    an isothermal sheet of 0.15 scale lengths would be. A thick disk's mid-plane field and its
+    share of the spheres' potential come from rings at its heights; on the generated bodies the
+    radial forces are within 0.3% of exact sums, the vertical ones within a few per cent.
+  * The other galaxies are razor-thin (z = 0), and so are the tidal scenarios' dwarf and star and
+    the toy universe of cosmic-web: their hot (pressure supported) components follow the exact
+    isotropic equilibrium of a planar system, f(E) = (1/2pi) dSigma/dPsi, which needs no
+    integral inversion in 2D.
+  * The rotation curves of disks are computed exactly (elliptic integrals over rings, with the
+    simulator's Plummer softening) instead of using spherical M(<r)/r formulas. Cold disks get
+    Toomre-Q based velocity dispersions and asymmetric-drift corrected rotation, each particle
+    rotating as the central mass, the spheroids and the disk pull it at its height.
 """
 
 import argparse
@@ -417,8 +427,16 @@ def build_system(name, mass, satellites):
 
 
 # ------------------------------------------------------------------------------------------------
-# Self-gravitating, axisymmetric planar systems
+# Self-gravitating, axisymmetric systems
 # ------------------------------------------------------------------------------------------------
+def ring_masses(parts, r_max, dr):
+    """Mid-radii and masses of `parts` (surface densities or spheres) between radii dr apart up
+    to r_max: the thin rings or shells that stand in for them."""
+    edges = np.linspace(0, r_max, int(math.ceil(r_max / dr)) + 1)
+    return 0.5 * (edges[1:] + edges[:-1]), sum((p.mass * np.diff(p.cum_fraction(edges)) for p in
+            parts), np.zeros(len(edges) - 1))
+
+
 def ring_field(R, ring_r, ring_m, eps):
     """In-plane potential [J/kg] and radial acceleration [m/s^2, + outward] at radii R of thin
     rings (radii ring_r, masses ring_m) under Plummer softening eps, i.e. exactly what the
@@ -444,6 +462,26 @@ def ring_field(R, ring_r, ring_m, eps):
         dmdR = 4 * a / s2 * (1 - 2 * r * (r + a) / s2)
         phi[i0:i0 + rows] = (-(2 * G / math.pi) * mr * K / s).sum(1)
         g[i0:i0 + rows] = ((2 * G / math.pi) * mr * (dKdm * dmdR / s - K * (r + a) / s ** 3)).sum(1)
+    return phi, g
+
+
+def shell_field(r, shell_r, shell_m, eps):
+    """Potential [J/kg] and radial acceleration [m/s^2, + outward] at radii r of thin spherical
+    shells (radii shell_r, masses shell_m) under Plummer softening eps, the spherical analogue of
+    ring_field(): averaged over a shell of radius s, -G m / sqrt(d^2 + eps^2) is
+    Phi = -2 G m / (A + B), A, B = sqrt((r +- s)^2 + eps^2), which has no cancellation at any r.
+    Validated against Monte Carlo averages over the sphere."""
+    r = np.asarray(r, float)
+    phi = np.zeros(len(r))
+    g = np.zeros(len(r))
+    s = np.asarray(shell_r, float)[None, :]
+    m = np.asarray(shell_m, float)[None, :]
+    rows = max(1, 4_000_000 // max(1, s.shape[1]))
+    for i0 in range(0, len(r), rows):
+        x = r[i0:i0 + rows, None]
+        A, B = np.sqrt((x + s) ** 2 + eps ** 2), np.sqrt((x - s) ** 2 + eps ** 2)
+        phi[i0:i0 + rows] = (-2 * G * m / (A + B)).sum(1)
+        g[i0:i0 + rows] = (-2 * G * m * ((x + s) / A + (x - s) / B) / (A + B) ** 2).sum(1)
     return phi, g
 
 
@@ -592,31 +630,90 @@ class Tapered(Profile):
         return self.base.scale()
 
 
-class RadialField:
-    """Potential and radial acceleration of axisymmetric components plus a central point mass,
-    tabulated on a fine grid (with the simulator's Plummer softening)."""
+class Hernquist:
+    """Spherical Hernquist (1990) profile, rho ~ 1 / (r (r + a)^3), holding `mass` inside r_max:
+    the density falls to 0 between r_taper and r_max with a cosine taper (as in Tapered), so that
+    the truncated sphere's distribution function stays smooth and positive."""
 
-    def __init__(self, profiles, eps, point_mass=0.0):
+    def __init__(self, mass, a, r_max, r_taper):
+        self.mass, self.a, self.r_max, self.r_taper = mass, a, r_max, r_taper
+        grid = np.concatenate([[0.0], np.geomspace(min(a, r_max) * 1e-4, r_max, 20000)])
+        shells = self._r2_rho(grid)
+        cum = np.concatenate([[0.0], np.cumsum(np.diff(grid) * (shells[1:] + shells[:-1]))])
+        self._norm = mass / (2 * math.pi * cum[-1])  # 4 pi r^2 rho dr, the trapezoids' halves
+        self._tab_r, self._tab_cum = grid, cum / cum[-1]
+
+    def _r2_rho(self, r):
+        """r^2 rho without the normalization, finite at the centre."""
+        r = np.asarray(r, float)
+        x = np.clip((r - self.r_taper) / (self.r_max - self.r_taper), 0, 1)
+        return r / (r + self.a) ** 3 * 0.5 * (1 + np.cos(math.pi * x))
+
+    def density(self, r):
+        r = np.asarray(r, float)
+        return self._norm * self._r2_rho(r) / r ** 2
+
+    def cum_fraction(self, r):
+        return np.interp(r, self._tab_r, self._tab_cum)
+
+    def scale(self):
+        return self.a
+
+    def sample_radii(self, rng, n):
+        return np.interp(rng.random(n), self._tab_cum, self._tab_r)
+
+
+class RadialField:
+    """Mid-plane potential and radial acceleration of axisymmetric disks, spherical components
+    (`spheroids`) and a central point mass, tabulated on a fine grid (with the simulator's Plummer
+    softening). The disks are razor-thin, or with the vertical dispersion sigma_z(R) thick, in
+    vertical equilibrium in the spheroids' pull and their own (`vertical`, a VerticalProfile):
+    their rings are then averaged over 16 quantiles of the heights, a ring at height z pulling the
+    mid-plane like one softened by sqrt(eps^2 + z^2), and their mass in each sphere (their
+    monopole) comes from the same heights. A thick disk's mid-plane field differs from a
+    razor-thin one's by ~(h / R)^2, and is much weaker at R < h: a razor-thin galaxy disk's
+    monopole would make the mean pull 3% too strong around the bulge's half-mass radius."""
+
+    def __init__(self, profiles, eps, point_mass=0.0, spheroids=(), sigma_z=None):
         if eps <= 0:
             raise ValueError("a self-gravitating system needs a softening length")
-        r_max = max(p.r_max for p in profiles)
+        r_disk = max((p.r_max for p in profiles), default=0.0)
+        r_max = max(p.r_max for p in (*profiles, *spheroids))
         r_out = 4 * r_max
-        smallest = min(min(p.scale(), p.r_max) for p in profiles)
-        # Rings must be spaced well below eps or the ring lattice shows up in the forces.
+        smallest = min(min(p.scale(), p.r_max) for p in (*profiles, *spheroids))
+        # Rings and shells must be spaced well below eps or their lattice shows up in the forces.
         dr = min(eps / 3, smallest / 20)
-        edges = np.linspace(0, r_max, int(math.ceil(r_max / dr)) + 1)
-        mid = 0.5 * (edges[1:] + edges[:-1])
-        masses = sum(p.mass * np.diff(p.cum_fraction(edges)) for p in profiles)
         self.R = np.concatenate([np.linspace(0, r_max * 1.02, 6000)[:-1],
                 np.geomspace(r_max * 1.02, r_out, 400)])
-        self.phi, self.g = ring_field(self.R, mid, masses, eps)
+        self.total_mass = sum(p.mass for p in (*profiles, *spheroids)) + point_mass
+        self.point_mass, self.eps, self.spheroids = point_mass, eps, tuple(spheroids)
+        self._r_out = r_out
+        if spheroids:  # first, since they pull a thick disk towards its mid-plane
+            mid_s, masses_s = ring_masses(spheroids, r_max, dr)
+            self._sph_phi, self._sph_g = shell_field(self.R, mid_s, masses_s, eps)
+        self.vertical = None if sigma_z is None else VerticalProfile(profiles, self, sigma_z,
+                1e-3 * r_disk, r_disk)
+        mid, masses = ring_masses(profiles, r_disk, dr)
+        if self.vertical:
+            heights = self.vertical.heights(mid[:, None], (np.arange(16) + 0.5) / 16)
+            fields = [ring_field(self.R, mid, masses, np.hypot(eps, z)) for z in heights.T]
+            self.phi, self.g = (np.mean(parts, 0) for parts in zip(*fields))
+        else:
+            self.phi, self.g = ring_field(self.R, mid, masses, eps)
+        if spheroids:
+            # The disks' monopole, in which spherical components are in equilibrium
+            if self.vertical:
+                disks = np.histogram(np.hypot(mid[:, None], heights), np.linspace(0, r_max,
+                        len(mid_s) + 1), weights=np.repeat(masses[:, None] / 16, 16, 1))[0]
+            else:
+                disks = ring_masses(profiles, r_max, dr)[1]
+            self._mean_phi = self._sph_phi + shell_field(self.R, mid_s, disks, eps)[0]
+            self.phi += self._sph_phi
+            self.g += self._sph_g
         if point_mass:
             soft = self.R ** 2 + eps ** 2
             self.phi -= G * point_mass / np.sqrt(soft)
             self.g -= G * point_mass * self.R / soft ** 1.5
-        self.total_mass = sum(p.mass for p in profiles) + point_mass
-        self.point_mass, self.eps = point_mass, eps
-        self._r_out = r_out
 
     def psi(self, R):
         """Relative potential -Phi (> 0 for bound orbits), point-mass tail beyond the grid."""
@@ -632,6 +729,45 @@ class RadialField:
 
     def v_circ(self, R):
         return np.sqrt(np.maximum(R * self.g_in(R), 0.0))
+
+    def mean_psi(self, r):
+        """Relative potential averaged over the sphere of radius r: the potential in which
+        spherical components are in equilibrium, exactly so without disks."""
+        r = np.asarray(r, float)
+        tail = G * self.total_mass / np.maximum(r, 1e-300)
+        inside = G * self.point_mass / np.sqrt(r ** 2 + self.eps ** 2) - np.interp(r, self.R,
+                self._mean_phi)
+        return np.where(r < self._r_out, inside, tail)
+
+    def vertical_potential(self, R, z):
+        """Phi(R, z) - Phi(R, 0) of the point mass and the spherical components, which pull a
+        disk's particles towards its mid-plane besides the disk itself."""
+        soft = R ** 2 + self.eps ** 2
+        phi = G * self.point_mass * (1 / np.sqrt(soft) - 1 / np.sqrt(soft + z ** 2))
+        if self.spheroids:
+            phi = phi + (np.interp(np.hypot(R, z), self.R, self._sph_phi)
+                    - np.interp(R, self.R, self._sph_phi))
+        return phi
+
+    def vertical_frequency(self, R):
+        """nu = sqrt(d^2 Phi / dz^2) in the mid-plane of the point mass and the spherical
+        components (for them it is the angular frequency of a circular orbit)."""
+        nu2 = G * self.point_mass / (R ** 2 + self.eps ** 2) ** 1.5
+        if self.spheroids:
+            nu2 = nu2 + np.interp(R, self.R, -self._sph_g) / R
+        return np.sqrt(nu2)
+
+    def lift(self, R, z):
+        """R (g(R, 0) - g(R, z)) of the point mass and the spherical components: how much less
+        v^2 they make a circular orbit at height z need than one in the mid-plane, since they
+        pull it less hard towards the axis."""
+        soft = R ** 2 + self.eps ** 2
+        lift = G * self.point_mass * R ** 2 * (soft ** -1.5 - (soft + z ** 2) ** -1.5)
+        if self.spheroids:
+            r = np.hypot(R, z)
+            g_in = lambda x: np.interp(x, self.R, -self._sph_g)
+            lift = lift + R * (g_in(R) - g_in(r) * R / np.maximum(r, 1e-300))
+        return lift
 
     def omega_kappa(self, R):
         """Angular and epicyclic frequencies (kappa^2 = R dOmega^2/dR + 4 Omega^2)."""
@@ -658,6 +794,13 @@ def random_directions(rng, n):
     return np.stack([np.cos(ang), np.sin(ang), np.zeros(n)], -1)
 
 
+def isotropic_directions(rng, n):
+    """Unit vectors uniform over the sphere."""
+    cos_t, ang = rng.uniform(-1, 1, n), rng.uniform(0, 2 * math.pi, n)
+    sin_t = np.sqrt(1 - cos_t ** 2)
+    return np.stack([sin_t * np.cos(ang), sin_t * np.sin(ang), cos_t], -1)
+
+
 def sample_hot(rng, n, profile, fld):
     """Positions & velocities of a non-rotating, isotropic component with surface density
     `profile`, in equilibrium in the total field `fld`. In a planar system f(E) =
@@ -671,46 +814,139 @@ def sample_hot(rng, n, profile, fld):
     return pos, v[:, None] * random_directions(rng, n)
 
 
-def vertical_structure(rng, R, profile, fld, sigma_z):
-    """Heights and vertical velocities of disk particles at radii R in vertical equilibrium,
-    isothermal in z with the dispersion sigma_z(R): rho ~ exp(-(Phi_star + Phi_disk) / sigma_z^2)
-    in the pull of `fld`'s central point mass, softened as in the simulator, plus the disk's own,
-    that of a slab with the local surface density (Phi_disk'' = 4 pi G rho), solved on a grid of
-    radii by a damped fixed-point iteration. Where the star dominates the disk is Gaussian, h =
-    sigma_z / Omega; where its own gravity does, it is the isothermal sheet sech^2(z / z0), z0 =
-    sigma_z^2 / (pi G Sigma)."""
-    Rg = np.geomspace(max(R.min(), 1e-3 * R.max()), R.max(), 256)
-    sig_s = np.maximum(profile.surface_density(Rg), 1e-300)[:, None]
-    sig_z = sigma_z(Rg)[:, None]
-    soft = Rg[:, None] ** 2 + fld.eps ** 2
-    # Heights up to 8 times the thinner of the Gaussian and the sheet
-    h = sig_z / np.maximum(np.sqrt(G * fld.point_mass / soft ** 1.5), math.pi * G * sig_s / sig_z)
-    z = np.linspace(0, 8, 801) * h
-    cum = lambda f: np.concatenate([np.zeros((len(f), 1)), np.cumsum(f[:, 1:] + f[:, :-1], 1)
-            * z[:, 1:2] / 2], 1)  # integrals from 0 to z (trapezoids)
-    phi_star = G * fld.point_mass * (1 / np.sqrt(soft) - 1 / np.sqrt(soft + z ** 2))
-    phi, rho = phi_star, None
-    for _ in range(40):  # the profiles settle within 20
-        w = np.exp(-phi / sig_z ** 2)
-        new = 0.5 * sig_s * w / cum(w)[:, -1:]
-        rho = new if rho is None else 0.5 * (rho + new)
-        phi = phi_star + 4 * math.pi * G * (z * cum(rho) - cum(z * rho))
-    # Quantiles of |z| on the grid, interpolated in log R
-    cdf = cum(rho) / cum(rho)[:, -1:]
-    u = np.linspace(0, 1, 513)
-    table = np.array([np.interp(u, c, zz) for c, zz in zip(cdf, z)])
-    rows = np.interp(np.log(R), np.log(Rg), np.arange(len(Rg)))
-    height = map_coordinates(table, [rows, rng.random(len(R)) * (len(u) - 1)], order=1)
-    return height * rng.choice([-1.0, 1.0], len(R)), rng.normal(0, 1, len(R)) * sigma_z(R)
+def sample_spheroid(rng, n, comp, fld):
+    """Positions & velocities of an isotropic, non-rotating spherical component `comp` (e.g.
+    Hernquist) in equilibrium in `fld`'s potential averaged over spheres (fld.mean_psi()): exact
+    for spherical systems, the usual approximation with a disk. The distribution function comes
+    from Eddington's formula f(E) = 1 / (sqrt(8) pi^2) d/dE int_0^E (drho/dPsi) dPsi / sqrt(E -
+    Psi), with rho(Psi) linear between the points of a fine grid; energies are relative to the
+    component's edge, which keeps every particle inside r_max. At radius r, E is drawn from f on
+    [0, Psi(r)] and kept with probability sqrt(1 - E / Psi(r)): rejection sampling of f(E)
+    sqrt(Psi - E), the distribution of E at r, which also suits the cold, softened centre of a
+    cusp. Validated against Hernquist's analytic f(E) (5e-4)."""
+    r_grid = np.geomspace(comp.scale() * 1e-4, comp.r_max, 4000)
+    edge = fld.mean_psi(comp.r_max)
+    psi = (fld.mean_psi(r_grid) - edge)[::-1]  # ascending
+    d_rho = np.diff(comp.density(r_grid)[::-1])
+    # F(E) = int_0^E (drho/dPsi) dPsi / sqrt(E - Psi), whole intervals below each grid point
+    F = np.array([(2 * d_rho[:j] / (np.sqrt(psi[j] - psi[:j]) + np.sqrt(psi[j] - psi[1:j + 1])))
+            .sum() for j in range(len(psi))])
+    f = np.maximum(np.gradient(F, psi), 0.0)  # times sqrt(8) pi^2, which sampling ignores
+    cum_f = np.concatenate([[0.0], np.cumsum(np.diff(psi) * (f[1:] + f[:-1]) / 2)])
+    r = comp.sample_radii(rng, n)
+    psi_r = np.minimum(fld.mean_psi(r) - edge, psi[-1])
+    energy = np.zeros(n)
+    todo = np.arange(n)
+    while len(todo):
+        e = np.interp(rng.random(len(todo)) * np.interp(psi_r[todo], psi, cum_f), cum_f, psi)
+        keep = rng.random(len(todo)) ** 2 < 1 - e / psi_r[todo]
+        energy[todo[keep]] = e[keep]
+        todo = todo[~keep]
+    speed = np.sqrt(2 * (psi_r - energy))
+    return r[:, None] * isotropic_directions(rng, n), speed[:, None] * isotropic_directions(rng, n)
+
+
+class VerticalProfile:
+    """Vertical equilibrium of disks (surface densities `profiles`) from R_min to R_max,
+    isothermal in z with the dispersion sigma_z(R): rho ~ exp(-(Phi_ext + Phi_disk) / sigma_z^2)
+    in the pull of `fld`'s point mass and spherical components (fld.vertical_potential()) plus
+    the disks' own, all softened as in the simulator, solved on 256 radii by a damped fixed-point
+    iteration. The disks' own pull is a slab's with the local surface density (softening, a fifth
+    of a galaxy disk's thickness, weakens it by 2-6% below 1.5 thicknesses), less the divergence
+    of their mid-plane field (Phi_disk'' = 4 pi G rho - (1/R) d(v_c^2)/dR), which weakens it
+    where their rotation curve rises: by 10-18% at 1-5 kpc in a galaxy disk. Against exact forces
+    the pull is then within 1-4% (the slab alone's was up to 18% too strong). Where a
+    central mass dominates a disk is Gaussian, h = sigma_z / nu; where its own gravity does, it
+    is the isothermal sheet sech^2(z / z0), z0 = sigma_z^2 / (pi G Sigma)."""
+
+    def __init__(self, profiles, fld, sigma_z, R_min, R_max):
+        Rg = np.geomspace(R_min, R_max, 256)
+        sig_s = np.maximum(sum(p.surface_density(Rg) for p in profiles), 1e-300)[:, None]
+        sig_z = sigma_z(Rg)[:, None]
+        # Heights up to 8 times the thinner of the Gaussian and the sheet
+        h = sig_z / np.maximum(fld.vertical_frequency(Rg[:, None]), math.pi * G * sig_s / sig_z)
+        z = np.linspace(0, 8, 801) * h
+        cum = lambda f: np.concatenate([np.zeros((len(f), 1)), np.cumsum(f[:, 1:] + f[:, :-1],
+                1) * z[:, 1:2] / 2], 1)  # integrals from 0 to z (trapezoids)
+        phi_ext = fld.vertical_potential(Rg[:, None], z)
+        # The divergence of the disks' own mid-plane field, (1/R) d(v_c^2)/dR, their rings pulling
+        # as they do at the disks' heights, softened by their thickness too (a razor-thin disk's
+        # diverges at a sharp edge: it had made the protoplanetary disk's outer edge twice as thick)
+        dr = min(fld.eps / 3, min(min(p.scale(), p.r_max) for p in profiles) / 20)
+        mid, masses = ring_masses(profiles, max(p.r_max for p in profiles), dr)
+        v2 = -Rg * ring_field(Rg, mid, masses, np.hypot(fld.eps, np.interp(mid, Rg, h[:, 0])))[1]
+        phi_div = -0.5 * (np.gradient(v2, Rg) / Rg)[:, None] * z ** 2
+        # The slabs' potential 2 pi G int rho(z') sqrt((z - z')^2 + eps^2) dz' less its value in
+        # the mid-plane: a convolution over the mirrored column, by FFT (at least 6 n - 5 long)
+        n = z.shape[1]
+        size = 2 ** math.ceil(math.log2(6 * n))
+        offsets = np.arange(-2 * (n - 1), 2 * n - 1) * z[:, 1:2]
+        kernel = np.fft.rfft(np.sqrt(offsets ** 2 + fld.eps ** 2), size, 1)
+
+        def slab(rho):
+            column = np.concatenate([rho[:, :0:-1], rho], 1)
+            conv = np.fft.irfft(np.fft.rfft(column, size, 1) * kernel, size, 1)
+            return 2 * math.pi * G * z[:, 1:2] * (conv[:, 3 * (n - 1):4 * n - 3]
+                    - conv[:, 3 * (n - 1):3 * n - 2])
+
+        phi, rho = phi_ext + phi_div, None
+        for _ in range(40):  # the profiles settle within 20
+            w = np.exp(-phi / sig_z ** 2)
+            new = 0.5 * sig_s * w / cum(w)[:, -1:]
+            rho = new if rho is None else 0.5 * (rho + new)
+            # Never pulling away from the mid-plane, which the divergence term, a form for near
+            # it, would far above the centre of a galaxy disk
+            phi = np.maximum.accumulate(phi_ext + phi_div + slab(rho), 1)
+        self._cdf, self._z = cum(rho) / cum(rho)[:, -1:], z
+        self._log_R, self.sigma_z = np.log(Rg), sigma_z
+        self._Rg, self._h, self._phi_disk = Rg, h[:, 0], phi - phi_ext
+        self._pull = 2 * math.pi * G * sig_s[:, 0]  # the slabs' pull outside them
+
+    def heights(self, R, u):
+        """|z| at the quantiles u of the heights at radii R (broadcast together): each grid
+        radius' distribution inverted exactly (a table of quantiles would spread its last
+        interval's share evenly up to the grid's top), interpolated in log R."""
+        R, u = np.broadcast_arrays(np.asarray(R, float), np.asarray(u, float))
+        rows = np.interp(np.log(R), self._log_R, np.arange(len(self._log_R)))
+        i = np.minimum(rows.astype(int), len(self._log_R) - 2)
+        out = np.zeros(R.shape)
+        for k in np.unique(i):
+            at = i == k
+            below, above = (np.interp(u[at], self._cdf[j], self._z[j]) for j in (k, k + 1))
+            out[at] = below + (rows[at] - k) * (above - below)
+        return out
+
+    def lift(self, R, z):
+        """-R dPhi_disk/dR at height z, from the slabs' potentials Phi_disk(R, z) - Phi_disk(R, 0)
+        on neighbouring radii: how much less v^2 the disks' own pull makes a circular orbit at
+        height z need than one in the mid-plane, as their surface density falls off with R (in
+        a galaxy disk 1-3% of v^2 at its RMS height, 2-7% at twice that; with it, the radial
+        forces on a generated galaxy's disk match exact sums to 0.3% on average)."""
+        i = np.clip(np.searchsorted(self._log_R, np.log(R)) - 1, 0, len(self._log_R) - 2)
+        z = np.abs(z)
+
+        def phi(k):  # above the grid's 8 heights, the whole slab pulls down
+            col = np.minimum(z / self._h[k] * 100, 800)
+            return map_coordinates(self._phi_disk, [k, col], order=1) + self._pull[k] * np.maximum(
+                    z - 8 * self._h[k], 0)
+
+        return -R * (phi(i + 1) - phi(i)) / (self._Rg[i + 1] - self._Rg[i])
+
+    def sample(self, rng, R):
+        """Heights and vertical velocities of particles at radii R."""
+        height = self.heights(R, rng.random(len(R)))
+        return height * rng.choice([-1.0, 1.0], len(R)), rng.normal(0, 1, len(R)) * self.sigma_z(R)
 
 
 def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5, sigma_z=None):
     """Positions & velocities of a rotating disk with Toomre parameter Q (stellar: sigma_R =
     3.36 G Sigma Q / kappa, at most sigma_cap times the circular speed), epicyclic sigma_phi,
-    and asymmetric-drift corrected rotation (radial Jeans equation). It is razor-thin, or with
-    `sigma_z` (a function of R and sigma_R giving the vertical dispersion) in vertical equilibrium
-    (vertical_structure()) in `fld`'s point mass and its own pull, each particle rotating as
-    the point mass pulls it at its height."""
+    and asymmetric-drift corrected rotation (radial Jeans equation). It is razor-thin, or in
+    vertical equilibrium: the thick disk's of `fld` (fld.vertical), or with the vertical
+    dispersion `sigma_z(R)` one solved here (VerticalProfile, in `fld`'s point mass and spherical
+    components and its own pull, though fld's mid-plane field is a razor-thin disk's). Each
+    particle rotates as the point mass, the spherical components and the disk pull it at its
+    height."""
     R = profile.sample_radii(rng, n)
     Rg = np.geomspace(max(profile.r_max * 1e-4, 1e-300), profile.r_max, 4000)
     vc = fld.v_circ(Rg)
@@ -725,13 +961,11 @@ def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5, sigma_z=None):
     v_r = rng.normal(0, 1, n) * at(sig_r)
     noise_p = rng.normal(0, 1, n) * at(sig_p)
     th = rng.uniform(0, 2 * math.pi, n)
-    z = v_z = np.zeros(n)
+    vertical = fld.vertical
     if sigma_z is not None:
-        z, v_z = vertical_structure(rng, R, profile, fld,
-                lambda r: sigma_z(r, np.interp(r, Rg, sig_r)))
-    # The point mass pulls a particle at height z less hard towards the axis than in the midplane
-    soft = R ** 2 + fld.eps ** 2
-    lift = G * fld.point_mass * R ** 2 * (soft ** -1.5 - (soft + z ** 2) ** -1.5)
+        vertical = VerticalProfile([profile], fld, sigma_z, max(R.min(), 1e-3 * R.max()), R.max())
+    z, v_z = vertical.sample(rng, R) if vertical else (np.zeros(n), np.zeros(n))
+    lift = fld.lift(R, z) + (vertical.lift(R, z) if vertical else 0.0)
     v_p = np.sqrt(np.maximum(at(vphi) ** 2 - lift, 0.0)) + noise_p
     # never launch a particle above 95% of the local escape speed
     v_esc = np.sqrt(2 * fld.psi(R))
@@ -772,26 +1006,52 @@ def particle_counts(n_total, masses, weights=None):
 @dataclass
 class GalaxyModel:
     disk: Profile | None = None
-    bulge: Profile | None = None
-    halo: Profile | None = None
+    bulge: Profile | Hernquist | None = None  # a surface density in a planar galaxy
+    halo: Profile | Hernquist | None = None
     Q: float = 1.5
     halo_particle_weight: float = 1.0  # halo particles this many times heavier than the rest
+    thickness: float = 0.0  # z0 of the isothermal sheet whose sigma_z the disk has (0: planar)
+
+
+def galaxy_components(model):
+    """(component, id tag, particle weight) of a galaxy's bulge, disk and halo."""
+    return [(c, tag, w) for c, tag, w in ((model.bulge, "b", 1.0), (model.disk, "d", 1.0),
+            (model.halo, "h", model.halo_particle_weight)) if c is not None]
 
 
 def make_galaxy(rng, model, n, eps, prefix=""):
-    """Equilibrium galaxy (disk + bulge + halo, any of them optional) in its COM frame."""
-    comps = [(c, w) for c, w in ((model.bulge, 1.0), (model.disk, 1.0),
-            (model.halo, model.halo_particle_weight)) if c is not None]
-    fld = RadialField([c for c, _ in comps], eps)
-    counts = particle_counts(n, [c.mass for c, _ in comps], [w for _, w in comps])
+    """Equilibrium 3D galaxy in its COM frame, any of its components optional: a disk isothermal
+    in z with the dispersion of an isothermal sheet sech^2(z / z0), z0 = `model.thickness`
+    (sigma_z^2 = pi G Sigma z0), in vertical equilibrium in its own and the spheroids' pull (so
+    thinner where they dominate), and a spherical bulge and halo (isotropic, Eddington's f(E))."""
+    comps = galaxy_components(model)
+    disk = model.disk
+    sigma_z = lambda R: np.sqrt(math.pi * G * disk.surface_density(R) * model.thickness)
+    fld = RadialField([disk] if disk else [], eps, spheroids=[c for c in (model.bulge,
+            model.halo) if c], sigma_z=sigma_z if disk else None)
+    counts = particle_counts(n, [c.mass for c, _, _ in comps], [w for _, _, w in comps])
     parts = []
-    for (comp, _), count in zip(comps, counts):
+    for (comp, tag, _), count in zip(comps, counts):
+        if comp is disk:
+            pos, vel = sample_cold_disk(rng, count, comp, fld, model.Q)
+        else:
+            pos, vel = sample_spheroid(rng, count, comp, fld)
+        parts.append(Bodies.group(prefix + tag, comp.mass / count, pos, vel))
+    return Bodies.concat(*parts).in_com_frame(), fld
+
+
+def make_planar_galaxy(rng, model, n, eps, prefix=""):
+    """Equilibrium razor-thin galaxy (disk + bulge + halo, any of them optional, all surface
+    densities: the bulge and halo are hot planar components) in its COM frame."""
+    comps = galaxy_components(model)
+    fld = RadialField([c for c, _, _ in comps], eps)
+    counts = particle_counts(n, [c.mass for c, _, _ in comps], [w for _, _, w in comps])
+    parts = []
+    for (comp, tag, _), count in zip(comps, counts):
         if comp is model.disk:
             pos, vel = sample_cold_disk(rng, count, comp, fld, model.Q)
-            tag = "d"
         else:
             pos, vel = sample_hot(rng, count, comp, fld)
-            tag = "b" if comp is model.bulge else "h"
         parts.append(Bodies.group(prefix + tag, comp.mass / count, pos, vel))
     return Bodies.concat(*parts).in_com_frame(), fld
 
@@ -869,6 +1129,8 @@ class Scenario:
     inclination_tolerance: float = 1.0 * DEG  # max change of the bound pairs' inclinations...
     precessing: tuple = ()  # ...except these secondaries', whose planes precess about tilted axes
     check: object = None  # extra --verify check: (initial, final) -> [(passed, message), ...]
+    early_check: object = None  # ...and one at early_time [s], e.g. an equilibrium before a bar
+    early_time: float = 0.0
     virial_prefix: str = ""  # ids of the subsystem whose virial ratio is reported
     color_mode: str = "Groups"  # the starting colour mode, one of COLOR_MODES
     styles: dict = field(default_factory=dict)  # body id or id group -> style()
@@ -1792,7 +2054,7 @@ def protoplanetary_disk(rng, scale):
     # Falstad 2013): at Q = 1.1 the spirals grow as fast as in a razor-thin disk at 1.3.
     nu = lambda R: np.sqrt(G * star / (R ** 2 + eps ** 2) ** 1.5)
     pos, vel = sample_cold_disk(rng, n - 1, disk, fld, Q=1.1,
-            sigma_z=lambda R, sigma_r: 0.05 * R * nu(R))
+            sigma_z=lambda R: 0.05 * R * nu(R))
     bodies = Bodies.concat(Bodies.single("Star", star),
             Bodies.group("disk-", disk.mass / (n - 1), pos, vel)).in_com_frame()
 
@@ -1835,7 +2097,136 @@ def galaxy_dt_max(fld, eps):
     return min(fld.min_orbital_period() / 100, 0.3 * math.sqrt(eps / fld.max_acceleration()))
 
 
-def spiral_model(mass=1.0, size=1.0, Q=1.2, halo_weight=3.0):
+def disk_coordinates(b, prefix=""):
+    """R, phi, z and v_phi of a galaxy's disk particles (ids `prefix` + "d...") around the centre
+    of mass of the galaxy (ids `prefix`...), in the plane normal to the disk's angular momentum."""
+    gal = np.char.startswith(b.ids, prefix)
+    disk = np.char.startswith(b.ids, prefix + "d")
+    m = b.mass[gal]
+    x, u = b.pos[disk] - m @ b.pos[gal] / m.sum(), b.vel[disk] - m @ b.vel[gal] / m.sum()
+    n = b.mass[disk] @ np.cross(x, u)
+    n /= np.linalg.norm(n)
+    e1 = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(n, e1)
+    X, Y = x @ e1, x @ e2
+    R = np.hypot(X, Y)
+    return R, np.arctan2(Y, X), x @ n, (X * (u @ e2) - Y * (u @ e1)) / np.maximum(R, 1e-300)
+
+
+def annuli(R, edges):
+    """Boolean masks of the particles in each annulus between `edges` [m]."""
+    return [(R >= lo) & (R < hi) for lo, hi in zip(edges[:-1], edges[1:])]
+
+
+def virial_check(prefix, eps, tolerance=0.03):
+    """--verify check: the virial ratio 2T / |sum r.F| of the bodies whose ids start with
+    `prefix` stays within `tolerance` of 1, the equilibrium's, at the start and the end."""
+    def check(init, final):
+        q0, q1 = (virial_ratio(subsystem(b, prefix) if prefix else b, eps) for b in (init, final))
+        return [(abs(q0 - 1) < tolerance and abs(q1 - 1) < tolerance, f"virial ratio 2T/|sum "
+                f"r.F|{f' of {prefix}*' if prefix else ''} {q0:.3f} -> {q1:.3f} (allowed "
+                f"1 +- {tolerance:g})")]
+
+    return check
+
+
+def lagrangian_check(label, prefix, tolerance, fractions=(0.1, 0.5, 0.9)):
+    """--verify check: the radii holding `fractions` of the mass of the bodies whose ids start
+    with `prefix` (a spheroid in equilibrium) change by less than `tolerance` of themselves."""
+    def check(init, final):
+        r0, r1 = (lagrangian_radii(subsystem(b, prefix), fractions) for b in (init, final))
+        worst = max(abs(b / a - 1) for a, b in zip(r0, r1))
+        return [(worst < tolerance, f"the {label}'s " + "/".join(f"{f:.0%}" for f in fractions)
+                + " mass radii " + ", ".join(f"{fmt_dist(a)} -> {fmt_dist(b)}" for a, b in
+                zip(r0, r1)) + f" (allowed change {tolerance:.0%})")]
+
+    return check
+
+
+def scale_height_check(label, prefix, edges, tolerance):
+    """--verify check: a galaxy disk's RMS height above its mid-plane (disk_coordinates()), of the
+    particles of each annulus between `edges` that they started in, grows by less than `tolerance`
+    of itself. (By the annuli they are in, a hot disk's particles that move outwards, keeping
+    their vertical energy, would make the outer disk look heated.)"""
+    def check(init, final):
+        R, _, z0, _ = disk_coordinates(init, prefix)
+        z1 = disk_coordinates(final, prefix)[2]
+        h0, h1 = (np.array([np.std(z[a]) for a in annuli(R, edges)]) for z in (z0, z1))
+        return [((h1 / h0 - 1).max() < tolerance, f"the {label}'s RMS height (by starting radius, "
+                f"{edges[0] / KPC:g}-{edges[-1] / KPC:g} kpc) " + ", ".join(f"{fmt_dist(a)} -> "
+                f"{fmt_dist(b)}" for a, b in zip(h0, h1)) + f" (allowed growth {tolerance:.0%})")]
+
+    return check
+
+
+def rotation_check(label, prefix, edges, tolerance):
+    """--verify check: a galaxy disk's mean rotation speed in each annulus between `edges` (its
+    rotation curve, less the asymmetric drift) changes by less than `tolerance` of itself."""
+    def rotation(b):
+        R, _, _, v_phi = disk_coordinates(b, prefix)
+        return np.array([v_phi[a].mean() for a in annuli(R, edges)])
+
+    def check(init, final):
+        v0, v1 = rotation(init), rotation(final)
+        worst = np.abs(v1 / v0 - 1).max()
+        return [(worst < tolerance, f"the {label}'s mean rotation at {edges[0] / KPC:g}-"
+                f"{edges[-1] / KPC:g} kpc " + ", ".join(f"{a / KM:.0f} -> {b / KM:.0f}" for a, b
+                in zip(v0, v1)) + f" km/s (allowed change {tolerance:.0%})")]
+
+    return check
+
+
+def spiral_arms_check(label, prefix, edges, required, ms=(2, 3, 4)):
+    """--verify check: a galaxy disk grew spiral arms: its m = `ms` density waves, the Fourier
+    amplitudes |sum exp(i m phi)| of its particles' azimuths in the annuli between `edges`, over
+    the particles' noise sqrt(N) (RMS over m, mean over the annuli), reach `required`."""
+    def waves(b):
+        R, phi, _, _ = disk_coordinates(b, prefix)
+        return np.mean([math.sqrt((np.abs(np.exp(1j * np.array(ms)[:, None] * phi[a]).sum(1)) ** 2)
+                .sum() / (len(ms) * a.sum())) for a in annuli(R, edges)])
+
+    def check(init, final):
+        w0, w1 = waves(init), waves(final)
+        return [(w1 > required, f"the {label} grew spiral arms: m = {ms[0]}-{ms[-1]} density "
+                f"waves at {edges[0] / KPC:g}-{edges[-1] / KPC:g} kpc {w0:.1f} -> {w1:.1f} times "
+                f"the particles' noise (required {required:.2g})")]
+
+    return check
+
+
+def bar_check(label, prefix, r_bar, required):
+    """--verify check: a galaxy disk formed a bar: the m = 2 Fourier amplitude of its particles
+    within r_bar, |sum exp(2 i phi)| / N, reaches `required` (an axisymmetric disk's is ~N^-1/2)."""
+    def amplitude(b):
+        R, phi, _, _ = disk_coordinates(b, prefix)
+        return abs(np.exp(2j * phi[R < r_bar]).mean())
+
+    def check(init, final):
+        a0, a1 = amplitude(init), amplitude(final)
+        return [(a1 > required, f"the {label} formed a bar: m = 2 amplitude within "
+                f"{r_bar / KPC:g} kpc {a0:.3f} -> {a1:.3f} (required {required:g})")]
+
+    return check
+
+
+def spiral_model(mass=1.0, size=1.0, Q=1.0, halo_weight=3.0):
+    """Sub-maximal disk (about half of the mass inside 2.2 disk scale lengths, 0.15 of a scale
+    length thick, which dilutes its self-gravity as much as raising Q by ~1.2) with a compact
+    bulge and a dark halo, Hernquist spheres. The halo (with an NFW-like 1/r cusp inside its
+    scale radius of 20 kpc, truncated at 40) gives the rotation curve of the planar model's cored
+    one to 3% beyond 3 kpc, flat at ~200 km/s. Halo particles are `halo_weight` times heavier, so
+    that most of the particles (and of the light: the halo shows up as a haze) go to the disk;
+    the disk's own noise heats it more than such halo particles do."""
+    return GalaxyModel(disk=ExponentialDisk(4e10 * mass * M_SUN, 3 * size * KPC, 15 * size * KPC),
+            bulge=Hernquist(1e10 * mass * M_SUN, 0.6 * size * KPC, 6 * size * KPC,
+                    3 * size * KPC),
+            halo=Hernquist(1.4e11 * mass * M_SUN, 20 * size * KPC, 40 * size * KPC,
+                    25 * size * KPC), Q=Q, halo_particle_weight=halo_weight,
+            thickness=0.45 * size * KPC)
+
+
+def planar_spiral_model(mass=1.0, size=1.0, Q=1.2, halo_weight=3.0):
     """Sub-maximal disk (about half of the mass inside 2.2 disk scale lengths) with a compact
     bulge and a cored dark halo (planar, see MestelDisk). Halo particles are `halo_weight` times
     heavier, so most of the particles (and of the light: the halo shows up as a haze) go to the
@@ -1853,28 +2244,52 @@ def galaxy_styles(prefix=""):
             f"{prefix}h": style("#7d6aa8", 0.25)}
 
 
+def galaxy_noise(scale):
+    """How much more two-body relaxation heats a galaxy of `scale` times its body count than a
+    full one (1/N), by which --verify widens its tolerance for the disk's thickening (at 0.1 a 3D
+    disk thickens by 25-50% in two rotations instead of 3-5%), and by its square root those for
+    the spheroids' radii and the rotation (2-3.5 times more at 0.1, mostly the measures' noise)."""
+    return 1 / min(scale, 1.0)
+
+
 def galaxy_scenario(bodies, fld, eps, description, view, show_seconds, tips, check_rot=2.0,
-        show_radius=8 * KPC, theta=0.3, trails=0.0, virial_prefix="", styles=None):
+        show_radius=8 * KPC, theta=0.3, trails=0.0, virial_prefix="", styles=None, check=None,
+        early_check=None, early_rot=0.0):
+    """A galaxy's Scenario, timed by its rotation at show_radius: --verify runs check_rot of
+    them (early_check after early_rot)."""
     T = 2 * math.pi * show_radius / float(fld.v_circ(show_radius))
     return Scenario(bodies, description, view, show_period=T, show_seconds=show_seconds,
             softening=eps, dt_max=galaxy_dt_max(fld, eps), trails=trails, theta=theta, tips=tips,
             self_gravitating=True, check_time=check_rot * T, virial_prefix=virial_prefix,
-            styles=galaxy_styles() if styles is None else styles)
+            styles=galaxy_styles() if styles is None else styles, check=check,
+            early_check=early_check, early_time=early_rot * T)
 
 
 @scenario("galaxy-spiral", "galactic", "A disk galaxy that grows its own spiral arms (300k bodies)")
 def galaxy_spiral(rng, scale):
+    # About the disk particles' mean spacing at its scale length (0.1 kpc) and a sixth of its
+    # thickness, which keeps its own vertical pull, and the arms (wavelengths of a few kpc) resolved
     eps = 0.08 * KPC
     bodies, fld = make_galaxy(rng, spiral_model(), scaled(300_000, scale, 2000), eps)
-    return galaxy_scenario(bodies, fld, eps, "A Milky-Way-sized disk galaxy: exponential disk "
-            "(4e10 solar masses, Toomre Q = 1.2), bulge and dark halo, all live particles. Swing "
-            "amplification of the particle noise grows two- and three-armed spirals within a "
-            "rotation; after ~2 rotations a bar forms in the centre, as in many real spirals.",
-            View(17 * KPC), 20, ["Each rotation at 8 kpc takes "
-            "~250 million years.", "Press V twice for the Doppler colours and tilt the view "
-            "(left-drag): the side of the disk moving away turns red, the side coming closer blue.",
-            f"The faint violet haze is the dark-matter halo: press {legend_key(bodies, 'h')} to "
-            "hide it (F6 shows the legend)."])
+    noise = galaxy_noise(scale)
+    rings = np.array([3, 5, 7, 9, 12]) * KPC
+    return galaxy_scenario(bodies, fld, eps, "A Milky-Way-sized disk galaxy: an exponential "
+            "disk (4e10 solar masses, Toomre Q = 1.0, 450 pc thick), a spherical bulge and dark "
+            "halo, all live particles. Swing amplification of the particle noise grows "
+            "multi-armed spirals within a rotation, which wind up and fade over the next few as "
+            "they heat the disk.",
+            View(17 * KPC, elevation=40), 20, ["Each rotation at 8 kpc takes ~240 million "
+            "years.", "Press V twice for the Doppler colours: the side of the disk moving away "
+            "turns red, the side coming closer blue.", f"The faint violet haze is the dark-matter "
+            f"halo: press {legend_key(bodies, 'h')} to hide it (F6 shows the legend)."],
+            # The razor-thin version's median force error at 0.3 (0.43% against 0.50%)
+            theta=0.7, check=combined(virial_check("", eps),
+                    lagrangian_check("halo", "h", 0.04 * math.sqrt(noise)),
+                    lagrangian_check("bulge", "b", 0.06 * math.sqrt(noise), (0.5, 0.9)),
+                    scale_height_check("disk", "", np.array([1, 3, 5, 7, 9, 12, 15]) * KPC,
+                            0.1 * noise),
+                    rotation_check("disk", "", rings, 0.06 * math.sqrt(noise)),
+                    spiral_arms_check("disk", "", rings, 6 / math.sqrt(noise))))
 
 
 @scenario("galaxy-barred", "galactic",
@@ -1882,16 +2297,33 @@ def galaxy_spiral(rng, scale):
 def galaxy_barred(rng, scale):
     eps = 0.08 * KPC
     model = GalaxyModel(disk=ExponentialDisk(6e10 * M_SUN, 3 * KPC, 15 * KPC),
-            bulge=PlummerDisk(0.4e10 * M_SUN, 0.4 * KPC, 4 * KPC),
-            halo=Tapered(MestelDisk(5e10 * M_SUN, 8 * KPC, 40 * KPC), 25 * KPC), Q=1.5,
-            halo_particle_weight=3.0)
+            bulge=Hernquist(0.4e10 * M_SUN, 0.3 * KPC, 4 * KPC, 2 * KPC),
+            halo=Hernquist(5e10 * M_SUN, 30 * KPC, 40 * KPC, 25 * KPC), Q=1.2,
+            halo_particle_weight=3.0, thickness=0.45 * KPC)
     bodies, fld = make_galaxy(rng, model, scaled(300_000, scale, 2000), eps)
-    return galaxy_scenario(bodies, fld, eps, "A disk-dominated galaxy (maximal disk, small "
-            "bulge, light halo, Q = 1.5). Such disks are bar-unstable (Ostriker & Peebles 1973): "
-            "a central bar with trailing spiral arms forms within ~2 rotations.",
-            View(17 * KPC), 20, ["The bar forms in the inner ~6 kpc after a few hundred "
-            "million years.", f"The faint violet haze is the dark-matter halo: press "
-            f"{legend_key(bodies, 'h')} to hide it (F6 shows the legend)."], check_rot=1.0)
+    noise = galaxy_noise(scale)
+    # The maximal disk, as hot as Q = 1.2 makes it (sigma_R ~0.45 v_c inside 5 kpc), swings out
+    # by a third of a scale length: in the first rotation, before the bar grows, its heights, the
+    # bulge's edge (in a field the disk dominates) and the outer rotation adjust by up to 15%, 8%
+    # and 5%
+    return galaxy_scenario(bodies, fld, eps, "A disk-dominated galaxy (maximal disk 450 pc "
+            "thick, Q = 1.2, small bulge, light halo). Such disks are bar-unstable (Ostriker & "
+            "Peebles 1973): a central bar with trailing spiral arms forms within ~2-3 rotations. "
+            "Over the next billion years the bar thickens out of the disk's plane, most at its "
+            "ends, the way bars grow the boxy bulges of edge-on galaxies.",
+            View(17 * KPC, elevation=40), 20, ["The bar forms in the inner ~4 kpc after about "
+            "500 million years.", f"The faint violet haze is the dark-matter halo: press "
+            f"{legend_key(bodies, 'h')} to hide it (F6 shows the legend)."], check_rot=3.0,
+            # The razor-thin version's median force error at 0.3 (0.46% against 0.50%): a
+            # disk-dominated galaxy's errors grow faster with theta than a halo-dominated one's
+            theta=0.5, check=bar_check("disk", "", 3 * KPC, 0.1), early_rot=1.0,
+            early_check=combined(virial_check("", eps),
+                    lagrangian_check("halo", "h", 0.04 * math.sqrt(noise)),
+                    lagrangian_check("bulge", "b", 0.12 * math.sqrt(noise), (0.5, 0.9)),
+                    scale_height_check("disk", "", np.array([1, 3, 5, 7, 9, 12, 15]) * KPC,
+                            0.25 * noise),
+                    rotation_check("disk", "", np.array([3, 5, 7, 9, 12]) * KPC,
+                            0.08 * math.sqrt(noise))))
 
 
 @scenario("galaxy-whirlpool", "galactic",
@@ -1899,9 +2331,10 @@ def galaxy_barred(rng, scale):
 def galaxy_whirlpool(rng, scale):
     eps = 0.08 * KPC
     n = scaled(400_000, scale, 2000)
-    main, fld = make_galaxy(rng, spiral_model(Q=1.5, halo_weight=8.0), n * 7 // 8, eps, "M51a-")
+    main, fld = make_planar_galaxy(rng, planar_spiral_model(Q=1.5, halo_weight=8.0),
+            n * 7 // 8, eps, "M51a-")
     comp_model = GalaxyModel(bulge=PlummerDisk(4.5e10 * M_SUN, 1.5 * KPC, 12 * KPC))
-    comp, _ = make_galaxy(rng, comp_model, n - n * 7 // 8, eps, "M51b-")
+    comp, _ = make_planar_galaxy(rng, comp_model, n - n * 7 // 8, eps, "M51b-")
     bodies = place_parabolic(main, comp, 22 * KPC, 250 * MYR, rng.uniform(0, 2 * math.pi))
     return galaxy_scenario(bodies.in_com_frame(), fld, eps, "A stable disk galaxy (Q = 1.5) and "
             "a compact companion a quarter of its mass on a prograde parabolic orbit with a 22 "
@@ -1918,8 +2351,9 @@ def galaxy_whirlpool(rng, scale):
 def galaxy_collision(rng, scale):
     eps = 0.08 * KPC
     n = scaled(1_000_000, scale, 4000)
-    g1, fld = make_galaxy(rng, spiral_model(Q=1.5, halo_weight=8.0), n // 2, eps, "G1-")
-    g2, _ = make_galaxy(rng, spiral_model(Q=1.5, halo_weight=8.0), n - n // 2, eps, "G2-")
+    model = planar_spiral_model(Q=1.5, halo_weight=8.0)
+    g1, fld = make_planar_galaxy(rng, model, n // 2, eps, "G1-")
+    g2, _ = make_planar_galaxy(rng, model, n - n // 2, eps, "G2-")
     g2 = g2.rotated(rng.uniform(0, 2 * math.pi))
     bodies = place_parabolic(g1, g2, 9 * KPC, 300 * MYR, rng.uniform(0, 2 * math.pi))
     return galaxy_scenario(bodies.in_com_frame(), fld, eps, "Two identical Milky-Way-sized disk "
@@ -2298,38 +2732,50 @@ def angular_momentum(b):
 
 def verify(sc, p, cfg, csv_path, simulator, duration=None):
     """Run the simulator for `duration` simulated seconds at the largest allowed timestep
-    (timestep_max_s, the worst case a user can speed up to) and check the result."""
+    (timestep_max_s, the worst case a user can speed up to) and check the result, and with an
+    early check the state at its time on the way (the run continues from that output, whose
+    velocities are synchronized, as after a pause)."""
     if not simulator.exists():
         raise FileNotFoundError(f"{simulator} not found: build the simulator first")
     duration = duration or sc.check_time or 3 * sc.show_period
     dt = round_down(p.dt_max) if math.isfinite(p.dt_max) else p.dt
     iterations = max(1, math.ceil(duration / dt))
+    early = min(iterations, math.ceil(sc.early_time / dt)) if sc.early_check else 0
     print(f"  verify: {iterations:,} iterations of {fmt_time(dt)} = {fmt_time(iterations * dt)} "
             f"simulated, ~{fmt_time(iterations / p.ips)} of wall time on the reference machine")
     with tempfile.TemporaryDirectory(prefix="scenario-verify-") as tmp:
-        test_cfg = json.loads(json.dumps(cfg))
-        test_cfg["IO"].update(universe_infile=str(csv_path.resolve()),
-                universe_outfile=str(Path(tmp) / "out.csv"), echo_config=False)
-        test_cfg["Simulation"].update(iterations=iterations, timestep=dt)
-        test_cfg["Graphics"]["enabled"] = False  # headless
-        cfg_path = Path(tmp) / "config.json"
-        cfg_path.write_text(json.dumps(test_cfg, indent=4))
+        def simulate(infile, steps, outfile):
+            test_cfg = json.loads(json.dumps(cfg))
+            test_cfg["IO"].update(universe_infile=str(infile),
+                    universe_outfile=str(Path(tmp) / outfile), echo_config=False)
+            test_cfg["Simulation"].update(iterations=steps, timestep=dt)
+            test_cfg["Graphics"]["enabled"] = False  # headless
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps(test_cfg, indent=4))
+            run = subprocess.run([str(simulator), str(cfg_path), "--verbosity", "INFO"],
+                    cwd=REPO_ROOT, capture_output=True, text=True)
+            out_path = Path(tmp) / outfile
+            if run.returncode != 0 or not out_path.exists():
+                print(run.stdout[-2000:], run.stderr[-2000:])
+                raise RuntimeError(f"simulator failed (exit code {run.returncode})")
+            return out_path
+
         t0 = time.time()
-        run = subprocess.run([str(simulator), str(cfg_path), "--verbosity", "INFO"],
-                cwd=REPO_ROOT, capture_output=True, text=True)
+        state, midway = csv_path.resolve(), None
+        if early:
+            state = simulate(state, early, "early.csv")
+            midway = (early * dt, read_csv(state))
+        final = midway[1] if early == iterations else read_csv(simulate(state, iterations - early,
+                "out.csv"))
         wall = time.time() - t0
-        out_path = Path(tmp) / "out.csv"
-        if run.returncode != 0 or not out_path.exists():
-            print(run.stdout[-2000:], run.stderr[-2000:])
-            raise RuntimeError(f"simulator failed (exit code {run.returncode})")
-        final = read_csv(out_path)
     print(f"  verify: simulator finished in {wall:.1f} s ({iterations / wall:,.0f} it/s incl. "
             f"startup)")
-    return compare(sc, final, p)
+    return compare(sc, final, p, midway)
 
 
-def compare(sc, final, p):
-    """Scenario health checks between the initial conditions and the simulator's output."""
+def compare(sc, final, p, midway=None):
+    """Scenario health checks between the initial conditions and the simulator's output, and the
+    early check on the state `midway` (its time and bodies)."""
     init = sc.bodies
     ok = True
     if not np.isfinite(final.pos).all() or not np.isfinite(final.vel).all():
@@ -2380,6 +2826,10 @@ def compare(sc, final, p):
         print(f"  ok: all {len(sc.pairs)} bound pairs hold (largest semi-major axis change "
                 f"{worst:.2%}, largest inclination change {worst_tilt / DEG:.2g} deg{unchecked})")
     ok &= not failed and not tilted
+    if midway:
+        for passed, message in sc.early_check(init, midway[1]):
+            print(f"  {'ok' if passed else 'FAIL'}: after {fmt_time(midway[0])}, {message}")
+            ok &= passed
     for passed, message in (sc.check(init, final) if sc.check else []):
         print(f"  {'ok' if passed else 'FAIL'}: {message}")
         ok &= passed

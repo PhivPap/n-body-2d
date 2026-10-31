@@ -292,9 +292,11 @@ pressing.
 Generator options: `--scale 0.1` makes 10 times fewer particles for quick tests, `--seed N` gives
 a different random realization, and `--verify` runs the simulator on each scenario at its
 `timestep_max_s` and checks that its orbits hold and keep their inclinations, that its disks keep
-their thickness, that its energy and angular momentum are conserved, and what the scenario shows:
-the three-body orbits come back, the black holes clear a cavity, the protoplanetary disk grows
-spiral arms, and so on.
+their thickness, that its energy and angular momentum are conserved, that its galaxies stay in
+equilibrium (their virial ratio, their halos' and bulges' mass radii, their disks' thickness and
+rotation), and what the scenario shows: the three-body orbits come back, the black holes clear a
+cavity, the protoplanetary disk and the spiral galaxy grow spiral arms, the barred galaxy its bar,
+and so on.
 
 Scenarios with more than 300 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
@@ -353,8 +355,8 @@ be zero: massless bodies feel gravity but don't pull anything. The final state i
 in the 3D format. Positions are in a z-up frame whose x-y plane is the scenario's reference plane
 (the ecliptic for the Solar System, Saturn's equator for its rings, a disk's or a binary's orbital
 plane, the sky for the S-stars): the generated scenarios start with a view that suits them, the
-flat ones straight down from +z, the Solar System and the disks from 25 to 40 degrees above their
-planes and the S-stars from Earth.
+flat ones straight down from +z, the Solar System, the disks and the spiral and barred galaxies
+from 25 to 40 degrees above their planes and the S-stars from Earth.
 
 ## Good to know
 
