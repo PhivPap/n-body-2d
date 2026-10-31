@@ -32,17 +32,20 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     STEPS_PER_ORBIT steps per orbit and fine steps through every periapsis) caps the default
     timestep, which is otherwise picked so the scenario plays at a watchable speed. You can speed a
     scenario up at runtime (Right arrow) up to `timestep_max_s` without breaking its tight orbits.
-  * Opening angle (a cell's side over its distance, for both trees): 0.3 for razor-thin
-    self-gravitating systems, 0.5-0.7 for 3D galaxies and 0.6 where one dominant body sets the
-    forces (0.62 for the thick protoplanetary disk, which gives it a razor-thin disk's force
-    errors at 0.6). The trees are monopole-only: in a razor-thin 100k-body spiral galaxy their
-    median force error is 0.45% at 0.3, 1.2% at 0.5 and 2.5% at 0.7, and these errors slowly puff
-    up hot components (the dark halo's half-mass radius grows by an extra ~13% * theta^2 over two
-    rotations, while a 3x smaller timestep changes nothing). A 3D galaxy's are far smaller at the
-    same theta, the more so the more its halo dominates: at 0.7 the 300k-body galaxy-spiral's
-    median is 0.43% (its 99th percentile 1.5%, the razor-thin version's 0.85% at 0.3), and its
-    halo's half-mass radius grows by 0.8% in two rotations (0.6% at 0.5); the disk-dominated
-    galaxy-barred's median is 1.1% at 0.7 and 0.46% at 0.5 (p99 1.0%, razor-thin 0.76%).
+  * Opening angle (a cell's side over its distance, for both trees): 0.6 where one dominant body
+    sets the forces; for self-gravitating systems the one that gives them the median force error
+    their razor-thin predecessors had at 0.3 (0.43-0.57%): 0.5-0.7 for galaxies, 0.5 for the
+    near-uniform toy universe, 0.85-0.9 for the dwarf galaxy and the star of the tidal scenarios
+    (and 0.62 for the thick protoplanetary disk, which gives it a razor-thin disk's force errors
+    at 0.6). The trees are monopole-only, and their errors slowly puff up hot components: in a
+    razor-thin galaxy, with median force errors of 0.45% at 0.3 and 2.5% at 0.7, the dark halo's
+    half-mass radius grew by an extra ~13% * theta^2 over two rotations, while a 3x smaller
+    timestep changed nothing. A 3D galaxy's errors are far smaller at the same theta, the more so
+    the more its halo dominates: at 0.7 the 300k-body galaxy-spiral's median is 0.43% (its 99th
+    percentile 1.5%, the razor-thin version's 0.85% at 0.3), and its halo's half-mass radius
+    grows by 0.8% in two rotations (0.6% at 0.5); the disk-dominated galaxy-barred's median is
+    1.1% at 0.7 and 0.46% at 0.5 (p99 1.0%, razor-thin 0.76%). In a near-uniform sphere they pull
+    its inside in: the toy universe turns around 0.6% smaller at 0.5 than at 0.3, 1.4% at 0.7.
   * The simulator integrates with a fixed global timestep, so a scenario can only contain orbits
     whose periods are within a few orders of magnitude of each other (a moon around a planet inside
     a galaxy would need ~1e10 steps per galactic orbit). Scenarios are designed around that: the
@@ -59,16 +62,17 @@ Physics notes:
     Rayleigh distribution with random nodes, which makes their RMS thickness the distribution's
     width times the radius. Self-gravitating disks are isothermal in z, in vertical equilibrium in
     their own pull and their central mass's or spheroids' (VerticalProfile).
-  * The galaxies of galaxy-spiral and galaxy-barred are 3D (make_galaxy()): spherical Hernquist
-    bulges and halos, isotropic, with Eddington's f(E) in the potential averaged over spheres
-    (exact without a disk, the usual approximation with one), and exponential disks as thick as
-    an isothermal sheet of 0.15 scale lengths would be. A thick disk's mid-plane field and its
-    share of the spheres' potential come from rings at its heights; on the generated bodies the
-    radial forces are within 0.3% of exact sums, the vertical ones within a few per cent.
-  * The other galaxies are razor-thin (z = 0), and so are the tidal scenarios' dwarf and star and
-    the toy universe of cosmic-web: their hot (pressure supported) components follow the exact
-    isotropic equilibrium of a planar system, f(E) = (1/2pi) dSigma/dPsi, which needs no
-    integral inversion in 2D.
+  * Galaxies (make_galaxy()) have spherical Hernquist bulges and halos, isotropic, with
+    Eddington's f(E) in the potential averaged over spheres (exact without a disk, the usual
+    approximation with one), and exponential disks as thick as an isothermal sheet of 0.15 scale
+    lengths would be. A thick disk's mid-plane field and its share of the spheres' potential come
+    from rings at its heights; on the generated bodies the radial forces are within 0.3% of exact
+    sums, the vertical ones within a few per cent. The encounters tilt their disks to the orbit
+    by Toomre & Toomre's (1972) angles (disk_tilt()).
+  * Other spheres are sampled the same way: the tidal scenarios' host, dwarf galaxy (Plummer) and
+    star (an n = 1.5 polytrope, whose f(E) is constant). The toy universe of cosmic-web is a
+    uniform sphere, a closed Friedmann universe seeded with Zel'dovich's displacements and its
+    growing mode's velocities (growth_rate()).
   * The rotation curves of disks are computed exactly (elliptic integrals over rings, with the
     simulator's Plummer softening) instead of using spherical M(<r)/r formulas. Cold disks get
     Toomre-Q based velocity dispersions and asymmetric-drift corrected rotation, each particle
@@ -90,6 +94,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+from scipy.integrate import quad, solve_ivp
 from scipy.ndimage import map_coordinates
 from scipy.special import ellipe, ellipkm1
 
@@ -375,6 +380,16 @@ def place_parabolic(b1, b2, periapsis, time_to_periapsis, arg_periapsis=0.0, inc
     return Bodies.concat(b1.moved(-f * r, -f * v), b2.moved((1 - f) * r, (1 - f) * v))
 
 
+def disk_tilt(inclination, arg_pericentre, pericentre):
+    """The rotation that turns a disk spinning about +z to Toomre & Toomre's (1972) orientation
+    towards a companion whose orbit lies in the x-y plane (counter-clockwise seen from +z, its
+    pericentre at the angle `pericentre` from the x axis): seen from the disk, the companion's
+    orbit is inclined by `inclination` (0: prograde in the disk's plane, pi: retrograde) and
+    reaches pericentre `arg_pericentre` past its ascending node, where it rises through the disk's
+    plane on the side the spin points to."""
+    return euler_rotation(pericentre - arg_pericentre + math.pi, inclination, 0.0)
+
+
 @dataclass
 class Orbiter:
     """A body (with its own satellites) on a Keplerian orbit; angles in radians, oriented as in
@@ -500,20 +515,10 @@ class Profile:
         raise NotImplementedError
 
     def sample_radii(self, rng, n):
-        grid = self._grid()
+        lo = min(self.scale(), self.r_max) * 1e-4
+        grid = np.concatenate([[0.0], np.geomspace(lo, self.r_max, 20000)])
         cum = self.cum_fraction(grid)
         return np.interp(rng.random(n), cum / cum[-1], grid)
-
-    def _grid(self):
-        lo = min(self.scale(), self.r_max) * 1e-4
-        return np.concatenate([[0.0], np.geomspace(lo, self.r_max, 20000)])
-
-    def radius_at_density(self, sigma):
-        """Inverse of the (monotonically decreasing) surface density, clamped to [0, r_max]."""
-        grid = self._grid()[1:]
-        log_s = np.log(np.maximum(self.surface_density(grid), 1e-300))
-        with np.errstate(divide="ignore"):
-            return np.interp(-np.log(sigma), -log_s, grid)
 
 
 class ExponentialDisk(Profile):
@@ -535,47 +540,6 @@ class ExponentialDisk(Profile):
 
     def scale(self):
         return self.rd
-
-
-class PlummerDisk(Profile):
-    """Surface density of a projected Plummer sphere: Sigma = M a^2 / (pi (a^2 + R^2)^2)."""
-
-    def __init__(self, mass, a, r_max):
-        self.mass, self.a, self.r_max = mass, a, r_max
-        self._norm = r_max ** 2 / (r_max ** 2 + a ** 2)
-
-    def cum_fraction(self, R):
-        R = np.minimum(np.asarray(R, float), self.r_max)
-        return R ** 2 / (R ** 2 + self.a ** 2) / self._norm
-
-    def surface_density(self, R):
-        R = np.asarray(R, float)
-        sig = self.mass / self._norm * self.a ** 2 / (math.pi * (self.a ** 2 + R ** 2) ** 2)
-        return np.where(R <= self.r_max, sig, 0.0)
-
-    def scale(self):
-        return self.a
-
-
-class MestelDisk(Profile):
-    """Cored Mestel disk, Sigma ~ 1/sqrt(R^2 + rc^2): a thin disk with a flat rotation curve.
-    Stands in for a dark halo, which in a planar simulation must be a hot planar component."""
-
-    def __init__(self, mass, core, r_max):
-        self.mass, self.rc, self.r_max = mass, core, r_max
-        self._norm = math.hypot(r_max, core) - core
-
-    def cum_fraction(self, R):
-        R = np.minimum(np.asarray(R, float), self.r_max)
-        return (np.hypot(R, self.rc) - self.rc) / self._norm
-
-    def surface_density(self, R):
-        R = np.asarray(R, float)
-        sig = self.mass / (2 * math.pi * self._norm) / np.hypot(R, self.rc)
-        return np.where(R <= self.r_max, sig, 0.0)
-
-    def scale(self):
-        return self.rc
 
 
 class PowerLawDisk(Profile):
@@ -600,42 +564,13 @@ class PowerLawDisk(Profile):
         return self.r_in
 
 
-class Tapered(Profile):
-    """`base` with its outer edge smoothed: Sigma falls to 0 between r_taper and base.r_max with a
-    cosine taper (a hard truncation of a hot component looks like a sharp-edged disc)."""
+class Sphere:
+    """Spherical density profile of scale radius a (shape(), defined by subclasses) holding `mass`
+    inside r_max: the density falls to 0 between r_taper and r_max with a cosine taper (unless it
+    does by itself, without r_taper), so that the truncated sphere's distribution function stays
+    smooth and positive."""
 
-    def __init__(self, base, r_taper):
-        self.base, self.r_max, self.r_taper = base, base.r_max, r_taper
-        grid = np.concatenate([[0.0], np.geomspace(min(base.scale(), base.r_max) * 1e-4,
-                base.r_max, 20000)])
-        sig = self.surface_density(grid, normalized=False)
-        cum = np.concatenate([[0.0], np.cumsum(np.diff(grid) * np.pi * (grid[1:] * sig[1:]
-                + grid[:-1] * sig[:-1]))])
-        self.mass = base.mass
-        self._norm = base.mass / cum[-1]
-        self._tab_r, self._tab_cum = grid, cum / cum[-1]
-
-    def taper(self, R):
-        x = np.clip((np.asarray(R, float) - self.r_taper) / (self.r_max - self.r_taper), 0, 1)
-        return 0.5 * (1 + np.cos(math.pi * x))
-
-    def surface_density(self, R, normalized=True):
-        sig = self.base.surface_density(R) * self.taper(R)
-        return sig * self._norm if normalized else sig
-
-    def cum_fraction(self, R):
-        return np.interp(R, self._tab_r, self._tab_cum)
-
-    def scale(self):
-        return self.base.scale()
-
-
-class Hernquist:
-    """Spherical Hernquist (1990) profile, rho ~ 1 / (r (r + a)^3), holding `mass` inside r_max:
-    the density falls to 0 between r_taper and r_max with a cosine taper (as in Tapered), so that
-    the truncated sphere's distribution function stays smooth and positive."""
-
-    def __init__(self, mass, a, r_max, r_taper):
+    def __init__(self, mass, a, r_max, r_taper=None):
         self.mass, self.a, self.r_max, self.r_taper = mass, a, r_max, r_taper
         grid = np.concatenate([[0.0], np.geomspace(min(a, r_max) * 1e-4, r_max, 20000)])
         shells = self._r2_rho(grid)
@@ -643,11 +578,16 @@ class Hernquist:
         self._norm = mass / (2 * math.pi * cum[-1])  # 4 pi r^2 rho dr, the trapezoids' halves
         self._tab_r, self._tab_cum = grid, cum / cum[-1]
 
+    def shape(self, r):
+        """r^2 rho without the normalization or the taper, finite at the centre."""
+        raise NotImplementedError
+
     def _r2_rho(self, r):
-        """r^2 rho without the normalization, finite at the centre."""
         r = np.asarray(r, float)
+        if self.r_taper is None:
+            return self.shape(r)
         x = np.clip((r - self.r_taper) / (self.r_max - self.r_taper), 0, 1)
-        return r / (r + self.a) ** 3 * 0.5 * (1 + np.cos(math.pi * x))
+        return self.shape(r) * 0.5 * (1 + np.cos(math.pi * x))
 
     def density(self, r):
         r = np.asarray(r, float)
@@ -661,6 +601,48 @@ class Hernquist:
 
     def sample_radii(self, rng, n):
         return np.interp(rng.random(n), self._tab_cum, self._tab_r)
+
+
+class Hernquist(Sphere):
+    """Hernquist (1990): rho ~ 1 / (r (r + a)^3), a cusp, like galaxies' bulges and dark halos."""
+
+    def shape(self, r):
+        return r / (r + self.a) ** 3
+
+
+class Plummer(Sphere):
+    """Plummer (1911): rho ~ (1 + r^2 / a^2)^(-5/2), a core, like star clusters and dwarf
+    galaxies."""
+
+    def shape(self, r):
+        return r ** 2 * (1 + (r / self.a) ** 2) ** -2.5
+
+
+def lane_emden(n):
+    """xi and theta of the Lane-Emden equation theta'' + 2 theta' / xi = -theta^n (theta(0) = 1,
+    theta'(0) = 0) from the centre to theta's first zero, the polytrope's surface."""
+    surface = lambda xi, y: y[0]
+    surface.terminal = True
+    xi0 = 1e-6  # off the singular centre, by the series theta = 1 - xi^2 / 6
+    sol = solve_ivp(lambda xi, y: [y[1], -max(y[0], 0.0) ** n - 2 * y[1] / xi], (xi0, 100.0),
+            [1 - xi0 ** 2 / 6, -xi0 / 3], events=surface, dense_output=True, rtol=1e-10,
+            atol=1e-12)
+    xi = np.linspace(0.0, sol.t_events[0][0], 4001)
+    return xi, np.concatenate([[1.0], np.maximum(sol.sol(xi[1:])[0], 0.0)])
+
+
+class Polytrope(Sphere):
+    """A polytrope's density, rho ~ theta^n of the Lane-Emden equation, out to its surface at
+    r_max: a star. As a collisionless sphere (Eddington's f(E) ~ E^(n - 3/2)), the n = 1.5 one
+    has a constant distribution function below its edge."""
+
+    def __init__(self, mass, radius, n=1.5):
+        xi, self._theta = lane_emden(n)
+        self._x, self.n = xi / xi[-1], n
+        super().__init__(mass, radius / xi[-1], radius)
+
+    def shape(self, r):
+        return r ** 2 * np.interp(r / self.r_max, self._x, self._theta) ** self.n
 
 
 class RadialField:
@@ -788,30 +770,11 @@ class RadialField:
         return float(np.max(-self.g))
 
 
-def random_directions(rng, n):
-    """Unit vectors in the x-y plane."""
-    ang = rng.uniform(0, 2 * math.pi, n)
-    return np.stack([np.cos(ang), np.sin(ang), np.zeros(n)], -1)
-
-
 def isotropic_directions(rng, n):
     """Unit vectors uniform over the sphere."""
     cos_t, ang = rng.uniform(-1, 1, n), rng.uniform(0, 2 * math.pi, n)
     sin_t = np.sqrt(1 - cos_t ** 2)
     return np.stack([sin_t * np.cos(ang), sin_t * np.sin(ang), cos_t], -1)
-
-
-def sample_hot(rng, n, profile, fld):
-    """Positions & velocities of a non-rotating, isotropic component with surface density
-    `profile`, in equilibrium in the total field `fld`. In a planar system f(E) =
-    (1/2pi) dSigma/dPsi exactly, so at radius R a speed follows from a random 'turning radius'
-    R' >= R with Sigma(R') = u Sigma(R), u ~ U(0,1): v^2 = 2 (Psi(R) - Psi(R'))."""
-    R = profile.sample_radii(rng, n)
-    target = rng.random(n) * profile.surface_density(R)
-    r_turn = np.maximum(profile.radius_at_density(np.maximum(target, 1e-300)), R)
-    v = np.sqrt(np.maximum(2 * (fld.psi(R) - fld.psi(r_turn)), 0.0))
-    pos = R[:, None] * random_directions(rng, n)
-    return pos, v[:, None] * random_directions(rng, n)
 
 
 def sample_spheroid(rng, n, comp, fld):
@@ -941,12 +904,11 @@ class VerticalProfile:
 def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5, sigma_z=None):
     """Positions & velocities of a rotating disk with Toomre parameter Q (stellar: sigma_R =
     3.36 G Sigma Q / kappa, at most sigma_cap times the circular speed), epicyclic sigma_phi,
-    and asymmetric-drift corrected rotation (radial Jeans equation). It is razor-thin, or in
-    vertical equilibrium: the thick disk's of `fld` (fld.vertical), or with the vertical
-    dispersion `sigma_z(R)` one solved here (VerticalProfile, in `fld`'s point mass and spherical
-    components and its own pull, though fld's mid-plane field is a razor-thin disk's). Each
-    particle rotates as the point mass, the spherical components and the disk pull it at its
-    height."""
+    and asymmetric-drift corrected rotation (radial Jeans equation), in vertical equilibrium: the
+    thick disk's of `fld` (fld.vertical), or with the vertical dispersion `sigma_z(R)` one solved
+    here (VerticalProfile, in `fld`'s point mass and spherical components and its own pull,
+    though fld's mid-plane field is a razor-thin disk's). Each particle rotates as the point
+    mass, the spherical components and the disk pull it at its height."""
     R = profile.sample_radii(rng, n)
     Rg = np.geomspace(max(profile.r_max * 1e-4, 1e-300), profile.r_max, 4000)
     vc = fld.v_circ(Rg)
@@ -964,8 +926,8 @@ def sample_cold_disk(rng, n, profile, fld, Q, sigma_cap=0.5, sigma_z=None):
     vertical = fld.vertical
     if sigma_z is not None:
         vertical = VerticalProfile([profile], fld, sigma_z, max(R.min(), 1e-3 * R.max()), R.max())
-    z, v_z = vertical.sample(rng, R) if vertical else (np.zeros(n), np.zeros(n))
-    lift = fld.lift(R, z) + (vertical.lift(R, z) if vertical else 0.0)
+    z, v_z = vertical.sample(rng, R)
+    lift = fld.lift(R, z) + vertical.lift(R, z)
     v_p = np.sqrt(np.maximum(at(vphi) ** 2 - lift, 0.0)) + noise_p
     # never launch a particle above 95% of the local escape speed
     v_esc = np.sqrt(2 * fld.psi(R))
@@ -1006,11 +968,11 @@ def particle_counts(n_total, masses, weights=None):
 @dataclass
 class GalaxyModel:
     disk: Profile | None = None
-    bulge: Profile | Hernquist | None = None  # a surface density in a planar galaxy
-    halo: Profile | Hernquist | None = None
+    bulge: Sphere | None = None
+    halo: Sphere | None = None
     Q: float = 1.5
     halo_particle_weight: float = 1.0  # halo particles this many times heavier than the rest
-    thickness: float = 0.0  # z0 of the isothermal sheet whose sigma_z the disk has (0: planar)
+    thickness: float = 0.0  # z0 of the isothermal sheet whose sigma_z the disk has
 
 
 def galaxy_components(model):
@@ -1036,22 +998,6 @@ def make_galaxy(rng, model, n, eps, prefix=""):
             pos, vel = sample_cold_disk(rng, count, comp, fld, model.Q)
         else:
             pos, vel = sample_spheroid(rng, count, comp, fld)
-        parts.append(Bodies.group(prefix + tag, comp.mass / count, pos, vel))
-    return Bodies.concat(*parts).in_com_frame(), fld
-
-
-def make_planar_galaxy(rng, model, n, eps, prefix=""):
-    """Equilibrium razor-thin galaxy (disk + bulge + halo, any of them optional, all surface
-    densities: the bulge and halo are hot planar components) in its COM frame."""
-    comps = galaxy_components(model)
-    fld = RadialField([c for c, _, _ in comps], eps)
-    counts = particle_counts(n, [c.mass for c, _, _ in comps], [w for _, _, w in comps])
-    parts = []
-    for (comp, tag, _), count in zip(comps, counts):
-        if comp is model.disk:
-            pos, vel = sample_cold_disk(rng, count, comp, fld, model.Q)
-        else:
-            pos, vel = sample_hot(rng, count, comp, fld)
         parts.append(Bodies.group(prefix + tag, comp.mass / count, pos, vel))
     return Bodies.concat(*parts).in_com_frame(), fld
 
@@ -1765,6 +1711,20 @@ def ids_with_prefix(prefix):
     return lambda b: np.flatnonzero(np.char.startswith(b.ids, prefix))
 
 
+def densest(pos, radius):
+    """The densest part of a group of bodies (positions `pos`): the mean position within spheres
+    shrinking around their median, down to a quarter of `radius` (Power et al. 2003)."""
+    c = np.median(pos, 0)
+    r = np.linalg.norm(pos - c, axis=1).max()
+    while r > radius / 4:
+        r *= 0.7
+        near = np.linalg.norm(pos - c, axis=1) < r
+        if near.sum() < 100:
+            break
+        c = pos[near].mean(0)
+    return c
+
+
 @scenario("saturn-rings", "disks",
         "Saturn's rings with their gaps, shepherd moons and major moons (250k bodies)")
 def saturn_rings(rng, scale):
@@ -2195,6 +2155,51 @@ def spiral_arms_check(label, prefix, edges, required, ms=(2, 3, 4)):
     return check
 
 
+def tails_check(prefixes, radius, required, latitude):
+    """--verify check: galaxies (ids starting with `prefixes`) threw out tidal tails that leave
+    their orbital plane, the x-y plane: a share within `required` (a range: tails, not torn
+    galaxies) of each one's disk particles is farther than `radius` from every galaxy's centre
+    (the densest part of its bulge), with an RMS sine of their latitude above that plane, seen
+    from the galaxies' centre of mass, of at least `latitude` (0 in a planar encounter)."""
+    def check(init, final):
+        centres = [densest(final.pos[np.char.startswith(final.ids, p + "b")], radius)
+                for p in prefixes]
+        com, out = final.com()[0], []
+        for p in prefixes:
+            pos = final.pos[np.char.startswith(final.ids, p + "d")]
+            far = np.all([np.linalg.norm(pos - c, axis=1) > radius for c in centres], 0)
+            x = pos[far] - com
+            lat = math.sqrt(np.mean(x[:, 2] ** 2 / (x ** 2).sum(1))) if far.any() else 0.0
+            out.append((required[0] <= far.mean() <= required[1] and lat >= latitude,
+                    f"{far.mean():.1%} of the {p}* disk in tidal tails, farther than "
+                    f"{fmt_dist(radius)} from both galaxies' centres (allowed {required[0]:.0%}-"
+                    f"{required[1]:.0%}), the RMS sine of their latitude above the orbital plane "
+                    f"{lat:.2f} (required {latitude:g})"))
+        return out
+
+    return check
+
+
+def grand_design_check(label, prefix, edges, required):
+    """--verify check: a galaxy disk grew two grand-design arms: its m = 2 density wave (the
+    Fourier amplitude over the particles' noise, as in spiral_arms_check(), mean over the annuli
+    between `edges`) reaches `required` and is the strongest of m = 1-4."""
+    def waves(b):
+        R, phi, _, _ = disk_coordinates(b, prefix)
+        return np.mean([np.abs(np.exp(1j * np.arange(1, 5)[:, None] * phi[a]).sum(1))
+                / math.sqrt(a.sum()) for a in annuli(R, edges)], 0)
+
+    def check(init, final):
+        w0, w1 = waves(init), waves(final)
+        return [(w1[1] > required and w1[1] == w1.max(), f"the {label} grew two grand-design "
+                f"arms: m = 2 density wave at {edges[0] / KPC:g}-{edges[-1] / KPC:g} kpc "
+                f"{w0[1]:.1f} -> {w1[1]:.1f} times the particles' noise (required {required:.2g}"
+                f"), the strongest (m = 1, 3, 4: " + ", ".join(f"{w:.1f}" for w in w1[[0, 2, 3]])
+                + ")")]
+
+    return check
+
+
 def bar_check(label, prefix, r_bar, required):
     """--verify check: a galaxy disk formed a bar: the m = 2 Fourier amplitude of its particles
     within r_bar, |sum exp(2 i phi)| / N, reaches `required` (an axisymmetric disk's is ~N^-1/2)."""
@@ -2214,28 +2219,16 @@ def spiral_model(mass=1.0, size=1.0, Q=1.0, halo_weight=3.0):
     """Sub-maximal disk (about half of the mass inside 2.2 disk scale lengths, 0.15 of a scale
     length thick, which dilutes its self-gravity as much as raising Q by ~1.2) with a compact
     bulge and a dark halo, Hernquist spheres. The halo (with an NFW-like 1/r cusp inside its
-    scale radius of 20 kpc, truncated at 40) gives the rotation curve of the planar model's cored
-    one to 3% beyond 3 kpc, flat at ~200 km/s. Halo particles are `halo_weight` times heavier, so
-    that most of the particles (and of the light: the halo shows up as a haze) go to the disk;
-    the disk's own noise heats it more than such halo particles do."""
+    scale radius of 20 kpc, truncated at 40) keeps the rotation curve flat at ~200 km/s beyond 3
+    kpc, as the razor-thin model's cored one did (to 3%). Halo particles are `halo_weight` times
+    heavier, so that most of the particles (and of the light: the halo shows up as a haze) go to
+    the disk; the disk's own noise heats it more than such halo particles do."""
     return GalaxyModel(disk=ExponentialDisk(4e10 * mass * M_SUN, 3 * size * KPC, 15 * size * KPC),
             bulge=Hernquist(1e10 * mass * M_SUN, 0.6 * size * KPC, 6 * size * KPC,
                     3 * size * KPC),
             halo=Hernquist(1.4e11 * mass * M_SUN, 20 * size * KPC, 40 * size * KPC,
                     25 * size * KPC), Q=Q, halo_particle_weight=halo_weight,
             thickness=0.45 * size * KPC)
-
-
-def planar_spiral_model(mass=1.0, size=1.0, Q=1.2, halo_weight=3.0):
-    """Sub-maximal disk (about half of the mass inside 2.2 disk scale lengths) with a compact
-    bulge and a cored dark halo (planar, see MestelDisk). Halo particles are `halo_weight` times
-    heavier, so most of the particles (and of the light: the halo shows up as a haze) go to the
-    disk; heavier halo particles heat the disk faster, though."""
-    return GalaxyModel(disk=ExponentialDisk(4e10 * mass * M_SUN, 3 * size * KPC, 15 * size * KPC),
-            bulge=PlummerDisk(1e10 * mass * M_SUN, 0.8 * size * KPC, 6 * size * KPC),
-            halo=Tapered(MestelDisk(1.4e11 * mass * M_SUN, 3 * size * KPC, 40 * size * KPC),
-                    25 * size * KPC), Q=Q,
-            halo_particle_weight=halo_weight)
 
 
 def galaxy_styles(prefix=""):
@@ -2331,19 +2324,29 @@ def galaxy_barred(rng, scale):
 def galaxy_whirlpool(rng, scale):
     eps = 0.08 * KPC
     n = scaled(400_000, scale, 2000)
-    main, fld = make_planar_galaxy(rng, planar_spiral_model(Q=1.5, halo_weight=8.0),
-            n * 7 // 8, eps, "M51a-")
-    comp_model = GalaxyModel(bulge=PlummerDisk(4.5e10 * M_SUN, 1.5 * KPC, 12 * KPC))
-    comp, _ = make_planar_galaxy(rng, comp_model, n - n * 7 // 8, eps, "M51b-")
-    bodies = place_parabolic(main, comp, 22 * KPC, 250 * MYR, rng.uniform(0, 2 * math.pi))
-    return galaxy_scenario(bodies.in_com_frame(), fld, eps, "A stable disk galaxy (Q = 1.5) and "
-            "a compact companion a quarter of its mass on a prograde parabolic orbit with a 22 "
-            "kpc perigalacticon after 250 million years. The tidal kick raises the two-armed "
-            "grand-design spiral and the bridge that make M51, the Whirlpool, famous (Toomre & "
-            "Toomre 1972).", View(45 * KPC), 20, ["Closest approach happens about 250 "
-            "million years in.", f"The faint violet haze is the galaxy's dark-matter halo: press "
-            f"{legend_key(bodies, 'M51a-h')} to hide it (F6 shows the legend)."], check_rot=3.0,
-            virial_prefix="M51a-", styles=galaxy_styles("M51a-") | {"M51b-b": style("#ffb070")})
+    main, fld = make_galaxy(rng, spiral_model(Q=1.2, halo_weight=8.0), n * 7 // 8, eps, "M51a-")
+    comp_model = GalaxyModel(bulge=Hernquist(main.total_mass / 3, 1 * KPC, 10 * KPC, 5 * KPC))
+    comp, _ = make_galaxy(rng, comp_model, n - n * 7 // 8, eps, "M51b-")
+    # Toomre & Toomre's (1972) M51: a companion a third of the galaxy's mass passing at 75
+    # degrees to its disk, through the disk's plane at pericentre
+    bodies = place_parabolic(main, comp, 22 * KPC, 250 * MYR, inclination=75 * DEG)
+    rings = np.array([5, 7, 9, 12, 15]) * KPC
+    return galaxy_scenario(bodies.in_com_frame(), fld, eps, "A stable disk galaxy (Q = 1.2) and "
+            "a compact companion a third of its mass on a prograde parabolic orbit inclined by "
+            "75 degrees to the disk, which it crosses at its 22 kpc perigalacticon after 250 "
+            "million years. The tidal kick raises the two-armed grand-design spiral and the "
+            "bridge to the companion that make M51, the Whirlpool, famous (Toomre & Toomre 1972).",
+            View(45 * KPC, elevation=55), 20, ["Closest approach happens about 250 million years "
+            "in; the arms are strongest some 200 million years later.", "Press T to look down on "
+            "the disk: the companion appears at the end of an arm, as in photographs of M51.",
+            f"The faint violet haze is the galaxy's dark-matter halo: press "
+            f"{legend_key(bodies, 'M51a-h')} to hide it (F6 shows the legend)."],
+            # The razor-thin version's median force error at 0.3 (0.46% against 0.48%)
+            theta=0.7, virial_prefix="M51a-",
+            styles=galaxy_styles("M51a-") | {"M51b-b": style("#ffb070")},
+            # 450 million years: the arms 200 million years after the pericentre
+            check_rot=1.9, check=grand_design_check("disk", "M51a-", rings,
+                    20 / math.sqrt(galaxy_noise(scale))))
 
 
 @scenario("galaxy-collision", "galactic",
@@ -2351,147 +2354,284 @@ def galaxy_whirlpool(rng, scale):
 def galaxy_collision(rng, scale):
     eps = 0.08 * KPC
     n = scaled(1_000_000, scale, 4000)
-    model = planar_spiral_model(Q=1.5, halo_weight=8.0)
-    g1, fld = make_planar_galaxy(rng, model, n // 2, eps, "G1-")
-    g2, _ = make_planar_galaxy(rng, model, n - n // 2, eps, "G2-")
-    g2 = g2.rotated(rng.uniform(0, 2 * math.pi))
-    bodies = place_parabolic(g1, g2, 9 * KPC, 300 * MYR, rng.uniform(0, 2 * math.pi))
+    # Halo particles 8 times heavier than the rest, as in models of the Antennae (Karl et al.
+    # 2010: 17 times), leave 59% of the particles to the disks, for the tails; at 500k particles
+    # a galaxy the disks thicken as much as with 3 times heavier ones (their own noise dominates)
+    model = spiral_model(Q=1.2, halo_weight=8.0)
+    g1, fld = make_galaxy(rng, model, n // 2, eps, "G1-")
+    g2, _ = make_galaxy(rng, model, n - n // 2, eps, "G2-")
+    # Toomre & Toomre's (1972) Antennae: both disks inclined by 60 degrees to the orbit, the
+    # pericentre 30 degrees before the ascending node
+    g1 = g1.turned(disk_tilt(60 * DEG, -30 * DEG, 0.0))
+    g2 = g2.turned(disk_tilt(60 * DEG, -30 * DEG, math.pi))
+    bodies = place_parabolic(g1, g2, 9 * KPC, 300 * MYR)
     return galaxy_scenario(bodies.in_com_frame(), fld, eps, "Two identical Milky-Way-sized disk "
             "galaxies (500k particles each, with bulges and dark halos) on a prograde parabolic "
-            "orbit with a 9 kpc closest approach after 300 million years. Both disks fling out "
-            "long tidal tails and bridges, fall back together and merge within ~1.5 billion "
-            "years, like the Antennae galaxies (Toomre & Toomre 1972).", View(50 * KPC),
-            30, ["The galaxies meet ~300 million years in; zoom out to follow the tails.",
+            "orbit with a 9 kpc closest approach after 300 million years, their disks tilted by 60 "
+            "degrees to the orbit as in Toomre & Toomre's (1972) model of the Antennae. Both "
+            "disks fling out long tidal tails that leave the orbital plane, fall back together "
+            "and merge within a billion years.", View(50 * KPC, elevation=40, azimuth=0), 30,
+            ["The galaxies meet ~300 million years in; zoom out to follow the tails, and turn "
+            "the view edge-on to the orbit (left-drag) to see them leave its plane.",
             f"The faint violet haze is each galaxy's dark-matter halo: press "
             f"{legend_key(bodies, 'G1-h')} and {legend_key(bodies, 'G2-h')} to hide it (F6 shows "
-            "the legend)."], check_rot=2.0, virial_prefix="G1-",
-            styles=galaxy_styles("G1-") | galaxy_styles("G2-"))
+            "the legend)."], check_rot=2.0,
+            # The razor-thin version's median force error at 0.3 (0.49% against 0.50%)
+            theta=0.7, virial_prefix="G1-",
+            styles=galaxy_styles("G1-") | galaxy_styles("G2-"),
+            check=tails_check(("G1-", "G2-"), 30 * KPC, (0.05, 0.25), 0.15))
+
+
+def radial_period(psi, r_apo, r_peri):
+    """The speed at apocentre and the radial period of an orbit between r_apo and r_peri in the
+    spherical relative potential psi(r) (> 0, increasing inwards)."""
+    v_apo = math.sqrt(2 * (psi(r_peri) - psi(r_apo)) / ((r_apo / r_peri) ** 2 - 1))
+    # r = (r_apo + r_peri) / 2 - (r_apo - r_peri) / 2 cos u spares the apsides' singularities
+    u = (np.arange(4000) + 0.5) * math.pi / 4000
+    r = 0.5 * (r_apo + r_peri) - 0.5 * (r_apo - r_peri) * np.cos(u)
+    v_r = np.sqrt(np.maximum(v_apo ** 2 + 2 * (psi(r) - psi(r_apo)) - (r_apo * v_apo / r) ** 2,
+            1e-300))
+    return v_apo, 2 * float((0.5 * (r_apo - r_peri) * np.sin(u) / v_r).sum()) * math.pi / 4000
+
+
+def stream_check(label, prefix, center, radius, required, spread):
+    """--verify check: a satellite was torn into streams: at least `required` of the bodies whose
+    ids start with `prefix` are farther than `radius` from what is left of it (its densest part)
+    and spread round the host (the bodies whose ids start with `center`, their densest part): a
+    tenth of those stripped are more than `spread` [rad] ahead of or behind it, seen from there."""
+    def check(init, final):
+        pos = final.pos[np.char.startswith(final.ids, prefix)]
+        host = densest(final.pos[np.char.startswith(final.ids, center)], radius)
+        rest = densest(pos, radius)
+        stripped = np.linalg.norm(pos - rest, axis=1) > radius
+        a, b = pos[stripped] - host, rest - host
+        angle = np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), a @ b)
+        reach = float(np.quantile(angle, 0.9)) if stripped.any() else 0.0
+        return [(stripped.mean() >= required and reach >= spread, f"{stripped.mean():.0%} of the "
+                f"{label} torn off, farther than {fmt_dist(radius)} from what is left of it "
+                f"(required {required:.0%}), a tenth of them more than {reach / DEG:.0f} deg ahead "
+                f"of or behind it round the host (required {spread / DEG:.0f})")]
+
+    return check
 
 
 @scenario("tidal-stream", "galactic",
-        "A dwarf galaxy torn into long tidal streams by a massive host (100k bodies)")
+        "A dwarf galaxy torn into long tidal streams by a massive host (300k bodies)")
 def tidal_stream(rng, scale):
-    host = 2e11 * M_SUN
-    dwarf = PlummerDisk(2e9 * M_SUN, 1.0 * KPC, 8 * KPC)
-    eps = 0.03 * KPC
-    fld = RadialField([dwarf], eps)
+    eps = 0.03 * KPC  # about the particles' spacing at the dwarf's centre
     n = scaled(100_000, scale, 1000)
-    pos, vel = sample_hot(rng, n - 1, dwarf, fld)
-    sat = Bodies.group("dwarf-", dwarf.mass / (n - 1), pos, vel).in_com_frame()
+    # Loose enough to lose about a quarter of its stars at each of its first two pericentres and
+    # the rest at the third, like the Sagittarius dwarf: a 1 kpc Plummer sphere keeps 70% after
+    # two, and its dense core outshines the streams
+    dwarf_model = Plummer(2e9 * M_SUN, 1.25 * KPC, 8 * KPC, 5 * KPC)
+    pos, vel = sample_spheroid(rng, n, dwarf_model, RadialField([], eps, spheroids=[dwarf_model]))
+    dwarf = Bodies.group("dwarf-", dwarf_model.mass / n, pos, vel).in_com_frame()
+    # A spheroidal galaxy, its stellar body and dark halo live particles of equal masses: with
+    # twice as many as the dwarf the streams come out as they do with four times as many
+    host, fld = make_galaxy(rng, GalaxyModel(bulge=Hernquist(1e10 * M_SUN, 1 * KPC, 10 * KPC,
+            5 * KPC), halo=Hernquist(1.9e11 * M_SUN, 12 * KPC, 100 * KPC, 60 * KPC)), 2 * n, eps,
+            "host-")
+    # From the apocentre (50 kpc) to a 10 kpc pericentre in the host's potential, the dwarf
+    # pulling as a point mass, in the x-y plane
     apo, peri = 50 * KPC, 10 * KPC
-    a, e = (apo + peri) / 2, (apo - peri) / (apo + peri)
-    mu = G * (host + dwarf.mass)
-    r, v = orbit_state(mu, a, e, rng.uniform(0, 2 * math.pi), math.pi)  # start at apocentre
-    f = dwarf.mass / (host + dwarf.mass)
-    bodies = Bodies.concat(Bodies.single("host", host, -f * r, -f * v),
-            sat.moved((1 - f) * r, (1 - f) * v)).in_com_frame()
-    P = orbital_period(mu, a)
-    t_peri = PERIAPSIS_STEP_FRACTION * periapsis_time_scale(G * host, 0.5 * peri)
-    return Scenario(bodies, "A dwarf galaxy (2e9 solar masses, 100k stars in equilibrium) on an "
-            "eccentric orbit (50 to 10 kpc) around a 2e11 solar-mass host, drawn as a single "
-            "point mass. Each pericentre passage strips stars into a leading and a trailing "
-            "stream, which wrap around the host like the Sagittarius stream.",
-            View(58 * KPC), show_period=P, show_seconds=20, softening=eps,
-            dt_max=min(galaxy_dt_max(fld, eps), t_peri), trails=0.0,
-            self_gravitating=True, check_time=2 * P, virial_prefix="dwarf-",
-            tips=["Each orbit takes ~1.1 billion years; streams grow at every pericentre."],
-            styles={"dwarf": style("#bcd3ff")})
+    v_apo, P = radial_period(lambda r: fld.mean_psi(r) + G * dwarf.total_mass / r, apo, peri)
+    f = dwarf.total_mass / (host.total_mass + dwarf.total_mass)
+    r, v = np.array([apo, 0.0, 0.0]), np.array([0.0, v_apo, 0.0])
+    bodies = Bodies.concat(host.moved(-f * r, -f * v), dwarf.moved((1 - f) * r, (1 - f) * v))
+    return Scenario(bodies.in_com_frame(), "A dwarf galaxy (2e9 solar masses, 100k stars in "
+            "equilibrium) on an eccentric orbit (50 to 10 kpc) around a spheroidal galaxy of 2e11 "
+            "solar masses, its stars and dark halo 200k live particles. Each pericentre passage "
+            "strips stars into a leading and a trailing stream, which wrap around the host like "
+            "the Sagittarius stream, until the dwarf dissolves at the third. The host is "
+            "spherical, so the streams stay near the plane of the dwarf's orbit.",
+            View(65 * KPC, elevation=60), show_period=P, show_seconds=20,
+            softening=eps, dt_max=galaxy_dt_max(fld, eps), trails=0.0,
+            # The razor-thin version's median force error at 0.3 (0.45% against 0.47%)
+            theta=0.9, self_gravitating=True, check_time=2 * P, virial_prefix="dwarf-",
+            check=stream_check("dwarf's stars", "dwarf-", "host-b", 5 * KPC, 0.3, 90 * DEG),
+            tips=[f"Each orbit takes ~{P / (1e9 * YEAR):.1f} billion years; streams grow at every "
+                    "pericentre.", "Turn the view edge-on to the dwarf's orbit (left-drag) to see "
+                    f"the streams stay near its plane; {legend_key(bodies, 'host-h')} hides the "
+                    "host's dark halo."],
+            styles={"dwarf": style("#bcd3ff"), "host-b": style("#ffd08a"),
+                    "host-h": style("#7d6aa8", 0.25)})
+
+
+def disruption_check(label, prefix, center, radius, bound=(0.4, 0.6), left=0.05):
+    """--verify check: a star (the bodies whose ids start with `prefix`, of `radius`) was shredded
+    by the body `center`: at most `left` of it is still within half its radius of its densest
+    part, and between bound[0] and bound[1] of the debris is bound to `center` (in its pull
+    alone)."""
+    def check(init, final):
+        idx = ids_with_prefix(prefix)(final)
+        dr, dv, m = relative_to(final, idx, center)
+        bound_share = np.mean(0.5 * (dv ** 2).sum(1) < G * m / np.linalg.norm(dr, axis=1))
+        pos = final.pos[idx]
+        core = np.mean(np.linalg.norm(pos - densest(pos, radius), axis=1) < radius / 2)
+        return [(core <= left and bound[0] <= bound_share <= bound[1], f"the {label} was "
+                f"shredded ({core:.1%} still within half its radius of its densest part, allowed "
+                f"{left:.0%}), {bound_share:.1%} of its debris bound to {center} (allowed "
+                f"{bound[0]:.0%}-{bound[1]:.0%})")]
+
+    return check
 
 
 @scenario("tidal-disruption", "galactic",
         "A star shredded by a black hole: half its debris escapes, half falls back (50k bodies)")
 def tidal_disruption(rng, scale):
-    m_bh, m_star = 2000 * M_SUN, M_SUN
-    star = PlummerDisk(m_star, 0.4 * R_SUN, 2.5 * R_SUN)
-    eps = 0.02 * R_SUN
-    fld = RadialField([star], eps)
+    m_bh = 2000 * M_SUN
+    # A convective star's structure, held up by its particles' motions
+    star = Polytrope(M_SUN, R_SUN, 1.5)
+    eps = 0.02 * R_SUN  # about the particles' spacing at the star's centre
+    fld = RadialField([], eps, spheroids=[star])
     n = scaled(50_000, scale, 1000)
-    pos, vel = sample_hot(rng, n - 1, star, fld)
-    blob = Bodies.group("star-", m_star / (n - 1), pos, vel).in_com_frame()
-    r_t = R_SUN * (m_bh / m_star) ** (1 / 3)  # tidal radius
+    pos, vel = sample_spheroid(rng, n - 1, star, fld)
+    blob = Bodies.group("star-", star.mass / (n - 1), pos, vel).in_com_frame()
+    r_t = R_SUN * (m_bh / star.mass) ** (1 / 3)  # tidal radius
     q = r_t / 1.5  # penetration factor beta = 1.5
-    t_dyn = math.sqrt((0.4 * R_SUN) ** 3 / (G * m_star))
-    bodies = place_parabolic(Bodies.single("black-hole", m_bh), blob, q, 30 * t_dyn)
+    t_dyn = math.sqrt(R_SUN ** 3 / (G * star.mass))
+    # In the x-y plane, from 76 solar radii, where the hole's tides are 1% of the star's gravity
+    bodies = place_parabolic(Bodies.single("black-hole", m_bh), blob, q, 8 * t_dyn)
     a_min = r_t ** 2 / (2 * R_SUN)  # most bound debris
     t_fallback = orbital_period(G * m_bh, a_min)
     return Scenario(bodies.in_com_frame(), "A Sun-like star (50k particles held together only "
-            "by their own gravity) on a parabolic orbit around a 2000 solar-mass black hole, "
-            "passing 1.5x inside its tidal radius. It is stretched into a stream: about half the "
-            "debris is unbound and escapes, the rest returns on eccentric orbits after ~"
-            f"{t_fallback / 3600:.0f} hours and wraps around the hole.", View(120 * R_SUN),
-            show_period=30 * t_dyn + t_fallback, show_seconds=60, softening=eps,
+            "by their own gravity, with the density of a convective star) on a parabolic orbit "
+            "around a 2000 solar-mass black hole, passing 1.5x inside its tidal radius. It is "
+            "stretched into a stream: about half the debris is unbound and escapes, the rest "
+            f"returns on eccentric orbits after ~{t_fallback / 3600:.0f} hours and wraps around "
+            "the hole.", View(120 * R_SUN, elevation=40), show_period=8 * t_dyn + t_fallback,
+            show_seconds=60, softening=eps,
             dt_max=min(fld.min_orbital_period() / 100,
                     PERIAPSIS_STEP_FRACTION * periapsis_time_scale(G * m_bh, q - 2 * R_SUN)),
-            trails=0.3, self_gravitating=True, check_time=30 * t_dyn + t_fallback,
+            trails=0.3,
+            # The razor-thin version's median force error at 0.3 (0.42% against 0.43%)
+            theta=0.85, self_gravitating=True, check_time=8 * t_dyn + t_fallback,
             virial_prefix="star-",
+            check=disruption_check("star", "star-", "black-hole", R_SUN),
             tips=["The star reaches the black hole after a few hours of simulated time.",
                     "Press V for the Speed colours: the escaping half of the debris is the "
                     "fastest."], styles={"star": style("#ffcf9f")})
 
 
+def universe_check(when, friedmann, allowed, half_mass, cell, required):
+    """--verify check: a toy universe's size relative to its start, by its RMS radius or, with
+    `half_mass`, its half-mass radius (which particles flung out of its clumps don't move), is
+    within `allowed` (a range; Friedmann's scale factor `friedmann` for reference), and it grew a
+    web: at least `required` of its particles are in cells `cell` wide (comoving, scaled by its
+    size) at least 8 times as dense as its mean."""
+    def check(init, final):
+        def radius(b):
+            r = np.linalg.norm(b.pos - b.com()[0], axis=1)
+            return np.median(r) if half_mass else math.sqrt(np.mean(r ** 2))
+
+        size = radius(final) / radius(init)
+        _, cells, counts = np.unique(np.floor((final.pos - final.com()[0]) / (size * cell)),
+                axis=0, return_inverse=True, return_counts=True)
+        r0 = math.sqrt(5 / 3) * math.sqrt(np.mean(((init.pos - init.com()[0]) ** 2).sum(1)))
+        dense = np.mean(counts[cells] >= 8 * len(init) * cell ** 3 / (4 / 3 * math.pi * r0 ** 3))
+        return [(allowed[0] <= size <= allowed[1] and dense >= required, f"the universe is "
+                f"{size:.2f}x its starting size by its {'half-mass' if half_mass else 'RMS'} "
+                f"radius{when} (Friedmann's {friedmann:.2f}; allowed {allowed[0]:.2f}-"
+                f"{allowed[1]:.2f}), {dense:.0%} of its particles in clumps and filaments 8 times "
+                f"as dense as the mean (required {required:.0%})")]
+
+    return check
+
+
+def growth_rate(a_max):
+    """f = d ln D / d ln a at a = 1 of the growing mode of density perturbations in a closed
+    universe of matter that turns around at a = a_max: D ~ H int_0^a da' / (a' H)^3 (Heath 1977),
+    H^2 ~ a^-3 - a^-2 / a_max."""
+    h2 = lambda a: a ** -3 - a ** -2 / a_max
+    J = quad(lambda a: (1 / a - 1 / a_max) ** -1.5, 0.0, 1.0)[0]
+    return 0.5 * (-3 + 2 / a_max) / h2(1.0) + 1 / (J * h2(1.0) ** 1.5)
+
+
 @scenario("cosmic-web", "galactic",
-        "A toy 2D universe expands, grows a web of filaments and clusters, and recollapses (1M)")
+        "A toy universe expands, grows a web of filaments and clusters, and recollapses (2M)")
 def cosmic_web(rng, scale):
-    """A Maclaurin disk has an in-plane force exactly linear in R, so with a Hubble flow it
-    expands homologously like a closed Friedmann universe: a'' = -C / a^2 with
-    C = Omega0^2 = 3 pi G M / (4 R0^3). Particles start on a jittered grid (quiet, no Poisson
-    noise on large scales) displaced by a Gaussian random field (Zel'dovich-style) that seeds
-    the filaments."""
-    n_target = scaled(1_000_000, scale, 10_000)
+    """A uniform sphere pulls exactly linearly in r, so with a Hubble flow it expands
+    homologously like a closed Friedmann universe: a'' = -C / a^2 with C = G M / R0^3. Particles
+    start on a jittered lattice (quiet, no Poisson noise on large scales) displaced by a Gaussian
+    random field (Zel'dovich's approximation), which seeds the web."""
+    # 2M particles, 156 lattice spacings across (1M would be 124): the app still draws them at
+    # 100 frames per second (211 uncapped), simulating 104 steps per second
+    n_target = scaled(2_000_000, scale, 10_000)
     mass, r0 = 2e15 * M_SUN, 10e3 * KPC
     a_max = 3.0  # expands to 3x its size before turning around
-    omega0 = math.sqrt(3 * math.pi * G * mass / (4 * r0 ** 3))
-    h0 = math.sqrt(2 * (1 - 1 / a_max)) * omega0  # (a'^2 / 2 - C / a = -C / a_max at a = 1)
+    C = G * mass / r0 ** 3
+    h0 = math.sqrt(2 * C * (1 - 1 / a_max))  # (a'^2 / 2 - C / a = -C / a_max at a = 1)
 
-    # Jittered grid in the unit disk
-    k = math.sqrt(n_target / math.pi)
+    # Jittered lattice in the unit sphere
+    k = (3 * n_target / (4 * math.pi)) ** (1 / 3)  # lattice spacings per radius
     g = np.arange(-math.ceil(k), math.ceil(k) + 1)
-    q = np.stack(np.meshgrid(g, g), -1).reshape(-1, 2) + rng.uniform(-0.5, 0.5, (len(g) ** 2, 2))
-    q = q[np.hypot(*q.T) < k] / k
+    q = np.stack(np.meshgrid(g, g, g), -1).reshape(-1, 3) + rng.uniform(-0.5, 0.5,
+            (len(g) ** 3, 3))
+    q = q[np.linalg.norm(q, axis=1) < k] / k
 
     # Gaussian random displacement field: delta has equal power on every scale between ~1/2
-    # and ~1/8 of the radius (P ~ k^-2, band-limited so the disk keeps a round edge)
-    ng, box = 512, 2.4
-    kk = 2 * math.pi * np.fft.fftfreq(ng, box / ng)
-    kx, ky = np.meshgrid(kk, kk, indexing="ij")
-    k2 = kx ** 2 + ky ** 2
-    k2[0, 0] = 1.0
+    # and ~1/8 of the radius (P ~ k^-3, band-limited so the sphere keeps a round edge)
+    ng, box = 256, 2.4
+    kx = 2 * math.pi * np.fft.fftfreq(ng, box / ng)[:, None, None]
+    ky = kx.reshape(1, ng, 1)
+    kz = 2 * math.pi * np.fft.rfftfreq(ng, box / ng)[None, None, :]
+    k2 = kx ** 2 + ky ** 2 + kz ** 2
+    k2[0, 0, 0] = 1.0
     k_lo, k_hi = 2 * math.pi / 0.5, 2 * math.pi / 0.12
-    amp = np.sqrt(k2 ** -1.0 * np.exp(-k2 / k_hi ** 2) * (1 - np.exp(-k2 / k_lo ** 2)))
-    amp[0, 0] = 0.0
-    delta = amp * (rng.standard_normal((ng, ng)) + 1j * rng.standard_normal((ng, ng)))
-    psi = [np.real(np.fft.ifft2(1j * kd * delta / k2)) for kd in (kx, ky)]
-    rms = math.sqrt(np.mean(psi[0] ** 2 + psi[1] ** 2))
-    shift = []
+    delta = np.fft.rfftn(rng.standard_normal((ng, ng, ng))) * np.sqrt(k2 ** -1.5 * np.exp(
+            -k2 / k_hi ** 2) * (1 - np.exp(-k2 / k_lo ** 2)))
+    psi = [np.fft.irfftn(1j * kd * delta / k2, (ng, ng, ng), (0, 1, 2)) for kd in (kx, ky, kz)]
+    rms = math.sqrt(sum(np.mean(comp ** 2) for comp in psi))
     coords = ((q + box / 2) / box * ng).T
-    for comp in psi:
-        shift.append(map_coordinates(comp / rms, coords, order=1, mode="wrap"))
-    disp = 5.0 / k * np.stack(shift, -1)  # rms displacement: 5 grid spacings
+    # An RMS displacement of 2% of the radius (1.2 lattice spacings): growing 12-fold by the
+    # turnaround, it makes filaments while the universe expands and clumps by its turnaround
+    disp = 0.02 * np.stack([map_coordinates(comp / rms, coords, order=1, mode="wrap")
+            for comp in psi], -1)
+    # Less each shell's mean outward displacement: the field's modes as large as the universe
+    # would otherwise make it breathe, and their velocities change its expansion (by 1% they
+    # change its size at the turnaround by 4%)
+    r = np.linalg.norm(q, axis=1)
+    shell = np.minimum((r ** 3 * 32).astype(int), 31)  # 32 shells of equal volume
+    out = (disp * q).sum(1) / r
+    disp -= (np.bincount(shell, out, 32) / np.bincount(shell, minlength=32))[shell, None] * (
+            q / r[:, None])
 
-    def to_maclaurin(u):  # uniform unit disk -> Maclaurin disk of radius r0 (same mass fraction)
-        r = np.hypot(*u.T)
-        rm = np.sqrt(1 - (1 - np.minimum(r, 1) ** 2) ** (2 / 3))
-        return u * (r0 * rm / np.maximum(r, 1e-300))[:, None]
-
-    x0, x = to_maclaurin(q), to_maclaurin(q + disp)
-    vel = h0 * x + h0 * (x - x0)  # Hubble flow + growing-mode peculiar velocity
+    x0, x = r0 * q, r0 * (q + disp)
+    vel = h0 * x + growth_rate(a_max) * h0 * (x - x0)  # Hubble flow + growing mode
     n = len(x)
-    bodies = Bodies.group("p", mass / n, planar(x), planar(vel)).in_com_frame()
-    eps = 2.5 * r0 / k
-    t_max = math.sqrt((a_max / 2) ** 3) / omega0 * (math.pi - math.acos(1 - 2 / a_max)
-            + math.sin(math.acos(1 - 2 / a_max)))
+    bodies = Bodies.group("p", mass / n, x, vel).in_com_frame()
+    eps = 0.5 * r0 / k
+    # The cycloid a = (a_max / 2) (1 - cos u), t = b (u - sin u), from a = 1 at u0
+    b, u0 = (a_max / 2) ** 1.5 / math.sqrt(C), math.acos(1 - 2 / a_max)
+    t_max = b * (math.pi - u0 + math.sin(u0))  # until the turnaround
+
+    def a_at(t):  # the scale factor t after the start
+        u = math.pi
+        for _ in range(60):  # Newton
+            u -= (u - math.sin(u) - u0 + math.sin(u0) - t / b) / (1 - math.cos(u))
+        return a_max / 2 * (1 - math.cos(u))
+
     clump = math.sqrt((2 * eps) ** 3 / (G * 2000 * mass / n))  # 2000-particle clump, r = 2 eps
-    return Scenario(bodies, f"{n:,} particles in a 2D toy universe: a disk (Maclaurin profile, "
-            "the 2D analogue of a uniform sphere) expanding with a Hubble flow just below escape "
-            "speed and seeded with a Gaussian random field. Gravity pulls the near-uniform "
-            "matter into a web of filaments and clumps that merge into ever larger clusters "
-            f"while the universe expands to 3x its size (after ~{t_max / (1e9 * YEAR):.0f} "
-            "billion years), then everything falls back together into one giant cluster.",
-            View(2.2 * r0), show_period=t_max, show_seconds=150, softening=eps,
-            dt_max=clump / 30, trails=0.0, self_gravitating=True,
-            check_time=0.5 * t_max,
-            tips=["Zoom out as the universe expands (it grows to 3x its starting size)."],
-            color_mode="Density")
+    return Scenario(bodies, f"{n:,} particles in a toy universe: a uniform sphere expanding "
+            "with a Hubble flow just below escape speed and seeded with a Gaussian random field. "
+            "Gravity pulls the near-uniform matter into a web of filaments and clumps that merge "
+            f"into ever larger clusters while the universe expands to 3x its size (after "
+            f"~{t_max / (1e9 * YEAR):.0f} billion years), then everything falls back together "
+            "into one giant cluster.", View(3.2 * r0, elevation=30), show_period=t_max,
+            show_seconds=150, softening=eps, dt_max=clump / 30, trails=0.0,
+            # The razor-thin version's median force error at 0.3 (0.48% against 0.57%)
+            theta=0.5, self_gravitating=True,
+            # The RMS radius follows Friedmann's scale factor to 1% until the turnaround. Falling
+            # back, particles flung out of the clumps stretch it, while the centre collapses
+            # first: at 1.75 t_max the half-mass radius is 2-9% short of the scale factor
+            early_time=t_max, early_check=universe_check(" at its turnaround", a_max,
+                    (0.97 * a_max, 1.03 * a_max), False, 2 * r0 / k, 0.2),
+            check_time=1.75 * t_max, check=universe_check(", falling back",
+                    a_at(1.75 * t_max), (0.85 * a_at(1.75 * t_max), 1.15 * a_at(1.75 * t_max)),
+                    True, 2 * r0 / k, 0.2),
+            tips=["The universe grows to fill the view by its turnaround, ~2.5 minutes in.",
+                    "Zoom in (mouse wheel) and turn the view (left-drag) to see the web's "
+                    "filaments in 3D."], color_mode="Density")
 
 
 # ------------------------------------------------------------------------------------------------

@@ -250,7 +250,7 @@ Generate or Enter: its output shows as it runs) or with
 ```sh
 pip install numpy scipy
 python3 scripts/scenario-generator.py --list                   # list them
-python3 scripts/scenario-generator.py                          # all of them (~4 min, 330 MB)
+python3 scripts/scenario-generator.py                          # all of them (~5 min, 600 MB)
 python3 scripts/scenario-generator.py saturn-rings 'galaxy-*'  # or just some
 ./build/n-body scenarios/saturn-rings.json
 ```
@@ -285,9 +285,9 @@ pressing.
 | `galaxy-barred`           |   300k | A heavy disk that forms a central bar and two arms                   |
 | `galaxy-whirlpool`        |   400k | A companion galaxy flies by and raises two grand-design arms (M51)   |
 | `galaxy-collision`        |     1M | Two spiral galaxies merge and throw out long tidal tails (Antennae)  |
-| `tidal-stream`            |   100k | A dwarf galaxy torn into long streams by a massive host              |
+| `tidal-stream`            |   300k | A dwarf galaxy torn into long streams by a massive host              |
 | `tidal-disruption`        |    50k | A star shredded by a black hole: half its debris escapes             |
-| `cosmic-web`              |     1M | A toy 2D universe expands, grows filaments and clusters, then recollapses |
+| `cosmic-web`              |     2M | A toy universe expands, grows a web of filaments, then falls back    |
 
 Generator options: `--scale 0.1` makes 10 times fewer particles for quick tests, `--seed N` gives
 a different random realization, and `--verify` runs the simulator on each scenario at its
@@ -296,7 +296,10 @@ their thickness, that its energy and angular momentum are conserved, that its ga
 equilibrium (their virial ratio, their halos' and bulges' mass radii, their disks' thickness and
 rotation), and what the scenario shows: the three-body orbits come back, the black holes clear a
 cavity, the protoplanetary disk and the spiral galaxy grow spiral arms, the barred galaxy its bar,
-and so on.
+the Whirlpool two grand-design arms, the colliding galaxies tidal tails that leave their orbital
+plane and the dwarf galaxy streams round its host, the star is shredded with half its debris bound
+to the black hole, and the toy universe grows a web while it expands to 3x its size as a closed
+Friedmann universe does, then falls back.
 
 Scenarios with more than 300 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
@@ -354,9 +357,10 @@ header names don't matter, and `id` is any label. Ids must be unique and values 
 be zero: massless bodies feel gravity but don't pull anything. The final state is always written
 in the 3D format. Positions are in a z-up frame whose x-y plane is the scenario's reference plane
 (the ecliptic for the Solar System, Saturn's equator for its rings, a disk's or a binary's orbital
-plane, the sky for the S-stars): the generated scenarios start with a view that suits them, the
-flat ones straight down from +z, the Solar System, the disks and the spiral and barred galaxies
-from 25 to 40 degrees above their planes and the S-stars from Earth.
+plane, the Whirlpool's disk, the orbit of the colliding galaxies, of the dwarf galaxy or of the
+shredded star, the sky for the S-stars): the generated scenarios start with a view that suits
+them, the flat ones straight down from +z, the others from 25 to 60 degrees above their planes
+and the S-stars from Earth.
 
 ## Good to know
 
