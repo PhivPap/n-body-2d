@@ -443,8 +443,9 @@ void BarnesHut::sum_children(Node& node) const {
 // Each group of GROUP_SIZE consecutive bodies walks the tree once. A node stands in for its bodies
 // if it holds none of the group's and is far enough from all of them, i.e. from the group's
 // bounding box, else it is opened, and leaves add their bodies one by one (a body's pull on itself
-// is zero). Then every body of the group sums the accepted nodes and bodies, and is kicked and
-// drifted.
+// is zero). Massless nodes and bodies pull nothing and are skipped, so test particles cost a walk
+// only through the cells of the massive bodies. Then every body of the group sums the accepted
+// nodes and bodies, and is kicked and drifted.
 void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
     const uint32_t n = bodies.n;
     const uint32_t groups = (n + GROUP_SIZE - 1) / GROUP_SIZE;
@@ -478,6 +479,9 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
         stack[stack_size++] = 0;
         while (stack_size > 0) {
             const Node& node = nodes[stack[--stack_size]];
+            if (node.mass == 0.0) {  // massless
+                continue;
+            }
             if (node.last <= first || node.first >= last) {
                 const double dx = std::max(std::abs(node.com_x - center_x) - half_x, 0.0);
                 const double dy = std::max(std::abs(node.com_y - center_y) - half_y, 0.0);
@@ -492,10 +496,12 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
             }
             if (node.child[0] < 0) {
                 for (uint32_t i = node.first; i < node.last; i++) {
-                    list.x.push_back(sorted_pos[i].x);
-                    list.y.push_back(sorted_pos[i].y);
-                    list.z.push_back(sorted_pos[i].z);
-                    list.mass.push_back(sorted_mass[i]);
+                    if (sorted_mass[i] > 0.0) {
+                        list.x.push_back(sorted_pos[i].x);
+                        list.y.push_back(sorted_pos[i].y);
+                        list.z.push_back(sorted_pos[i].z);
+                        list.mass.push_back(sorted_mass[i]);
+                    }
                 }
                 continue;
             }

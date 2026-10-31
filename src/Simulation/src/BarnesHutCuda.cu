@@ -728,10 +728,12 @@ __global__ void build_upper_nodes(uint32_t n, const uint8_t* __restrict__ key_de
 
 // Each warp takes groups of 32 consecutive bodies (in Hilbert order) and walks the tree for all of
 // them together. A node can stand in for its bodies if it is far enough from every body of the
-// group, i.e. from the group's bounding box, and contains none of them, else it is opened. The
-// lanes test 32 items of the traversal stack at once, the accepted nodes and bodies are buffered
-// in shared memory, and the whole warp evaluates the buffer once it fills up. Finally every lane
-// integrates its body, and stages it for the copy to the host if pos_out is given.
+// group, i.e. from the group's bounding box, and contains none of them, else it is opened. Massless
+// nodes and bodies pull nothing and are skipped, so test particles cost a walk only through the
+// cells of the massive bodies. The lanes test 32 items of the traversal stack at once, the accepted
+// nodes and bodies are buffered in shared memory, and the whole warp evaluates the buffer once it
+// fills up. Finally every lane integrates its body, and stages it for the copy to the host if
+// pos_out is given.
 __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         compute_forces(const TreeNode* __restrict__ nodes,
                 const NodeChildren* __restrict__ children, const float4* __restrict__ body_hi,
@@ -872,6 +874,10 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
             const bool disjoint = item_last < first || item_first > last;
             if (open && disjoint && dx * dx + dy * dy + dz * dz > com_lo.w) {
                 accept = true;
+                open = false;
+            }
+            if (com_hi.w == 0.0f) {  // massless
+                accept = false;
                 open = false;
             }
 

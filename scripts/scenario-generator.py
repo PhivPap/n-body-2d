@@ -1625,7 +1625,7 @@ def kepler_16(rng, scale):
     q_coef = m_a * m_b / (m_a + m_b) ** 2 * (1 + 1.5 * e_bin ** 2)
     pos, vel = circular_disk(rng, n, ring, lambda R: np.sqrt(mu_bin / R * (1 + 0.75 * q_coef * (
             a_bin / R) ** 2)), inclination=1.5 * DEG)
-    debris = Bodies.group("debris-", 1e10, pos, vel)
+    debris = Bodies.group("debris-", 0.0, pos, vel)
     bodies = Bodies.concat(stars, planet, debris).in_com_frame()
     pairs.append(BoundPair("Kepler-16AB", "Kepler-16b", a_p, 0.0069, G * (m_a + m_b + m_p),
             ("Kepler-16A", "Kepler-16B")))
@@ -1778,7 +1778,7 @@ def saturn_rings(rng, scale):
     r = np.concatenate(radii) * KM
     th = rng.uniform(0, 2 * math.pi, len(r))
     v = np.sqrt(G * saturn / r)
-    ring = Bodies.group("ring-", 1e3, planar(np.stack([r * np.cos(th), r * np.sin(th)], -1)),
+    ring = Bodies.group("ring-", 0.0, planar(np.stack([r * np.cos(th), r * np.sin(th)], -1)),
             planar(np.stack([-v * np.sin(th), v * np.cos(th)], -1)))
     bodies = Bodies.concat(system, ring.moved(system.pos[s], system.vel[s])).in_com_frame()
     mimas = major[0][1] * KM
@@ -1821,7 +1821,7 @@ def binary_black_hole(rng, scale):
     # In the binary's plane, 5% as thick as wide
     pos, vel = circular_disk(rng, n, disk, lambda R: np.sqrt(mu / R * (1 + 0.75 * q_coef * (
             a / R) ** 2)), inclination=0.05)
-    bodies = Bodies.concat(holes, Bodies.group("gas-", 1e20, pos, vel)).in_com_frame()
+    bodies = Bodies.concat(holes, Bodies.group("gas-", 0.0, pos, vel)).in_com_frame()
     eps = 0.08 * a
     P = orbital_period(mu, a)
     binary = ("BH-1", "BH-2")
@@ -1883,7 +1883,7 @@ def solar_system_belts(rng, scale):
     inc, node = tilts(np.full(counts[0], 7.5))
     r, v = orbit_state(mu_sun, a, e, rng.uniform(0, 2 * math.pi, counts[0]),
             rng.uniform(0, 2 * math.pi, counts[0]), inc, node)
-    parts.append(Bodies.group("mainbelt-", 1e12, r, v))
+    parts.append(Bodies.group("mainbelt-", 0.0, r, v))
 
     # Hildas: 3:2 resonance with Jupiter, conjunctions at perihelion (3 L_J - 2 L - varpi ~ 0)
     k = counts[1]
@@ -1894,7 +1894,7 @@ def solar_system_belts(rng, scale):
     lam = (3 * lam_of(jup) - varpi - phi) / 2 + math.pi * rng.integers(0, 2, k)
     inc, node = tilts(np.full(k, 7.0))
     r, v = orbit_state(mu_sun, a, e, varpi - node, lam - varpi, inc, node)
-    parts.append(Bodies.group("hilda-", 1e12, r, v))
+    parts.append(Bodies.group("hilda-", 0.0, r, v))
 
     # Jupiter Trojans: tadpole orbits around L4 (60 deg ahead of Jupiter) and L5 (60 behind)
     k = counts[2]
@@ -1906,7 +1906,7 @@ def solar_system_belts(rng, scale):
             k) * DEG
     inc, node = tilts(np.full(k, 13.0))
     r, v = orbit_state(G * (M_SUN + system.mass[jup]), a, e, varpi - node, lam - varpi, inc, node)
-    parts.append(Bodies.group("trojan-", 1e12, r, v))
+    parts.append(Bodies.group("trojan-", 0.0, r, v))
 
     # Kuiper belt: cold and hot classical objects, plutinos (3:2 with Neptune, aphelion at
     # conjunction) and the scattered disk
@@ -1925,7 +1925,7 @@ def solar_system_belts(rng, scale):
             0, 3, k), lam)
     inc, node = tilts(np.array([2.0, 15.0, 10.0, 15.0])[kind])
     r, v = orbit_state(G * system.total_mass, a * AU, e, varpi - node, lam - varpi, inc, node)
-    kuiper = Bodies.group("kuiper-", 1e12, r, v).turned(to_ecliptic)
+    kuiper = Bodies.group("kuiper-", 0.0, r, v).turned(to_ecliptic)
 
     inner = Bodies.concat(*parts).turned(to_ecliptic).moved(system.pos[sun], system.vel[sun])
     bodies = Bodies.concat(system, inner, kuiper).in_com_frame()
@@ -1962,13 +1962,13 @@ def stellar_flyby(rng, scale):
     # Debris disks 5% as thick as wide
     pos, vel = circular_disk(rng, n_a, PowerLawDisk(1.0, 1.0, 25 * AU, 100 * AU),
             lambda R: np.sqrt(G * star_a.total_mass / R), inclination=0.05)
-    disk_a = Bodies.concat(star_a, Bodies.group("disk-A-", 1e15, pos, vel))
+    disk_a = Bodies.concat(star_a, Bodies.group("disk-A-", 0.0, pos, vel))
     pos, vel = circular_disk(rng, n - n_a, PowerLawDisk(1.0, 1.0, 10 * AU, 50 * AU),
             lambda R: np.sqrt(G * m_b / R), inclination=0.05)
     # Parabolic, prograde encounter on an orbit tilted by 45 degrees to star A's disk (the x-y
     # plane), in which star B's disk lies
     tilt = 45 * DEG
-    disk_b = Bodies.concat(Bodies.single("Star-B", m_b), Bodies.group("disk-B-", 1e15, pos,
+    disk_b = Bodies.concat(Bodies.single("Star-B", m_b), Bodies.group("disk-B-", 0.0, pos,
             vel)).turned(euler_rotation(0.0, tilt, 0.0))
     bodies = place_parabolic(disk_a, disk_b, 120 * AU, 650 * YEAR, inclination=tilt).in_com_frame()
 

@@ -114,8 +114,9 @@ Bodies plummer_sphere(uint32_t n, uint64_t seed) {
 
 // A star with ten planets 0.4 to 40 AU away in all directions, each with three moons 1e7 to 2e9 m
 // from it, at rest: groups of 32 consecutive bodies span the system, while a moon is a millionth
-// of it from its planet
-Bodies moon_system(uint64_t seed) {
+// of it from its planet. Among `particles` small bodies 0.3 to 45 AU from the star, if any: every
+// 50th an asteroid of 1e15 to 1e20 kg, alone among them, the others massless.
+Bodies moon_system(uint64_t seed, uint32_t particles = 0) {
     constexpr double AU = 1.496e11;  // m
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> uniform(0.0, 1.0);
@@ -132,6 +133,11 @@ Bodies moon_system(uint64_t seed) {
             mass.push_back(1e18 * std::pow(1e5, uniform(rng)));
             pos.push_back(at + 1e7 * std::pow(200.0, uniform(rng)) * isotropic(rng));
         }
+    }
+    for (uint32_t i = 0; i < particles; i++) {
+        id.push_back("particle-" + std::to_string(i));
+        mass.push_back(i % 50 == 0 ? 1e15 * std::pow(1e5, uniform(rng)) : 0.0);
+        pos.push_back(0.3 * AU * std::pow(150.0, uniform(rng)) * isotropic(rng));
     }
     const size_t n = id.size();
     return Bodies(std::move(id), std::move(mass), std::move(pos), std::vector<Vector>(n));
@@ -406,6 +412,28 @@ void test_moons(SimType simtype) {
     CHECK(all_finite(bodies));
     CHECK(max_error < tolerance);
 }
+
+// Massless particles pull nothing, so the trees skip their cells. At theta = 0 every body still
+// feels exactly the pulls of the star, the planets, the moons and the asteroids among them (down to
+// 5e-16 of the star's mass). One step of a microsecond from rest, as in test_moons().
+void test_particles(SimType simtype) {
+    const Bodies initial = moon_system(8, 5000);
+    Config::Simulation cfg = sim_config(simtype, 1e-6, 1);
+    cfg.theta = 0.0;
+    cfg.threads = 2;
+    Bodies bodies = initial;
+    simulate(cfg, bodies);
+
+    const double max_error = force_errors(initial, bodies, cfg.timestep, 0.0).back();
+    // On the GPU a moon among the particles is 2e-5 out: its group of consecutive bodies, a few
+    // hundred times wider than the moon's distance from its planet, isn't spread out enough to be
+    // retried (see test_moons()). Leaving out the moons' pulls makes 3e-2 to 1, the asteroids'
+    // alone 7e-8.
+    const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-4 : 1e-12;
+    fmt::println("Largest force error: {:.3g} (tolerance {:g})", max_error, tolerance);
+    CHECK(all_finite(bodies));
+    CHECK(max_error < tolerance);
+}
 }  // namespace
 
 
@@ -415,12 +443,12 @@ int main(int argc, const char* argv[]) {
     const std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
             {"agreement", test_agreement}, {"pause", test_pause},
             {"degenerate", test_degenerate}, {"planar", test_planar},
-            {"accuracy", test_accuracy}, {"moons", test_moons}};
+            {"accuracy", test_accuracy}, {"moons", test_moons}, {"particles", test_particles}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc == 3 ? argv[2] : "";
     if (argc != 3 || !tests.contains(argv[1]) || !algorithm.parse_simtype()) {
-        fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons <algorithm>",
-                argv[0]);
+        fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles "
+                "<algorithm>", argv[0]);
         return 2;
     }
     try {

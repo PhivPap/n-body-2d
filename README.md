@@ -59,7 +59,8 @@ ctest --test-dir build --output-on-failure   # after building, ~10 s
 The tests check config parsing, CSV files, and the physics of every algorithm: an inclined circular
 orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match All Pairs and at
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
-result, and massless, coincident, collinear or coplanar bodies are handled. They also check the
+result, massless particles among planets, moons and asteroids feel all their pulls, and massless,
+coincident, collinear or coplanar bodies are handled. They also check the
 viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
 cursor in place), orbital elements (in 3D, and against the elements the generator gives the
 Solar System), orbits traced through perspective and orthographic views, named bodies and labels,
