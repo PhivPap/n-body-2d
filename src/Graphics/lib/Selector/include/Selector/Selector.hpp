@@ -27,6 +27,7 @@ public:
     bool has_selection() const;
     uint32_t num_selected() const;
     std::optional<uint32_t> selected_body() const;  // the selection's only body
+    const std::vector<uint32_t>& selected() const;  // the selected bodies' indices
     const std::vector<uint8_t>& selection_mask() const;  // per body, 1 = selected
     SelectionStats compute_stats() const;  // of a selection that isn't empty
 

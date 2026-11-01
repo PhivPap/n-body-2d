@@ -253,6 +253,7 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
 
     // No primaries until an orbit needs them (body_orbit())
     primaries.assign(named_bodies.indices().size(), -1);
+    update_tracked_bodies();
 }
 
 sf::RenderWindow& Graphics::get_window() {
@@ -309,16 +310,33 @@ void Graphics::update_hover_cursor() {
 // The velocities of the bodies whose orbits the frame works out, read right after the positions:
 // at a million steps a second, a moon's velocity read a few hundred microseconds later is some
 // way further round its orbit, which then looks eccentric. The named bodies' (the attractors' and
-// A's) and the selected body's; update_hover() reads the hovered body's, which only the tooltip's
-// distance and speed show. While the simulation runs, velocities still lag positions by half a
-// step, which the elements reflect slightly.
+// A's) and the selected bodies' (a single body's, or those of a selection with world trails);
+// update_hover() reads the hovered body's, which only the tooltip's distance and speed show.
+// While the simulation runs, velocities still lag positions by half a step, which the elements
+// reflect slightly.
 void Graphics::snapshot_velocities() {
     for (const uint32_t index : named_bodies.indices()) {
         body_velocities_cache[index] = bodies.vel(index);
     }
-    if (const auto selected = selector.selected_body()) {
-        body_velocities_cache[*selected] = bodies.vel(*selected);
+    if (selector.num_selected() <= Constants::Graphics::WORLD_TRAILS_SELECTION_MAX) {
+        for (const uint32_t index : selector.selected()) {
+            body_velocities_cache[index] = bodies.vel(index);
+        }
     }
+}
+
+// World trails for the named bodies, and for the selected ones if there are at most
+// WORLD_TRAILS_SELECTION_MAX of them
+void Graphics::update_tracked_bodies() {
+    std::vector<uint32_t> tracked = named_bodies.indices();
+    if (selector.num_selected() <= Constants::Graphics::WORLD_TRAILS_SELECTION_MAX) {
+        for (const uint32_t index : selector.selected()) {
+            if (!named_bodies.rank(index)) {
+                tracked.push_back(index);
+            }
+        }
+    }
+    world_trails.track(std::move(tracked));
 }
 
 // Every named body's primary, which attractors are found from. Primaries change slowly.
@@ -431,9 +449,10 @@ void Graphics::draw_grid() {
     }
 }
 
-// The bodies as light, over the grid. Trails freeze while paused. Speed and Doppler write the
-// bodies' velocities into their vertices, read live like their positions, in a loop of their own
-// so that transform_bodies() stays vectorized.
+// The bodies as light, over the grid, and their trails. Trails freeze while paused. Speed and
+// Doppler write the bodies' velocities into their vertices, read live like their positions, in a
+// loop of their own so that transform_bodies() stays vectorized. The world trails are sampled
+// every frame and drawn up to the last camera change, clipped beyond the reach of a body's light.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
@@ -452,6 +471,13 @@ void Graphics::draw_bodies() {
     const auto frame_time = std::min(frame_sw.duration<std::chrono::duration<double>>(),
             std::chrono::duration<double>(Constants::Graphics::FRAME_TIME_MAX));
     frame_sw.reset();
+    world_trails.update(body_vertex_array,
+            {.positions = body_positions_cache.data(), .velocities = body_velocities_cache.data(),
+                    .reference = reference_velocity(),
+                    .frame_time_s = paused ? 0.0 : frame_time.count(),
+                    .fade_s = trails_fade.count()});
+    world_trails.build(body_vertex_array, camera.projection(), sf::Vector2f(camera.window_size()),
+            body_diameter_pixels / 2.f + 2.f, color_mode);
     renderer.draw(window, body_vertex_array,
             {.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
                     .trails_fade_s = trails_fade.count(), .paused = paused,
@@ -459,7 +485,8 @@ void Graphics::draw_bodies() {
                     .exposure_ev = exposure_ev, .locked_white = locked_white,
                     .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
                             static_cast<float>(stretch_steps)),
-                    .bloom = bloom});
+                    .bloom = bloom},
+            world_trails.segments());
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
@@ -584,11 +611,13 @@ void Graphics::update_selection_tracking() {
 
     const auto new_selection_stats = selector.compute_stats();
 
-    // The camera's target moves with the centre of mass, and the trails stay: they show motion
-    // relative to it
+    // The camera's target moves with the centre of mass, and the trails with it (the phosphor's
+    // stay on screen): they show motion relative to it
     if (follow_selected && cached_selection_stats) {
-        camera.move_target(
-                new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass);
+        const sf::Vector3<double> moved =
+                new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass;
+        camera.move_target(moved);
+        world_trails.shift(moved);
     }
 
     cached_selection_stats = new_selection_stats;
@@ -802,9 +831,11 @@ void Graphics::update_camera_panel() {
 }
 
 // Trails start anew after the camera changes, but for following the selection: they are drawn on
-// screen, where every body would draw a segment across the jump. A resize re-creates the
-// renderer's buffers, with raw GL.
+// screen, where every body would draw a segment across the jump. The world trails then stand in
+// for the tracked bodies' trails up to this frame. A resize re-creates the renderer's buffers, with
+// raw GL.
 void Graphics::reset_trails(bool resize) {
+    world_trails.restart();
     if (resize) {
         renderer.resize(window.getSize());
         window.resetGLStates();
@@ -936,6 +967,7 @@ void Graphics::release_select(sf::Vector2i position) {
     // The next frame works out the orbit, with velocities read with its positions
     selection_orbit = std::nullopt;
     inspector_update_pending = true;
+    update_tracked_bodies();
 }
 
 void Graphics::body_size_increase() {

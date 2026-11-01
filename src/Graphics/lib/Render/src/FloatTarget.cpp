@@ -8,11 +8,11 @@
 #include "SFML/Window/Context.hpp"
 
 
-void resize_float_target(sf::RenderTexture& target, sf::Vector2u size) {
+void resize_float_target(sf::RenderTexture& target, sf::Vector2u size, uint32_t depth_bits) {
     const auto fail = [] {
         throw std::runtime_error("HDR rendering needs OpenGL 3.0 float render targets (RGBA32F)");
     };
-    if (!target.resize(size) || !target.setActive(true)) {
+    if (!target.resize(size, {.depthBits = depth_bits}) || !target.setActive(true)) {
         fail();
     }
     // GL 3.0, so <GL/gl.h> doesn't declare it: loaded once, with a context active

@@ -64,8 +64,9 @@ coincident, collinear or coplanar bodies are handled. They also check the
 viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
 cursor in place), orbital elements (in 3D, and against the elements the generator gives the
 Solar System), orbits traced through perspective and orthographic views, named bodies and labels,
-and the renderer: its colours, tone curve and grid, and its GPU passes and the grid as drawn, read
-back from the GPU (`renderer-gl`, skipped without a display).
+and the renderer: its colours, tone curve, grid and the trails it keeps in space when the camera
+moves, and its GPU passes and the grid as drawn, read back from the GPU (`renderer-gl`, skipped
+without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
 scenarios.
@@ -180,9 +181,10 @@ covers the grid: only light fainter than the grid's lines lets them show through
   as wide as its body and continuous at any speed, and where a body's trail runs over another
   body's, the newer one is on top. Selected bodies' trails keep the selection colour until they
   fade.
-  Trails freeze while the simulation is paused, and start anew when the camera moves (turning,
-  panning, zooming, `P`, `R`, `T`, `C`, resizing), but not while it follows the selection: they
-  then show motion relative to it.
+  Trails freeze while the simulation is paused. When the camera moves (turning, panning, zooming,
+  `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a selection of up to 1,024
+  bodies stay, drawn from where the bodies were in space, while every other body's trail starts
+  anew. Following the selection changes neither: the trails then show motion relative to it.
 - **Bloom** (`B`) adds a soft glow around light brighter than about half the white point, such
   as galaxy cores and dense clusters.
 - **The grid** (`G`) lies in the x-y plane, the scenario's reference plane, on a disc centred

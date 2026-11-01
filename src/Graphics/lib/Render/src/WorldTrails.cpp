@@ -1,0 +1,296 @@
+#include "Render/WorldTrails.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <optional>
+#include <utility>
+
+#include "Constants/Constants.hpp"
+#include "Render/BodyVertex.hpp"
+
+
+namespace {
+using Point = sf::Vector2<double>;
+
+// Liang-Barsky: the part t0..t1 of the segment a + t (b - a), 0 <= t <= 1, inside the box lo..hi,
+// if any
+std::optional<std::pair<double, double>> clip(Point a, Point b, Point lo, Point hi) {
+    const Point d = b - a;
+    double t0 = 0.0, t1 = 1.0;
+    // Keeps the part where p t <= q
+    const auto keep = [&t0, &t1](double p, double q) {
+        if (p == 0.0) {
+            return q >= 0.0;
+        }
+        if (p < 0.0) {
+            t0 = std::max(t0, q / p);
+        }
+        else {
+            t1 = std::min(t1, q / p);
+        }
+        return t0 <= t1;
+    };
+    if (keep(-d.x, a.x - lo.x) && keep(d.x, hi.x - a.x) && keep(-d.y, a.y - lo.y)
+            && keep(d.y, hi.y - a.y)) {
+        return std::pair(t0, t1);
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+
+void WorldTrails::track(std::vector<uint32_t> bodies) {
+    std::sort(bodies.begin(), bodies.end());
+    tracked_bodies = std::move(bodies);
+    tracking_changed = true;
+}
+
+void WorldTrails::restart() {
+    restarting = true;
+}
+
+void WorldTrails::shift(sf::Vector3<double> delta) {
+    origin += delta;
+}
+
+void WorldTrails::update(const sf::VertexArray& vertices, const Frame& frame) {
+    if (!(frame.fade_s > 0.0)) {  // trails off: they start anew, as the phosphor does
+        trails.clear();
+        tracking_changed = true;
+        restarting = false;
+        fade_s = 0.0;
+        return;
+    }
+    clock_s += frame.frame_time_s;
+    const bool changed = tracking_changed && reconcile();
+    tracking_changed = false;
+    if (changed || frame.fade_s != fade_s || trails.size() != sized_for) {
+        fade_s = frame.fade_s;
+        resize_rings();
+    }
+    if (changed || restarting || clock_s - last_tick_s >= interval_s) {
+        tick++;
+        last_tick_s = clock_s;
+        for (Trail& trail : trails) {
+            if (trail.tracked || trail.stopping) {
+                const uint32_t body = trail.body;
+                const auto size = static_cast<uint32_t>(trail.ring.size());
+                trail.newest = trail.count == 0 || trail.newest + 1 == size ? 0 : trail.newest + 1;
+                trail.ring[trail.newest] = {.position = frame.positions[body] - origin,
+                        .velocity = frame.velocities[body] - frame.reference, .time_s = clock_s,
+                        .highlighted = BodyVertex::highlighted(vertices[body])};
+                trail.count = std::min(trail.count + 1, size);
+                trail.newest_tick = tick;
+                trail.stopping = false;
+            }
+        }
+    }
+    if (restarting) {
+        restart_tick = tick;
+        restart_s = clock_s;
+        restarting = false;
+    }
+    // Every trail keeps one sample that faded, which its oldest segment that shows starts at, and
+    // one no longer tracked goes once its newest faded
+    for (Trail& trail : trails) {
+        while (trail.count >= 2 && clock_s - sample(trail, trail.count - 2).time_s >= fade_s) {
+            trail.count--;
+        }
+    }
+    std::erase_if(trails, [this](const Trail& trail) {
+        return !trail.tracked && (trail.count == 0 || clock_s - sample(trail, 0).time_s >= fade_s);
+    });
+}
+
+void WorldTrails::build(const sf::VertexArray& vertices, const Projection& projection,
+        sf::Vector2f window_size, float margin_px, Config::Graphics::ColorMode color_mode) {
+    using ColorMode = Config::Graphics::ColorMode;
+    // What they show ends at the phosphor's last start: faded too, with the camera still
+    if (!(clock_s - restart_s < fade_s)) {
+        lines.clear();
+        drawn = std::nullopt;
+        return;
+    }
+    // Drawn for the same view: only older, the oldest (last) gone once faded
+    const View view{.projection = projection, .window_size = window_size, .margin_px = margin_px,
+            .color_mode = color_mode, .fade_s = fade_s, .restart_tick = restart_tick,
+            .origin = origin};
+    if (drawn == view) {
+        while (!line_times.empty() && !(clock_s - line_times.back() < fade_s)) {
+            line_times.pop_back();
+        }
+        lines.resize(2 * line_times.size());
+        const bool doppler = color_mode == ColorMode::DOPPLER;  // the age in x, else in y
+        for (size_t k = 0; k < line_times.size(); k++) {
+            const auto age = static_cast<float>(clock_s - line_times[k]);
+            for (sf::Vertex* end : {&lines[2 * k], &lines[2 * k + 1]}) {
+                (doppler ? end->texCoords.x : end->texCoords.y) = age;
+            }
+        }
+        return;
+    }
+    drawn = view;
+    lines.clear();
+    line_times.clear();
+    // Every sample once, up to the phosphor's start: its camera coordinates and, if in front of
+    // the near plane, its window position
+    projected.clear();
+    first_projected.clear();
+    const bool perspective = projection.kind == Projection::Kind::PERSPECTIVE;
+    for (const Trail& trail : trails) {
+        first_projected.push_back(projected.size());
+        const uint64_t newer =
+                trail.newest_tick > restart_tick ? trail.newest_tick - restart_tick : 0;
+        for (uint64_t back = trail.count; back-- > newer;) {
+            const Projection::Vec c = projection.to_camera(
+                    sample(trail, static_cast<uint32_t>(back)).position + origin);
+            const bool in_front = !perspective || c.z >= projection.near_m;
+            const Projection::Vec w = in_front ? projection.camera_to_window(c) : c;
+            projected.push_back({c, {w.x, w.y}, in_front});
+        }
+    }
+    const Point lo(-margin_px, -margin_px);
+    const Point hi(window_size.x + margin_px, window_size.y + margin_px);
+    const auto inside = [&](Point p) {
+        return p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y;
+    };
+    // The line from p0 to p1, ending at `sample` of `body`, `age_s` old: cut at the near plane
+    // (camera coordinates) and clipped to the window if they leave it
+    const auto append = [&](const Projected& p0, const Projected& p1, const Sample& sample,
+                                uint32_t body, double age_s) {
+        Point a = p0.window, b = p1.window;
+        if (!p0.in_front || !p1.in_front) {
+            if (!p0.in_front && !p1.in_front) {
+                return;
+            }
+            const Projection::Vec c0 = p0.camera, c1 = p1.camera;
+            const Projection::Vec cut = projection.camera_to_window(
+                    c0 + (projection.near_m - c0.z) / (c1.z - c0.z) * (c1 - c0));
+            (p0.in_front ? b : a) = {cut.x, cut.y};
+        }
+        if (a == b || !std::isfinite(a.x + a.y + b.x + b.y)) {
+            return;
+        }
+        if (!inside(a) || !inside(b)) {
+            const auto part = clip(a, b, lo, hi);
+            if (!part) {
+                return;
+            }
+            const Point d = b - a;
+            b = a + part->second * d;
+            a += part->first * d;
+        }
+        double value = 0.0;
+        if (color_mode == ColorMode::SPEED) {
+            value = std::sqrt(sample.velocity.dot(sample.velocity));
+        }
+        else if (color_mode == ColorMode::DOPPLER) {
+            value = sample.velocity.dot(projection.line_of_sight(sample.position + origin));
+        }
+        sf::Vertex vertex;
+        BodyVertex::set_group(vertex, BodyVertex::group(vertices[body]));
+        BodyVertex::set_highlight(vertex, sample.highlighted);
+        const auto age = static_cast<float>(age_s), velocity = static_cast<float>(value);
+        vertex.texCoords = color_mode == ColorMode::DOPPLER ? sf::Vector2f(age, velocity)
+                                                            : sf::Vector2f(velocity, age);
+        vertex.position = sf::Vector2f(a);
+        lines.append(vertex);
+        vertex.position = sf::Vector2f(b);
+        lines.append(vertex);
+        line_times.push_back(sample.time_s);
+    };
+
+    // Tick by tick, newest first
+    uint64_t oldest_tick = UINT64_MAX;  // that lines end at
+    for (const Trail& trail : trails) {
+        if (trail.count >= 2) {
+            oldest_tick = std::min(oldest_tick, trail.newest_tick + 2 - trail.count);
+        }
+    }
+    for (uint64_t at = restart_tick; at >= oldest_tick && at > 0; at--) {
+        for (size_t k = 0; k < trails.size(); k++) {
+            const Trail& trail = trails[k];
+            if (at > trail.newest_tick || trail.newest_tick - at + 1 >= trail.count) {
+                continue;
+            }
+            const auto back = static_cast<uint32_t>(trail.newest_tick - at);
+            const Sample& newer = sample(trail, back);
+            const double age_s = clock_s - newer.time_s;
+            if (age_s < fade_s) {
+                const size_t j = first_projected[k] + trail.count - 1 - back;
+                append(projected[j - 1], projected[j], newer, trail.body, age_s);
+            }
+        }
+    }
+}
+
+const sf::VertexArray& WorldTrails::segments() const {
+    return lines;
+}
+
+uint64_t WorldTrails::sample_count() const {
+    uint64_t count = 0;
+    for (const Trail& trail : trails) {
+        count += trail.count;
+    }
+    return count;
+}
+
+// Trails of bodies no longer tracked fade out, and tracked bodies without a trail get one: whether
+// anything changed
+bool WorldTrails::reconcile() {
+    bool changed = false;
+    std::vector<uint32_t> with_trails;
+    for (Trail& trail : trails) {
+        if (!trail.tracked) {
+            continue;
+        }
+        if (std::binary_search(tracked_bodies.begin(), tracked_bodies.end(), trail.body)) {
+            with_trails.push_back(trail.body);
+            continue;
+        }
+        trail.tracked = false;
+        trail.stopping = true;
+        changed = true;
+    }
+    std::sort(with_trails.begin(), with_trails.end());
+    for (const uint32_t body : tracked_bodies) {
+        if (!std::binary_search(with_trails.begin(), with_trails.end(), body)) {
+            trails.push_back({.body = body});
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+// Every ring as long as it takes to span the fade time and one sample before, or the share of
+// WORLD_TRAIL_SAMPLES_MAX its trail gets, sampled further apart then; each keeps its newest samples
+void WorldTrails::resize_rings() {
+    using namespace Constants::Graphics;
+    const double least_interval_s =
+            std::chrono::duration<double>(WORLD_TRAIL_SAMPLE_INTERVAL).count();
+    const auto needed = static_cast<uint64_t>(std::ceil(fade_s / least_interval_s)) + 2;
+    const uint64_t share =
+            std::max<uint64_t>(3, WORLD_TRAIL_SAMPLES_MAX / std::max<size_t>(trails.size(), 1));
+    capacity = static_cast<uint32_t>(std::min(needed, share));
+    interval_s = capacity < needed ? fade_s / (capacity - 2) : least_interval_s;
+    for (Trail& trail : trails) {
+        if (trail.ring.size() != capacity) {
+            std::vector<Sample> ring(capacity);
+            const uint32_t kept = std::min(trail.count, capacity);
+            for (uint32_t back = 0; back < kept; back++) {
+                ring[kept - 1 - back] = sample(trail, back);
+            }
+            trail.ring = std::move(ring);
+            trail.count = kept;
+            trail.newest = kept > 0 ? kept - 1 : 0;
+        }
+    }
+    sized_for = trails.size();
+}
+
+const WorldTrails::Sample& WorldTrails::sample(const Trail& trail, uint32_t back) const {
+    const auto size = static_cast<uint32_t>(trail.ring.size());
+    return trail.ring[trail.newest >= back ? trail.newest - back : trail.newest + size - back];
+}

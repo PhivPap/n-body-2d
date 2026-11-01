@@ -27,6 +27,8 @@ struct Projection {
     double near_m;                // perspective: the nearest depth shown
     double reference_scale;       // [px/m] at the camera's target, which lays out orbits' dashes
 
+    bool operator==(const Projection&) const = default;
+
     // A world displacement in camera coordinates
     Vec camera_offset(Vec offset) const {
         return {offset.dot(right), offset.dot(down), offset.dot(forward)};

@@ -24,6 +24,7 @@
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
+#include "Render/WorldTrails.hpp"
 #include "Selector/Selector.hpp"
 #include "StopWatch/StopWatch.hpp"
 
@@ -146,6 +147,7 @@ private:
     NamedBodies named_bodies{bodies, id_groups};
     RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
     std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
+    WorldTrails world_trails;  // the named bodies', and a small selection's
     std::vector<int32_t> primaries;  // per named body, see Orbit::find_primaries
     RLCaller primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
     std::optional<Orbit::BodyOrbit> selection_orbit{};
@@ -189,6 +191,7 @@ private:
     void cancel_select();
     void update_hover_cursor();
     void snapshot_velocities();
+    void update_tracked_bodies();
     void update_primaries();
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     float hover_radius() const;

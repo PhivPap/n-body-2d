@@ -59,6 +59,10 @@ std::optional<uint32_t> Selector::selected_body() const {
                                              : std::nullopt;
 }
 
+const std::vector<uint32_t>& Selector::selected() const {
+    return selected_body_indices;
+}
+
 const std::vector<uint8_t>& Selector::selection_mask() const {
     return mask;
 }

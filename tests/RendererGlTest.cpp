@@ -46,6 +46,20 @@ sf::VertexArray vertices(const std::vector<Body>& bodies) {
     return array;
 }
 
+// A world trail's line from `from` to `to`, `age_s` old, as WorldTrails::segments() gives it
+// outside Doppler
+void append_world_line(sf::VertexArray& lines, sf::Vector2f from, sf::Vector2f to, float age_s,
+        uint8_t group = 0, bool highlight = false) {
+    sf::Vertex vertex;
+    BodyVertex::set_group(vertex, group);
+    BodyVertex::set_highlight(vertex, highlight);
+    vertex.texCoords = {0.f, age_s};
+    vertex.position = from;
+    lines.append(vertex);
+    vertex.position = to;
+    lines.append(vertex);
+}
+
 // `count` bodies at the centre of pixel (x, y), where a tent splat puts all of its light
 std::vector<Body> stack(uint32_t x, uint32_t y, uint32_t count, uint8_t group = 0) {
     return std::vector<Body>(count, Body{.pos = {x + 0.5f, y + 0.5f}, .group = group});
@@ -72,6 +86,17 @@ sf::Vector3f pixel(HdrRenderer& renderer, uint32_t x, uint32_t y) {
 // A pixel's alpha in the HDR image the last frame showed
 float alpha(HdrRenderer& renderer, uint32_t x, uint32_t y) {
     return renderer.read_image({{static_cast<int>(x), static_cast<int>(y)}, {1, 1}})[3];
+}
+
+// A pixel of the last frame's world trails: their light as shown, and alpha
+sf::Vector3f world_pixel(HdrRenderer& renderer, uint32_t x, uint32_t y) {
+    const std::vector<float> rgba =
+            renderer.read_world_trails({{static_cast<int>(x), static_cast<int>(y)}, {1, 1}});
+    return {rgba[0], rgba[1], rgba[2]};
+}
+
+float world_alpha(HdrRenderer& renderer, uint32_t x, uint32_t y) {
+    return renderer.read_world_trails({{static_cast<int>(x), static_cast<int>(y)}, {1, 1}})[3];
 }
 
 // The image's luminance summed over a square around (x, y)
@@ -310,6 +335,132 @@ void test_segments(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.reset_trails();
     renderer.draw(window, vertices({{.pos = {60.5f, 60.5f}}}), trails);
     CHECK(pixel(renderer, 60, 120) == sf::Vector3f() && pixel(renderer, 40, 60) == sf::Vector3f());
+}
+
+// World trails: a line is its body's profile across it, shown at its age's share of its level as
+// ToneMath has it, alpha the selection's share; where lines cross, the newest that half covers a
+// pixel is on top, and a line drawn over itself keeps the newer light; its older end is rounded;
+// the phosphor goes on as before; the tonemap shows the lines at their shares, the brighter of
+// them and the phosphor's; without trails, there are none
+void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
+    using namespace Constants::Graphics;
+    const float white = 4.f, beta = TONE_SOFTENING, fade = 2.f;
+    const sf::Color orange(0xff, 0xa0, 0x40), blue(0x40, 0x80, 0xff);
+    renderer.set_groups(std::vector{group(orange), group(blue, 2.f)});
+    const sf::Vector3f unit_orange = Colors::unit_luminance(Colors::to_linear(orange));
+    const sf::Vector3f unit_blue = Colors::unit_luminance(Colors::to_linear(blue));
+    HdrRenderer::Frame trails = frame();
+    trails.trails_fade_s = fade;
+    trails.frame_time_s = 0.0;
+    trails.locked_white = white;
+    const auto shown = [&](sf::Vector3f light, float age) {
+        return ToneMath::trail_light(light, age, fade, white, beta);
+    };
+    // Through pixel centres, and between two rows: the profile at the line's share, from its
+    // older end on (its newer end is the next line's, or its body's)
+    sf::VertexArray lines(sf::PrimitiveType::Lines);
+    append_world_line(lines, {20.5f, 20.5f}, {60.5f, 20.5f}, 0.5f);
+    append_world_line(lines, {20.5f, 40.f}, {60.5f, 40.f}, 1.5f, 1);
+    renderer.reset_trails();
+    renderer.draw(window, vertices({}), trails, lines);
+    bool profile = true;
+    for (uint32_t x = 20; x < 60; x++) {
+        profile &= near(world_pixel(renderer, x, 20), shown(unit_orange, 0.5f), 1e-4f)
+                   && world_pixel(renderer, x, 19) == sf::Vector3f()
+                   && world_pixel(renderer, x, 21) == sf::Vector3f()
+                   && near(world_pixel(renderer, x, 39), shown(unit_blue, 1.5f), 1e-4f)
+                   && near(world_pixel(renderer, x, 40), shown(unit_blue, 1.5f), 1e-4f)
+                   && world_alpha(renderer, x, 20) == 0.f;
+    }
+    CHECK(profile);
+    CHECK(pixel(renderer, 40, 20) == sf::Vector3f());  // the phosphor holds none of it
+
+    // Crossing: the newer on top where it half covers a pixel, whatever the older's brightness,
+    // and where it covers less, the brighter of each channel (no dark outline); a line drawn again
+    // over itself: the newer light, not added up
+    lines.clear();
+    append_world_line(lines, {80.5f, 60.5f}, {120.5f, 60.5f}, 0.2f);  // newest first
+    append_world_line(lines, {180.5f, 60.2f}, {220.5f, 60.2f}, 0.2f);
+    append_world_line(lines, {100.5f, 40.5f}, {100.5f, 80.5f}, 1.0f, 1);
+    append_world_line(lines, {200.5f, 40.5f}, {200.5f, 80.5f}, 1.0f, 1);
+    append_world_line(lines, {140.5f, 40.5f}, {140.5f, 80.5f}, 0.2f, 1);
+    append_world_line(lines, {120.5f, 60.5f}, {160.5f, 60.5f}, 1.0f);
+    append_world_line(lines, {20.5f, 100.5f}, {60.5f, 100.5f}, 0.3f);
+    append_world_line(lines, {20.5f, 100.5f}, {60.5f, 100.5f}, 1.2f);
+    renderer.draw(window, vertices({}), trails, lines);
+    CHECK(near(world_pixel(renderer, 100, 60), shown(unit_orange, 0.2f), 1e-4f));
+    CHECK(near(world_pixel(renderer, 100, 50), shown(2.f * unit_blue, 1.0f), 1e-4f));
+    CHECK(near(world_pixel(renderer, 140, 60), shown(2.f * unit_blue, 0.2f), 1e-4f));
+    CHECK(near(world_pixel(renderer, 150, 60), shown(unit_orange, 1.0f), 1e-4f));
+    CHECK(near(world_pixel(renderer, 40, 100), shown(unit_orange, 0.3f), 1e-4f));
+    const sf::Vector3f edge = shown(0.3f * unit_orange, 0.2f), under = shown(2.f * unit_blue, 1.f);
+    CHECK(near(world_pixel(renderer, 200, 60), shown(0.7f * unit_orange, 0.2f), 1e-4f)
+            && near(world_pixel(renderer, 200, 59),
+                    {std::max(edge.x, under.x), std::max(edge.y, under.y),
+                            std::max(edge.z, under.z)},
+                    1e-4f));
+
+    // A disc's line: its older end rounded as far as its light reaches (no splat there), fully lit
+    // 2 px before it, not 3 px before
+    HdrRenderer::Frame discs = trails;
+    discs.body_diameter_px = 5;
+    lines.clear();
+    append_world_line(lines, {40.5f, 140.5f}, {80.5f, 140.5f}, 0.0f);
+    renderer.draw(window, vertices({}), discs, lines);
+    CHECK(near(world_pixel(renderer, 38, 140), shown(unit_orange, 0.f), 1e-4f)
+            && world_pixel(renderer, 37, 140) == sf::Vector3f()
+            && near(world_pixel(renderer, 39, 142),
+                    shown((3.f - std::sqrt(5.f)) * unit_orange, 0.f), 1e-4f));
+
+    // The phosphor as before: a body's light at a world line's pixel, the brighter shown
+    lines.clear();
+    append_world_line(lines, {20.5f, 160.5f}, {60.5f, 160.5f}, 1.8f);
+    renderer.reset_trails();
+    window.clear(sf::Color::Black);
+    renderer.draw(window, vertices({{.pos = {40.5f, 160.5f}}, {.pos = {40.5f, 170.5f}}}), trails,
+            lines);
+    window.display();
+    CHECK(near(pixel(renderer, 40, 160), unit_orange, 1e-5f)
+            && near(pixel(renderer, 40, 170), unit_orange, 1e-5f)
+            && pixel(renderer, 30, 160) == sf::Vector3f()
+            && near(world_pixel(renderer, 30, 160), shown(unit_orange, 1.8f), 1e-4f));
+    sf::Image image = window.getTexture().copyToImage();
+    CHECK(std::abs(image.getPixel({40, 160}).r - image.getPixel({40, 170}).r) <= 2
+            && image.getPixel({30, 160}).r < image.getPixel({40, 160}).r / 4);
+    // In Doppler, the age in x (the velocity along the line of sight in y)
+    HdrRenderer::Frame doppler = trails;
+    doppler.color_mode = ColorMode::DOPPLER;
+    lines.clear();
+    append_world_line(lines, {20.5f, 180.5f}, {60.5f, 180.5f}, 0.f);
+    for (size_t k = 0; k < lines.getVertexCount(); k++) {
+        lines[k].texCoords = {1.5f, 0.f};
+    }
+    renderer.draw(window, vertices({}), doppler, lines);
+    const sf::Vector3f grey =
+            Colors::unit_luminance(Colors::ramp_linear(DOPPLER_STOPS, 0.5f));
+    CHECK(near(world_pixel(renderer, 40, 180), shown(grey, 1.5f), 1e-4f));
+
+    // Shown at its age's share of its level, the selection's in its colour; without trails, none
+    trails.locked_white = 1.f;
+    lines.clear();
+    append_world_line(lines, {20.5f, 120.5f}, {60.5f, 120.5f}, 1.0f);
+    append_world_line(lines, {20.5f, 130.5f}, {60.5f, 130.5f}, 1.0f, 0, true);
+    renderer.reset_trails();
+    window.clear(sf::Color::Black);
+    renderer.draw(window, vertices({}), trails, lines);
+    window.display();
+    image = window.getTexture().copyToImage();
+    const sf::Color half = image.getPixel({40, 120}), selected = image.getPixel({40, 130});
+    CHECK(std::abs(half.r - 128) <= 2 && std::abs(selected.r - 128) <= 2 && selected.g <= 1
+            && image.getPixel({40, 125}) == sf::Color::Black);
+    CHECK(world_alpha(renderer, 40, 130) == 0.5f && world_alpha(renderer, 40, 120) == 0.f);
+    HdrRenderer::Frame off = trails;
+    off.trails_fade_s = 0.0;
+    window.clear(sf::Color::Black);
+    renderer.draw(window, vertices({}), off, lines);
+    window.display();
+    image = window.getTexture().copyToImage();
+    CHECK(image.getPixel({40, 120}) == sf::Color::Black);
 }
 
 // Speed and Doppler colours match the CPU ramps; the density colormap spans inferno
@@ -751,6 +902,7 @@ int main() {
     test_deposits(*renderer, window);
     test_trails(*renderer, window);
     test_segments(*renderer, window);
+    test_world_trails(*renderer, window);
     test_color_modes(*renderer, window);
     test_bloom(*renderer, window);
     test_exposure(*renderer, window);

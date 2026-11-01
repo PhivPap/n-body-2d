@@ -22,6 +22,16 @@ float trail_level(const TrailPixel& pixel, float fade_time, float white, float b
     return shown * (1.f - pixel.age / fade_time);
 }
 
+sf::Vector3f trail_light(sf::Vector3f light, float age, float fade_time, float white, float beta) {
+    const float intensity = Colors::luminance(light);
+    if (!(intensity > 0.f)) {
+        return {};
+    }
+    const float a = std::asinh(std::max(white, 1e-6f) / beta);
+    const float shown_level = trail_level({.light = light, .age = age}, fade_time, white, beta);
+    return light * (beta * std::sinh(shown_level * a) / intensity);
+}
+
 TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selection_coverage,
         float frame_time, float fade_time, float white, float beta) {
     using namespace Constants::Graphics;

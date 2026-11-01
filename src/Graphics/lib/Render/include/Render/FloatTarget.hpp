@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include "SFML/Graphics/Rect.hpp"
@@ -11,9 +12,10 @@
 // keeps attached. Raw GL, so call resetGLStates() on the window afterwards: SFML's state cache
 // could skip a texture bind.
 
-// Sizes `target` and makes it an RGBA32F target cleared to 0, again after any resize(), which
-// re-creates its texture as RGBA8. Throws std::runtime_error without float render targets.
-void resize_float_target(sf::RenderTexture& target, sf::Vector2u size);
+// Sizes `target` and makes it an RGBA32F target cleared to 0, with a depth buffer of `depth_bits`
+// if any, again after any resize(), which re-creates its texture as RGBA8. Throws
+// std::runtime_error without float render targets.
+void resize_float_target(sf::RenderTexture& target, sf::Vector2u size, uint32_t depth_bits = 0);
 // A rectangle of a target's float pixels (RGBA), rows top to bottom in SFML's (y down)
 // coordinates. Stalls until the GPU is done: for tests and the exposure lock.
 std::vector<float> read_pixels(sf::RenderTexture& target, sf::IntRect rect);

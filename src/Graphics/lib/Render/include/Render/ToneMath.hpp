@@ -26,6 +26,9 @@ struct TrailPixel {
 // Its display level: its light's, up to 1 (the selection's: 1), times 1 - age / fade_time, and 0
 // from the fade time on
 float trail_level(const TrailPixel& pixel, float fade_time, float white, float beta);
+// The light that shows a trail pixel's light of `age` as the tonemap does: in its hue, at the
+// pixel's display level (the selection aside), which world trails are drawn as
+sf::Vector3f trail_light(sf::Vector3f light, float age, float fade_time, float white, float beta);
 // The pixel after a frame of `frame_time` (0 paused) that gave it `light`, `selection_coverage`
 // of it covered by the selection: the light takes the pixel if it is shown at least as bright, or
 // if it holds TRAIL_TAKEOVER_MIN of a body's light (luminance) of another colour (hue off by more

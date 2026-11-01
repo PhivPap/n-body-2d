@@ -46,7 +46,9 @@ std::optional<float> velocity_quantile(const sf::VertexArray& bodies,
 // mapped onto the window, with a glow (bloom) around the brightest light. The exposure is only
 // read back when it is locked. While trails run, bodies that moved a pixel or more also sweep
 // their light along the line from where they were (a geometry shader: OpenGL 3.2), so that their
-// trails are as wide as they are and continuous at any speed.
+// trails are as wide as they are and continuous at any speed. World trails (WorldTrails), which
+// survive the camera's moves, are drawn anew every frame from their segments, as wide, at their
+// ages' share of their light, and shown with the phosphor's, the brighter of each.
 class HdrRenderer {
 public:
     // How a frame is drawn
@@ -70,7 +72,10 @@ public:
     void reset_trails();  // and the next frame draws no trail segments
     void set_groups(std::span<const RenderGroup> groups);  // the light shaders' style table
     // `bodies`: points at window positions, encoded as BodyVertex describes, drawn as light over
-    // `window` (the grid), which it covers as much as it is bright
+    // `window` (the grid), which it covers as much as it is bright; with trails, the world trails'
+    // `world_segments` too (WorldTrails::segments())
+    void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame,
+            const sf::VertexArray& world_segments);
     void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame);
     // Read back, which stalls: the auto white point (bodies/px), and a rectangle of the HDR image
     // the last frame showed, as read_pixels() gives it: the trails (alpha: their age, see the trail
@@ -80,11 +85,15 @@ public:
     // The last frame's bloom at half resolution, read back likewise: what the tone curve adds,
     // times BLOOM_STRENGTH
     std::vector<float> read_bloom(sf::IntRect rect);
+    // The last world trails drawn, read back likewise: their light as shown (alpha: the
+    // selection's share of its level)
+    std::vector<float> read_world_trails(sf::IntRect rect);
 
 private:
     sf::RenderTexture deposits;                 // this frame's light
     sf::RenderTexture swept;                    // this frame's trail segments, which read it
     std::array<sf::RenderTexture, 2> trails;    // ping-pong: the previous frame's, this frame's
+    sf::RenderTexture world_trails;             // with a depth buffer, see the segment shader
     sf::RenderTexture blocks;                   // the deposits' maximum luminance per block
     sf::RenderTexture histogram;                // of the blocks' maxima, in log2 bins
     std::array<sf::RenderTexture, 2> exposure;  // 1x1, ping-pong: the auto white point
@@ -107,16 +116,21 @@ private:
     sf::Shader velocity_deposit_shader;  // Speed and Doppler
     sf::Shader segment_shader;           // trail segments, as lines
     sf::Shader velocity_segment_shader;
+    sf::Shader world_shader;             // world trails' segments
+    sf::Shader velocity_world_shader;
     sf::Shader trail_shader;
     sf::Shader reduce_shader;
     sf::Shader histogram_shader;
     sf::Shader white_shader;
     sf::Shader tonemap_shader;
+    sf::Shader world_tonemap_shader;     // with world trails
     sf::Shader bloom_prefilter_shader;
     sf::Shader bloom_down_shader;
     sf::Shader bloom_up_shader;
 
-    std::array<sf::Shader*, 4> light_shaders();  // the four above
+    std::array<sf::Shader*, 6> light_shaders();  // the six above
+    void draw_world_trails(const sf::VertexArray& world_segments, const Frame& frame,
+            float ev_scale);
     void update_segments(const sf::VertexArray& bodies, const Frame& frame);
     void draw_trails(const Frame& frame, float ev_scale);
     void measure_exposure(const Frame& frame);
