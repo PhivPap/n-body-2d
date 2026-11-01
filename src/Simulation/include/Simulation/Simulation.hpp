@@ -44,8 +44,6 @@ protected:
     static double compute_plummer_softening(const Bodies& bodies, const Config::Simulation& sim_cfg,
             double max_samples = Constants::Simulation::MAX_PAIRWISE_SOFTENING_COMPUTATIONS);
     static double distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b);
-    static double distance_squared(const sf::Vector3<double>& pos_a,
-            const sf::Vector3<double>& pos_b);
 
     // Updates the velocities by the accelerations at the current positions times `kick`, then the
     // positions by the velocities times `drift`. Runs on the simulation thread that run() starts
@@ -57,9 +55,6 @@ protected:
     // stopped
     virtual void on_run() {}
     virtual void on_pause() {}
-    // Acceleration of a body at pos_a towards a unit mass at pos_b
-    sf::Vector3<double> pull(const sf::Vector3<double>& pos_a,
-            const sf::Vector3<double>& pos_b) const;
 
 
 private:

@@ -1,8 +1,41 @@
 #include "Simulation/AllPairs.hpp"
 
+#include <cmath>
+
+
+namespace {
+// Kicks the bodies by the pull of every pair, computed once for both. The arrays must not overlap,
+// which the loop needs to be told to vectorize.
+void kick_pairs(uint64_t n, const double* __restrict__ x, const double* __restrict__ y,
+        const double* __restrict__ z, const double* __restrict__ mass, double* __restrict__ vel_x,
+        double* __restrict__ vel_y, double* __restrict__ vel_z, double epsilon_squared,
+        double kick) {
+    for (uint64_t i = 0; i < n; i++) {
+        double acc_x = 0.0, acc_y = 0.0, acc_z = 0.0;
+        const double mass_kick = mass[i] * kick;
+        for (uint64_t j = i + 1; j < n; j++) {
+            const double dx = x[j] - x[i], dy = y[j] - y[i], dz = z[j] - z[i];
+            const double softened_dist_sq = dx * dx + dy * dy + dz * dz + epsilon_squared;
+            const double f = Constants::Simulation::G
+                             / (softened_dist_sq * std::sqrt(softened_dist_sq));
+            acc_x += f * dx * mass[j];
+            acc_y += f * dy * mass[j];
+            acc_z += f * dz * mass[j];
+            vel_x[j] -= f * dx * mass_kick;
+            vel_y[j] -= f * dy * mass_kick;
+            vel_z[j] -= f * dz * mass_kick;
+        }
+        vel_x[i] += acc_x * kick;
+        vel_y[i] += acc_y * kick;
+        vel_z[i] += acc_z * kick;
+    }
+}
+}  // namespace
+
 
 AllPairsSim::AllPairsSim(const Config::Simulation& sim_cfg, Bodies& bodies)
-        : Simulation(sim_cfg, bodies) {}
+        : Simulation(sim_cfg, bodies), x(bodies.n), y(bodies.n), z(bodies.n), vel_x(bodies.n),
+          vel_y(bodies.n), vel_z(bodies.n), mass(bodies.n) {}
 
 AllPairsSim::~AllPairsSim() {
     if (get_state() == State::RUNNING) {
@@ -10,27 +43,26 @@ AllPairsSim::~AllPairsSim() {
     }
 }
 
-void AllPairsSim::step(double kick, double drift) {
-    update_velocities(kick);
-    update_positions(drift);
-}
-
-void AllPairsSim::update_positions(double drift) {
+void AllPairsSim::on_run() {
     for (uint64_t i = 0; i < bodies.n; i++) {
-        bodies.pos(i) += bodies.vel(i) * drift;
+        x[i] = bodies.pos(i).x;
+        y[i] = bodies.pos(i).y;
+        z[i] = bodies.pos(i).z;
+        vel_x[i] = bodies.vel(i).x;
+        vel_y[i] = bodies.vel(i).y;
+        vel_z[i] = bodies.vel(i).z;
+        mass[i] = bodies.mass(i);
     }
 }
 
-// This algorithm only iterates each pair once calculating the accelerations both ways
-void AllPairsSim::update_velocities(double kick) {
+void AllPairsSim::step(double kick, double drift) {
+    kick_pairs(bodies.n, x.data(), y.data(), z.data(), mass.data(), vel_x.data(), vel_y.data(),
+            vel_z.data(), epsilon_squared, kick);
     for (uint64_t i = 0; i < bodies.n; i++) {
-        sf::Vector3<double> acc = {0.0, 0.0, 0.0};
-        const double mass_kick = bodies.mass(i) * kick;
-        for (uint64_t j = i + 1; j < bodies.n; j++) {
-            const sf::Vector3<double> p = pull(bodies.pos(i), bodies.pos(j));
-            acc += p * bodies.mass(j);
-            bodies.vel(j) -= p * mass_kick;
-        }
-        bodies.vel(i) += acc * kick;
+        x[i] += vel_x[i] * drift;
+        y[i] += vel_y[i] * drift;
+        z[i] += vel_z[i] * drift;
+        bodies.pos(i) = {x[i], y[i], z[i]};
+        bodies.vel(i) = {vel_x[i], vel_y[i], vel_z[i]};
     }
 }

@@ -114,13 +114,6 @@ void Simulation::post_iteration() {
     iteration++;
 }
 
-sf::Vector3<double> Simulation::pull(const sf::Vector3<double>& pos_a,
-        const sf::Vector3<double>& pos_b) const {
-    const double softened_dist_sq = distance_squared(pos_a, pos_b) + epsilon_squared;
-    return Constants::Simulation::G / (softened_dist_sq * std::sqrt(softened_dist_sq))
-           * (pos_b - pos_a);
-}
-
 double Simulation::compute_plummer_softening(const Bodies& bodies,
         const Config::Simulation& sim_cfg, double max_samples) {
     if (sim_cfg.softening_length_m) {
@@ -176,12 +169,6 @@ double Simulation::compute_plummer_softening(const Bodies& bodies,
 double Simulation::distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b) {
     const sf::Vector3<double> diff = pos_a - pos_b;
     return std::sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
-}
-
-double Simulation::distance_squared(const sf::Vector3<double>& pos_a,
-        const sf::Vector3<double>& pos_b) {
-    const sf::Vector3<double> diff = pos_a - pos_b;
-    return diff.x * diff.x + diff.y * diff.y + diff.z * diff.z;
 }
 
 void Simulation::update_stats() {
