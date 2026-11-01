@@ -302,7 +302,7 @@ plane and the dwarf galaxy streams round its host, the star is shredded with hal
 to the black hole, and the toy universe grows a web while it expands to 3x its size as a closed
 Friedmann universe does, then falls back.
 
-Scenarios with more than 300 bodies use the GPU algorithm. On a build without CUDA, set their
+Scenarios with more than 600 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
 
 ## Configuration

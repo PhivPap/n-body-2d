@@ -58,10 +58,11 @@ Physics notes:
     plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
     inclination, ascending node and argument of periapsis against that plane; the Solar System
     comes from JPL Horizons' positions and velocities at J2000.
-  * Disks around a dominant mass (rings, belts, debris) are test particles on orbits inclined by a
-    Rayleigh distribution with random nodes, which makes their RMS thickness the distribution's
-    width times the radius. Self-gravitating disks are isothermal in z, in vertical equilibrium in
-    their own pull and their central mass's or spheroids' (VerticalProfile).
+  * Disks around a dominant mass (rings, belts, debris) are massless test particles, which the
+    trees' walks skip, on orbits inclined by a Rayleigh distribution with random nodes, which
+    makes their RMS thickness the distribution's width times the radius. Self-gravitating disks
+    are isothermal in z, in vertical equilibrium in their own pull and their central mass's or
+    spheroids' (VerticalProfile).
   * Galaxies (make_galaxy()) have spherical Hernquist bulges and halos, isotropic, with
     Eddington's f(E) in the potential averaged over spheres (exact without a disk, the usual
     approximation with one), and exponential disks as thick as an isothermal sheet of 0.15 scale
@@ -96,6 +97,7 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import quad, solve_ivp
 from scipy.ndimage import map_coordinates
+from scipy.spatial import cKDTree
 from scipy.special import ellipe, ellipkm1
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -138,7 +140,7 @@ TIMESTEP_RANGE = (1e-9, 31_556_952_000_000_000)
 THREADS_RANGE = (1, 256)
 CAMERA_DISTANCE_RANGE = (1e-9, 1e54)
 
-ALL_PAIRS_MAX_BODIES = 300
+ALL_PAIRS_MAX_BODIES = 600
 CPU_THREADS = max(THREADS_RANGE[0], min(THREADS_RANGE[1], os.cpu_count() or 1))
 
 STEPS_PER_ORBIT = 300  # minimum steps per orbit of the tightest bound pair (timestep_max_s)
@@ -187,39 +189,69 @@ def legend_key(bodies, group):
     return rows.index(group) + 1
 
 
-def estimate_ips(algorithm, n, theta):
+def estimate_ips(algorithm, n, theta, massive=None, flatness=1.0):
     """Iterations per second, fitted to measurements on a Ryzen 9 9950X3D (8 cores) + RTX 5070 Ti
-    in a headless session: within a few per cent for All Pairs, and for the trees within ~1.5x of
-    3D systems, whose shape counts at a given theta (thick disks run up to ~1.5x faster than
-    estimated, spheroidal galaxies at small theta ~1.5x slower, planar systems 1.6-3x faster).
+    in a headless session: within 0.93-1.17x for All Pairs, for the GPU tree within 0.84-1.26x of
+    the generated scenarios (0.8-1.7x of the spheres and disks it was also fitted to, worst at
+    small theta) and for the CPU tree within 0.87-1.08x but galaxy-barred's 1.48x. `massive`
+    bodies (default: all) pull the others; the trees' walks skip the cells of massless ones, so
+    test particles among a few massive bodies cost little more than their sort and build. They
+    also depend on how flat the massive bodies are (massive_flatness(): 0 for a plane, about 0.1
+    for thick disks, 0.4-0.7 for disk galaxies in their halos, 0.7-1 for spheroids): at the same
+    theta, disks cost about half what spheroids do.
 
-    All Pairs:   single threaded, ~0.75 ns per pair (a bit more for small systems) plus ~30 ns
-                 per iteration (850k it/s for 44 bodies, 2.5k for 1k).
-    Barnes-Hut:  one thread per 400 bodies, up to CPU_THREADS, plus ~8 us per thread per
-                 iteration. A body costs (140 ns + 460 ns * theta^-1.3) / threads in large systems,
-                 less in small ones (it has fewer interactions). Measured with 8 threads on
-                 Plummer spheres at theta = 0.6: 27k it/s for 300 bodies, 5.6k for 1k, 2.2k for
-                 4k, 25 for 262k.
-    GPU:         ~50 us per iteration plus 55 ns per body of fixed costs, capped at ~190 us (from
-                 ~2.5k bodies), plus 1.1 ns + 0.7 ns * theta^-2 per body. Measured on Plummer
-                 spheres: 14k it/s for 300 bodies, 4.7k for 4k at theta = 0.6; 156, 310 and 436
-                 for 1M at 0.5, 0.7 and 1.
+    All Pairs:   single threaded, ~0.4 ns per pair (a bit more for small systems) plus ~30 ns per
+                 iteration (1.29M it/s for 44 bodies, 52k for 300, 5k for 1k).
+    Barnes-Hut:  one thread per 400 bodies, up to CPU_THREADS, plus ~5 us per thread per
+                 iteration. A body costs (53 ns + 106 ns (1 + 3.5 flatness) theta^-2 m) / threads
+                 in large systems, less in small ones (fewer interactions), m the share of the walk
+                 left by massless bodies: massive / (massive + 0.063 n). Measured with 8 threads at
+                 theta = 0.6 on Plummer spheres: 26k it/s for 300 bodies, 5.6k for 1k, 2.2k for 4k,
+                 24 for 262k.
+    GPU:         ~37 ns per body of fixed costs, capped at ~118 us (from ~3k bodies), plus 0.73 ns
+                 per body (sort, build, integration), plus the walk: 0.63 ns (1 + 0.94 flatness)
+                 theta^-2 per body, at least ~68 us (a few groups' walks, one after the other),
+                 times m. Measured on Plummer spheres: 14k it/s for 300 bodies, 4.2k / 5.3k / 6.0k
+                 for 4k at theta = 0.5 / 0.7 / 1, 157 / 310 / 435 for 1M; Saturn's rings (250k
+                 massless particles, 16 moons) 3.1k.
     `theta` is the opening angle of both trees: a cell's side over its distance.
     """
+    m = 1.0 if massive is None else massive / (massive + 0.063 * n)
     if algorithm == ALL_PAIRS:
         pairs = n * (n - 1) / 2
-        return 1.0 / (30e-9 + 0.75e-9 * pairs * (1 + 5200 / (7600 + pairs)))
+        return 1.0 / (30e-9 + 0.39e-9 * pairs * (1 + 1500 / (580 + pairs)))
     if algorithm == BH_CPU:
         threads = min(max(n // 400, 1), CPU_THREADS)
-        per_body = (140e-9 + 460e-9 * theta ** -1.3) * min(1.0, (n / 6000) ** 0.75)
-        return 1.0 / (n * per_body / threads + 8e-6 * threads)
-    return 1.0 / (min(190e-6, 50e-6 + 55e-9 * n) + n * (1.1e-9 + 0.7e-9 * theta ** -2))
+        walk = 106e-9 * (1 + 3.5 * flatness) * theta ** -2 * m
+        per_body = (53e-9 + walk) * min(1.0, (n / 7100) ** 0.68)
+        return 1.0 / (n * per_body / threads + 5.3e-6 * threads)
+    walk = max(n * 0.63e-9 * (1 + 0.94 * flatness) * theta ** -2, 68e-6) * m
+    return 1.0 / (min(118e-6, 37e-9 * n) + 0.73e-9 * n + walk)
+
+
+def massive_flatness(b, share=0.1, samples=100):
+    """How flat the massive bodies of `b` are at the scale of `share` of them, for estimate_ips():
+    the median, around `samples` of them, of the flatness of the share of massive bodies nearest
+    to each (the square root of the smallest over the largest eigenvalue of their positions'
+    covariance), or of them all if there are few. Unlike the covariance of all of them, it finds
+    two galaxies far apart round and a thick disk flat."""
+    pos = b.pos[b.mass > 0]
+
+    def flatness(p):
+        lam = np.linalg.eigvalsh(np.cov(p.T, bias=True)) if len(p) > 1 else np.zeros(3)
+        return float(np.sqrt(max(lam[0], 0.0) / lam[-1])) if lam[-1] > 0 else 0.0
+    k = int(share * len(pos))
+    if k < 4:
+        return flatness(pos)
+    tree = cKDTree(pos)
+    centres = np.random.default_rng(0).choice(len(pos), min(samples, len(pos)), replace=False)
+    return float(np.median([flatness(pos[tree.query(pos[i], k=k)[1]]) for i in centres]))
 
 
 def choose_algorithm(n):
-    """All Pairs (exact) while it keeps up with the GPU tree (they break even at ~440 bodies), the
+    """All Pairs (exact) while it keeps up with the GPU tree (they break even at ~680 bodies), the
     GPU Barnes-Hut above. The CPU Barnes-Hut is never clearly the fastest on the reference machine
-    (about as fast as the exact All Pairs at 300 bodies, 1.7x slower than the GPU at 1k, 34x at
+    (half as fast as the exact All Pairs at 300 bodies, 1.6x slower than the GPU at 1k, 34x at
     262k), so only scenarios that ask for it use it."""
     return ALL_PAIRS if n <= ALL_PAIRS_MAX_BODIES else BH_GPU
 
@@ -2680,7 +2712,8 @@ def fmt_dist(m):
 def plan(sc):
     n = len(sc.bodies)
     algorithm = sc.algorithm or choose_algorithm(n)
-    ips = estimate_ips(algorithm, n, sc.theta)
+    flatness = massive_flatness(sc.bodies) if algorithm != ALL_PAIRS else 1.0
+    ips = estimate_ips(algorithm, n, sc.theta, int((sc.bodies.mass > 0).sum()), flatness)
     limits = [(sc.dt_max, "scenario dynamics")]
     limits += [(p.dt_limit, f"{p.secondary} around {p.primary}") for p in sc.pairs]
     dt_max, limiter = min(limits, key=lambda lim: lim[0])
