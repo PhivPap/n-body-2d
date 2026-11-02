@@ -796,6 +796,9 @@ void HdrRenderer::resize(sf::Vector2u size) {
         resize_float_target(target, size);
     }
     resize_float_target(world_trails, size, 24);
+    // SFML sets a target's GL states anew at its first draw, which would turn off the depth test
+    // that draw_world_trails() enables: set them now
+    world_trails.resetGLStates();
     const sf::Vector2u block_count((size.x + EXPOSURE_BLOCK_PX - 1) / EXPOSURE_BLOCK_PX,
             (size.y + EXPOSURE_BLOCK_PX - 1) / EXPOSURE_BLOCK_PX);
     resize_float_target(blocks, block_count);

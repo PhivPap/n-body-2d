@@ -399,6 +399,10 @@ void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
                     {std::max(edge.x, under.x), std::max(edge.y, under.y),
                             std::max(edge.z, under.z)},
                     1e-4f));
+    // Also on the first frame after a resize, which makes the targets anew
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices({}), trails, lines);
+    CHECK(near(world_pixel(renderer, 100, 60), shown(unit_orange, 0.2f), 1e-4f));
 
     // A disc's line: its older end rounded as far as its light reaches (no splat there), fully lit
     // 2 px before it, not 3 px before
