@@ -1,26 +1,30 @@
 # n-body
 
-A real-time 2D gravitational N-body simulator, written in C++20 and CUDA and drawn with SFML 3. It
+A real-time 3D gravitational N-body simulator, written in C++20 and CUDA and drawn with SFML 3. It
 handles anything from three stars on a figure-eight orbit to two galaxies of a million stars
-merging. While it runs, you can pan, zoom, select and follow bodies, and speed time up or slow it
-down.
+merging. While it runs, you can turn the camera around the scene, pan and zoom, select and follow
+bodies, and speed time up or slow it down.
 
 <img width="2516" height="1379" alt="image" src="https://github.com/user-attachments/assets/b7ceffbb-125b-4a91-85f6-2d990c0b97b0" />
 
 - **Three force algorithms:** exact all-pairs summation, a multithreaded CPU Barnes-Hut octree,
   and a GPU Barnes-Hut that runs every step on the graphics card. On an RTX 5070 Ti the GPU
   version simulates a million bodies at several hundred steps per second.
-- **24 ready-made scenarios**, from the Solar System with its moons to Saturn's rings, colliding
-  galaxies and a toy cosmic web. A generator script sets each one up in equilibrium and picks its
-  algorithm, timestep and softening.
+- **24 ready-made scenarios**, from the Solar System with its moons, where JPL puts them, to
+  Saturn's rings, colliding galaxies that throw tidal tails out of their plane and a toy cosmic
+  web. A generator script sets each one up in equilibrium, picks its algorithm, timestep and
+  softening, and can check it by running the simulator.
+- **An orbit camera**, in perspective or orthographic projection: drag to turn it around the
+  point it looks at, pan that point, and zoom towards the cursor. A grid marks the scenario's
+  reference plane.
 - **Long-exposure rendering:** bodies add up as light in floating-point buffers, tone mapped
   with an automatic exposure, so a galaxy's dense core and its faint tidal tails show together.
   Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
-  and watch continuous fading trails.
+  and watch continuous fading trails, which named bodies keep when the camera moves.
 - Box or click selection with a centre-of-mass marker, and a follow mode.
 - Named bodies (planets, moons, stars, black holes) are labelled and drawn by mass. Hover any body
   for its name, mass and orbit; the inspector panel shows the selection, and a single body's
-  orbital elements and predicted orbit.
+  orbital elements, with its orbit's inclination and node, and its predicted orbit in 3D.
 
 ## Requirements
 
