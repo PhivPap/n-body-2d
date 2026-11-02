@@ -309,34 +309,35 @@ void Graphics::update_hover_cursor() {
 
 // The velocities of the bodies whose orbits the frame works out, read right after the positions:
 // at a million steps a second, a moon's velocity read a few hundred microseconds later is some
-// way further round its orbit, which then looks eccentric. The named bodies' (the attractors' and
-// A's) and the selected bodies' (a single body's, or those of a selection with world trails);
-// update_hover() reads the hovered body's, which only the tooltip's distance and speed show.
-// While the simulation runs, velocities still lag positions by half a step, which the elements
-// reflect slightly.
+// way further round its orbit, which then looks eccentric. The tracked bodies' (the named ones,
+// the attractors' and A's, and the selected ones, a single body's or a small selection's, see
+// update_tracked_bodies()), and those of the bodies tracked before, whose world trails may take a
+// last sample this frame; update_hover() reads the hovered body's, which only the tooltip's
+// distance and speed show. While the simulation runs, velocities still lag positions by half a
+// step, which the elements reflect slightly.
 void Graphics::snapshot_velocities() {
-    for (const uint32_t index : named_bodies.indices()) {
-        body_velocities_cache[index] = bodies.vel(index);
-    }
-    if (selector.num_selected() <= Constants::Graphics::WORLD_TRAILS_SELECTION_MAX) {
-        for (const uint32_t index : selector.selected()) {
+    for (const std::vector<uint32_t>* indices : {&tracked_bodies, &previously_tracked}) {
+        for (const uint32_t index : *indices) {
             body_velocities_cache[index] = bodies.vel(index);
         }
     }
+    previously_tracked.clear();
 }
 
 // World trails for the named bodies, and for the selected ones if there are at most
 // WORLD_TRAILS_SELECTION_MAX of them
 void Graphics::update_tracked_bodies() {
-    std::vector<uint32_t> tracked = named_bodies.indices();
+    previously_tracked.insert(previously_tracked.end(), tracked_bodies.begin(),
+            tracked_bodies.end());
+    tracked_bodies = named_bodies.indices();
     if (selector.num_selected() <= Constants::Graphics::WORLD_TRAILS_SELECTION_MAX) {
         for (const uint32_t index : selector.selected()) {
             if (!named_bodies.rank(index)) {
-                tracked.push_back(index);
+                tracked_bodies.push_back(index);
             }
         }
     }
-    world_trails.track(std::move(tracked));
+    world_trails.track(tracked_bodies);
 }
 
 // Every named body's primary, which attractors are found from. Primaries change slowly.

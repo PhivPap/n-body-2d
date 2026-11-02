@@ -148,6 +148,9 @@ private:
     RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
     std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
     WorldTrails world_trails;  // the named bodies', and a small selection's
+    // The bodies with world trails, see update_tracked_bodies(), and those that had them before
+    // its last call, whose trails may take a last sample at the next frame
+    std::vector<uint32_t> tracked_bodies, previously_tracked;
     std::vector<int32_t> primaries;  // per named body, see Orbit::find_primaries
     RLCaller primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
     std::optional<Orbit::BodyOrbit> selection_orbit{};
