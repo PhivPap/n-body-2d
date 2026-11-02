@@ -397,6 +397,24 @@ void test_frustum() {
     CHECK(!frustum.reaches({800.0 / 450.0 * 90.0 + 1.0, 0.0, 90.0}, 0.1));
     CHECK(!frustum.reaches({-800.0 / 450.0 * 90.0 - 1.0, 0.0, 90.0}, 0.1));
 }
+
+// Segments clipped to a box: inside, across one edge or two, along an edge, and outside
+void test_clip_segment() {
+    using Point = sf::Vector2<double>;
+    const Point lo(0.0, 0.0), hi(100.0, 50.0);
+    const auto clipped = [&](Point a, Point b, double t0, double t1) {
+        const auto part = clip_segment(a, b, lo, hi);
+        return part && std::abs(part->first - t0) < 1e-15 && std::abs(part->second - t1) < 1e-15;
+    };
+    CHECK(clipped({10.0, 10.0}, {90.0, 40.0}, 0.0, 1.0));
+    CHECK(clipped({-100.0, 10.0}, {100.0, 10.0}, 0.5, 1.0));
+    CHECK(clipped({50.0, 100.0}, {50.0, -100.0}, 0.25, 0.5));
+    CHECK(clipped({-50.0, 25.0}, {50.0, 75.0}, 0.5, 0.5));  // through the corner (0, 50)
+    CHECK(clipped({0.0, -10.0}, {0.0, 10.0}, 0.5, 1.0));    // along the left edge
+    CHECK(!clip_segment({-10.0, 10.0}, {-1.0, 40.0}, lo, hi));
+    CHECK(!clip_segment({-10.0, 50.0}, {10.0, 70.0}, lo, hi));  // past the corner
+    CHECK(!clip_segment({-1.0, 60.0}, {-1.0, 60.0}, lo, hi));
+}
 }  // namespace
 
 
@@ -405,6 +423,7 @@ int main() {
     test_orthographic();
     test_perspective();
     test_frustum();
+    test_clip_segment();
     test_camera_projection();
     test_pan_and_dolly();
     test_orbit();

@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <utility>
 
 #include "SFML/System/Vector2.hpp"
 #include "SFML/System/Vector3.hpp"
@@ -90,3 +92,29 @@ private:
     std::array<Plane, 5> planes{};
     uint32_t count = 0;
 };
+
+// Liang-Barsky: the part t0..t1 of the segment a + t (b - a), 0 <= t <= 1, inside the box lo..hi,
+// if any
+inline std::optional<std::pair<double, double>> clip_segment(sf::Vector2<double> a,
+        sf::Vector2<double> b, sf::Vector2<double> lo, sf::Vector2<double> hi) {
+    const sf::Vector2<double> d = b - a;
+    double t0 = 0.0, t1 = 1.0;
+    // Keeps the part where p t <= q
+    const auto keep = [&t0, &t1](double p, double q) {
+        if (p == 0.0) {
+            return q >= 0.0;
+        }
+        if (p < 0.0) {
+            t0 = std::max(t0, q / p);
+        }
+        else {
+            t1 = std::min(t1, q / p);
+        }
+        return t0 <= t1;
+    };
+    if (keep(-d.x, a.x - lo.x) && keep(d.x, hi.x - a.x) && keep(-d.y, a.y - lo.y)
+            && keep(d.y, hi.y - a.y)) {
+        return std::pair(t0, t1);
+    }
+    return std::nullopt;
+}

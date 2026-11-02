@@ -232,31 +232,6 @@ Sphere sector_sphere(const Orbit::Elements& el, double nu0, double nu1) {
             std::sqrt(std::max(corner_squared(r_lo), corner_squared(r_hi)))};
 }
 
-// Liang-Barsky: the part t0..t1 of the segment a + t (b - a), 0 <= t <= 1, inside the box lo..hi,
-// if any
-std::optional<std::pair<double, double>> clip(Point a, Point b, Point lo, Point hi) {
-    const Point d = b - a;
-    double t0 = 0.0, t1 = 1.0;
-    // Keeps the part where p t <= q
-    const auto keep = [&t0, &t1](double p, double q) {
-        if (p == 0.0) {
-            return q >= 0.0;
-        }
-        if (p < 0.0) {
-            t0 = std::max(t0, q / p);
-        }
-        else {
-            t1 = std::min(t1, q / p);
-        }
-        return t0 <= t1;
-    };
-    if (keep(-d.x, a.x - lo.x) && keep(d.x, hi.x - a.x) && keep(-d.y, a.y - lo.y)
-            && keep(d.y, hi.y - a.y)) {
-        return std::pair(t0, t1);
-    }
-    return std::nullopt;
-}
-
 // Refines the conic's arcs into chords whose projections are flat enough, skipping arcs that can't
 // reach the window. Positions are in camera coordinates, the orbit's rotated and added to its
 // focus's, which keeps them precise at any zoom.
@@ -384,7 +359,7 @@ private:
         const double seen_px = (s1 - s0) * length_px;
         const double arc_px =
                 along(nu0, nu1, length_px, seen_px > 0.0 ? (wb - wa).length() / seen_px : 0.0);
-        if (const auto clipped = clip(wa, wb, lo, hi)) {
+        if (const auto clipped = clip_segment(wa, wb, lo, hi)) {
             // Where the window cuts the chord, t0..t1 of it on screen: in perspective, the inverse
             // depth varies linearly between its ends on screen, and so does the fraction of the
             // chord over the depth
