@@ -304,11 +304,6 @@ class Bodies:
         p, v = self.com()
         return self.moved(-p, -v)
 
-    def rotated(self, angle):
-        """Turned by `angle` about the z axis."""
-        c, s = math.cos(angle), math.sin(angle)
-        return self.turned(np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]))
-
     def turned(self, rot):
         """Turned by the rotation matrix `rot`."""
         return Bodies(self.ids, self.mass, self.pos @ rot.T, self.vel @ rot.T)
