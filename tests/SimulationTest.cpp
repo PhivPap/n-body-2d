@@ -246,22 +246,24 @@ void test_agreement(SimType simtype) {
 // so a run that is paused many times only differs from an uninterrupted one by rounding
 void test_pause(SimType simtype) {
     const Bodies initial = random_bodies(1000, 2);
-    Config::Simulation cfg = sim_config(simtype, TIMESTEP, 100);
+    Config::Simulation cfg = sim_config(simtype, TIMESTEP, 300);
     cfg.softening_length_m = SOFTENING;
     cfg.threads = 2;
     Bodies uninterrupted = initial;
     simulate(cfg, uninterrupted);
 
     Bodies bodies = initial;
-    uint32_t pauses = 0;
+    uint32_t pauses = 0;  // that interrupted the run
     {
         const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies);
         sim->run();
         while (!sim->is_finished()) {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
             sim->pause();
+            if (!sim->is_finished()) {
+                pauses++;
+            }
             sim->run();
-            pauses++;
         }
         sim->pause();
         sim->rethrow_error();
