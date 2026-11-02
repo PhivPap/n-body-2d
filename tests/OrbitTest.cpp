@@ -502,6 +502,13 @@ void test_orientation() {
     check(3.9, 157.0 * PI / 180.0, 0.2, -0.8);
     // Barely out of the x-y plane: its node is still defined
     check(1.1, 1e-9, 2.0, 0.5);
+    // The node a hair before +x, where atan2 gives a tiny negative angle: 0, not 2 pi
+    const Orbit::Elements hair = elements({AU, -1e-20 * AU, 0.0}, {0.0, 2.5e4, 2.5e4});
+    CHECK(hair.ascending_node && hair.argument_of_periapsis);
+    if (hair.ascending_node && hair.argument_of_periapsis) {
+        CHECK(*hair.ascending_node == 0.0);
+        CHECK(*hair.argument_of_periapsis >= 0.0 && *hair.argument_of_periapsis < 2.0 * PI);
+    }
 }
 
 // Orbits in the x-y plane, either way round, have no ascending node to measure an argument of

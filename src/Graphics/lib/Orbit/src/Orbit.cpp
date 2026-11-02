@@ -27,9 +27,10 @@ constexpr double REMEASURE_SPREAD = 4.0;
 
 using Point = sf::Vector2<double>;  // a window position [px]
 
-// An angle in [0, 2 pi)
+// An angle in [0, 2 pi), from atan2's (-pi, pi]: the tiniest negative angles round to 2 pi
 double full_turn(double angle) {
-    return angle < 0.0 ? angle + 2.0 * PI : angle;
+    const double turned = angle < 0.0 ? angle + 2.0 * PI : angle;
+    return turned < 2.0 * PI ? turned : 0.0;
 }
 
 // 1 - e, from p = a (1 - e^2): > 0 for closed orbits, 0 for parabolas, < 0 for open orbits. Unlike
