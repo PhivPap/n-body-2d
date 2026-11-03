@@ -79,6 +79,8 @@ add_test(NAME oblateness-all-pairs COMMAND test-simulation oblateness "All Pairs
 add_test(NAME oblateness-barnes-hut COMMAND test-simulation oblateness Barnes-Hut)
 add_test(NAME reactions-all-pairs COMMAND test-simulation reactions "All Pairs")
 add_test(NAME reactions-barnes-hut COMMAND test-simulation reactions Barnes-Hut)
+add_test(NAME realism-all-pairs COMMAND test-simulation realism "All Pairs")
+add_test(NAME realism-barnes-hut COMMAND test-simulation realism Barnes-Hut)
 if(NBODY_CUDA)
     add_test(NAME orbit-barnes-hut-gpu COMMAND test-simulation orbit "Barnes-Hut GPU")
     add_test(NAME agreement-barnes-hut-gpu COMMAND test-simulation agreement "Barnes-Hut GPU")
@@ -91,6 +93,7 @@ if(NBODY_CUDA)
     add_test(NAME relativity-barnes-hut-gpu COMMAND test-simulation relativity "Barnes-Hut GPU")
     add_test(NAME oblateness-barnes-hut-gpu COMMAND test-simulation oblateness "Barnes-Hut GPU")
     add_test(NAME reactions-barnes-hut-gpu COMMAND test-simulation reactions "Barnes-Hut GPU")
+    add_test(NAME realism-barnes-hut-gpu COMMAND test-simulation realism "Barnes-Hut GPU")
 endif()
 
 # bench speed|accuracy <csv> <algorithm> ...: steps per second and force errors, for measuring

@@ -67,8 +67,8 @@ struct Source {
     double zonal[Constants::Simulation::ZONAL_DEGREE_MAX + 1];  // J_n, 0 for n < 2 and n > degree
 };
 
-// The test-particle 1PN acceleration of a body at r from a relativistic body of gravitational
-// parameter mu, moving at v relative to it (harmonic coordinates, without the mass ratio's terms):
+// The test-particle 1PN acceleration of a body of mass m at r from a relativistic source, moving at
+// v relative to it (harmonic coordinates, without the mass ratio's terms):
 //     mu / (c^2 rho^3) [(4 mu / rho - |v|^2) r + 4 (r.v) v],    rho = max(|r|, floor)
 // The velocity lags the positions by `lag`, and is brought to their time by the pair's Newtonian
 // pull, of gravitational parameter mu_pair = G (m_k + m_i): the other bodies' pulls change it by a
@@ -76,15 +76,16 @@ struct Source {
 // in proportion to the timestep; synchronized, what is left of it, from leaving out the term's own
 // pull, is smaller in proportion to mu / (c^2 a): 5e-4 of it on an S2-like orbit (a 1000 AU,
 // e 0.8), about 1e-7 for Mercury.
-EXTRA_FORCES_HOST_DEVICE inline Vec relativity(const Vec& r, const Vec& lagged_v, double lag,
-        double mu, double mu_pair, double floor_sq) {
+EXTRA_FORCES_HOST_DEVICE inline Vec relativity(const Vec& r, const Vec& lagged_v, double m,
+        const Source& source, double lag) {
     constexpr double C = Constants::Simulation::SPEED_OF_LIGHT;
     constexpr double INV_C_SQ = 1.0 / (C * C);
-    const double inv_rho = inv_sqrt(fmax(dot(r, r), floor_sq));
+    const double mu_pair = source.mu + Constants::Simulation::G * m;
+    const double inv_rho = inv_sqrt(fmax(dot(r, r), source.floor_sq));
     const double inv_rho_cubed = inv_rho * inv_rho * inv_rho;
     const Vec v = lagged_v - (lag * mu_pair * inv_rho_cubed) * r;
-    return (mu * inv_rho_cubed * INV_C_SQ)
-           * ((4.0 * mu * inv_rho - dot(v, v)) * r + (4.0 * dot(r, v)) * v);
+    return (source.mu * inv_rho_cubed * INV_C_SQ)
+           * ((4.0 * source.mu * inv_rho - dot(v, v)) * r + (4.0 * dot(r, v)) * v);
 }
 
 // The acceleration of a body at r from an oblate body's zonal harmonics up to J_DEGREE (DEGREE at
@@ -125,5 +126,32 @@ EXTRA_FORCES_HOST_DEVICE inline Vec zonal(const Vec& r, const Source& source) {
     }
     const double f = dist_sq > 0.0 ? -source.mu * inv_rho * inv_rho : 0.0;
     return (f * along_pole) * source.pole - (f * along_r) * r_hat;
+}
+
+// zonal() up to the source's own degree, with the recursion unrolled for each
+template <uint32_t DEGREE = Constants::Simulation::ZONAL_DEGREE_MAX>
+EXTRA_FORCES_HOST_DEVICE inline Vec zonal_to_degree(const Vec& r, const Source& source) {
+    if constexpr (DEGREE > 2) {
+        if (source.degree < DEGREE) {
+            return zonal_to_degree<DEGREE - 1>(r, source);
+        }
+    }
+    return zonal<DEGREE>(r, source);
+}
+
+// Everything that a source pulls a body of mass m with, at r from it and moving at v relative to
+// it (its velocity `lag` behind the positions, see relativity()): the sum of its terms, as the
+// GPU's pass evaluates them body by body. The host's pass evaluates them term by term, in loops
+// over the bodies that vectorize.
+EXTRA_FORCES_HOST_DEVICE inline Vec pull(const Source& source, const Vec& r, const Vec& v,
+        double m, double lag) {
+    Vec a{0.0, 0.0, 0.0};
+    if (source.relativistic && m < source.mass) {
+        a = relativity(r, v, m, source, lag);
+    }
+    if (source.degree > 0) {
+        a = a + zonal_to_degree(r, source);
+    }
+    return a;
 }
 }  // namespace ExtraForces

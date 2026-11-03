@@ -18,25 +18,26 @@ Vec to_vec(const sf::Vector3<double>& v) {
     return {v.x, v.y, v.z};
 }
 
-// The relativistic and oblate bodies of `body_data` that have a mass, each oblate one up to its
-// highest nonzero harmonic
+// The bodies of `body_data` that have a mass and an extra force that `realism` models: relativistic
+// ones with relativity, oblate ones up to their highest nonzero harmonic with oblateness
 std::vector<Source> extra_force_sources(const std::vector<Config::IndexedBodyData>& body_data,
-        const Bodies& bodies, double epsilon_squared) {
+        const Bodies& bodies, double epsilon_squared, const Config::Simulation::Realism& realism) {
     std::vector<Source> sources;
     for (const auto& [index, data] : body_data) {
+        const bool relativistic = realism.relativity && data.relativistic;
         uint32_t degree = 0;
-        for (size_t k = 0; k < data.zonal.size(); k++) {
+        for (size_t k = 0; realism.oblateness && k < data.zonal.size(); k++) {
             degree = data.zonal[k] != 0.0 ? static_cast<uint32_t>(k) + 2 : degree;
         }
         const double mass = bodies.mass(index);
-        if (!(data.relativistic || degree > 0) || mass == 0.0) {
+        if (!(relativistic || degree > 0) || mass == 0.0) {
             continue;
         }
         const double radius = data.radius_m.value_or(0.0);
         const double floor_sq = std::max(radius * radius, epsilon_squared);
         Source source{.index = index, .mass = mass, .inv_mass = 1.0 / mass,
                 .mu = Constants::Simulation::G * mass, .floor_sq = floor_sq,
-                .inv_floor = 1.0 / std::sqrt(floor_sq), .relativistic = data.relativistic,
+                .inv_floor = 1.0 / std::sqrt(floor_sq), .relativistic = relativistic,
                 .degree = degree, .radius = radius,
                 .pole = to_vec(data.pole.value_or(sf::Vector3<double>())), .zonal = {}};
         std::copy_n(data.zonal.begin(), degree > 0 ? degree - 1 : 0, source.zonal + 2);
@@ -63,8 +64,8 @@ Vec add_relativity(const Source source, const Bodies& bodies, uint64_t first, ui
     const Vec at = to_vec(pos[source.index]), moving = to_vec(vel[source.index]);
     double sum_x = 0.0, sum_y = 0.0, sum_z = 0.0;  // of m a
     for (uint64_t i = first; i < last; i++) {
-        const Vec a = ExtraForces::relativity(to_vec(pos[i]) - at, to_vec(vel[i]) - moving, lag,
-                source.mu, source.mu + Constants::Simulation::G * mass[i], source.floor_sq);
+        const Vec a = ExtraForces::relativity(to_vec(pos[i]) - at, to_vec(vel[i]) - moving,
+                mass[i], source, lag);
         const double lighter = mass[i] < source.mass ? 1.0 : 0.0;
         acc[i] += sf::Vector3<double>(a.x, a.y, a.z) * lighter;
         sum_x += mass[i] * lighter * a.x;
@@ -114,7 +115,7 @@ Simulation::Simulation(const Config::Simulation& sim_cfg, Bodies& bodies,
           epsilon_squared(std::max(
                   std::pow(compute_plummer_softening(bodies, sim_cfg), 2),
                   Constants::Simulation::MIN_EPSILON_SQUARED)),
-          extra_sources(extra_force_sources(body_data, bodies, epsilon_squared)),
+          extra_sources(extra_force_sources(body_data, bodies, epsilon_squared, sim_cfg.realism)),
           requested_timestep(sim_cfg.timestep), timestep(sim_cfg.timestep) {}
 
 Simulation::~Simulation() {
@@ -276,6 +277,8 @@ double Simulation::get_velocity_lag() const {
     return velocity_lag;
 }
 
+// The terms of each source in turn, each in a loop over the bodies (ExtraForces::pull() sums them
+// body by body)
 void Simulation::extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
         sf::Vector3<double>* reactions) const {
     std::fill(acc + first, acc + last, sf::Vector3<double>());

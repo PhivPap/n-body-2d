@@ -31,11 +31,11 @@ constexpr double DISK_RADIUS = 1e13;  // m
 constexpr double SOFTENING = 1e11;    // m
 constexpr double TIMESTEP = 1e5;      // s
 
-// `iterations` steps of `timestep`, with theta = 0.5, no softening and one thread
+// `iterations` steps of `timestep`, with theta = 0.5, no softening, one thread and every extra force
 Config::Simulation sim_config(SimType simtype, double timestep, uint64_t iterations) {
     return {.timestep = timestep, .iterations = iterations, .simtype_str = "", .simtype = simtype,
             .theta = 0.5, .softening_factor = std::nullopt, .softening_length_m = 0.0,
-            .threads = 1};
+            .threads = 1, .realism = {.relativity = true, .oblateness = true}};
 }
 
 std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bodies,
@@ -327,6 +327,43 @@ void test_pause(SimType simtype) {
     CHECK(pauses >= 10);
     CHECK(all_finite(bodies));
     CHECK(difference < 1e-9);
+}
+
+// The realism options decide what of the Bodies section acts: with both off a run is the same,
+// bit for bit, as without the section, and with one on as with only the entries that it models
+// (in extra_force_system(), the relativistic star's or the oblate planet's)
+void test_realism(SimType simtype) {
+    const auto [initial, body_data] = extra_force_system();
+    Config::Simulation cfg = sim_config(simtype, 20.0, 100);
+    cfg.theta = 0.0;
+    cfg.threads = 2;
+    const auto run = [&](bool relativity, bool oblateness,
+            const std::vector<Config::IndexedBodyData>& data) {
+        Config::Simulation run_cfg = cfg;
+        run_cfg.realism.relativity = relativity;
+        run_cfg.realism.oblateness = oblateness;
+        Bodies bodies = initial;
+        simulate(run_cfg, bodies, data);
+        return bodies;
+    };
+    const auto same = [](const Bodies& a, const Bodies& b) {
+        for (uint64_t i = 0; i < a.n; i++) {
+            if (a.pos(i) != b.pos(i) || a.vel(i) != b.vel(i)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const Bodies newtonian = run(true, true, {});
+    const Bodies relativistic = run(true, true, {body_data[0]});
+    const Bodies oblate = run(true, true, {body_data[1]});
+    const Bodies both = run(true, true, body_data);
+    CHECK(same(run(false, false, body_data), newtonian));
+    CHECK(same(run(true, false, body_data), relativistic));
+    CHECK(same(run(false, true, body_data), oblate));
+    // Which they all differ from
+    CHECK(!same(relativistic, newtonian) && !same(oblate, newtonian));
+    CHECK(!same(both, relativistic) && !same(both, oblate));
 }
 
 // No bodies or a single one, massless bodies, bodies in the same place, on a line or in a plane,
@@ -828,12 +865,12 @@ int main(int argc, const char* argv[]) {
             {"degenerate", test_degenerate}, {"planar", test_planar},
             {"accuracy", test_accuracy}, {"moons", test_moons}, {"particles", test_particles},
             {"relativity", test_relativity}, {"oblateness", test_oblateness},
-            {"reactions", test_reactions}};
+            {"reactions", test_reactions}, {"realism", test_realism}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc == 3 ? argv[2] : "";
     if (argc != 3 || !tests.contains(argv[1]) || !algorithm.parse_simtype()) {
         fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles|"
-                "relativity|oblateness|reactions <algorithm>", argv[0]);
+                "relativity|oblateness|reactions|realism <algorithm>", argv[0]);
         return 2;
     }
     try {

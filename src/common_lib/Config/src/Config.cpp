@@ -64,13 +64,16 @@ Config::Config(const fs::path& path) {
         const auto optional_number = [&j_sim](const char* key) -> std::optional<double> {
             return j_sim.contains(key) ? std::optional(j_sim.at(key).get<double>()) : std::nullopt;
         };
+        const auto j_realism = j_sim.at("realism");
         sim = Simulation{.timestep = j_sim.at("timestep"),
                 .iterations = j_sim.at("iterations"),
                 .simtype_str = j_sim.at("algorithm"),
                 .theta = j_sim.at("theta"),
                 .softening_factor = optional_number("softening_factor"),
                 .softening_length_m = optional_number("softening_length_m"),
-                .threads = j_sim.at("threads")};
+                .threads = j_sim.at("threads"),
+                .realism = {.relativity = j_realism.at("relativity"),
+                        .oblateness = j_realism.at("oblateness")}};
 
         const auto j_graphics = json_cfg.at("Graphics");
         const auto j_camera = j_graphics.at("camera");
@@ -251,6 +254,7 @@ bool Config::validate() {
     for (auto& [id, data] : body_data) {
         body_data_ok &= data.validate(id);
     }
+    warn_about_idle_realism();
 
     Log::info("IO Configuration: {}", symbol(io_cfg_ok));
     Log::info("Simulation Configuration: {}", symbol(sim_cfg_ok));
@@ -258,6 +262,25 @@ bool Config::validate() {
     Log::info("Bodies Configuration: {}", symbol(body_data_ok));
 
     return io_cfg_ok && sim_cfg_ok && graphics_cfg_ok && body_data_ok;
+}
+
+// Realism options that the Bodies section gives nothing to do change nothing, which is allowed (a
+// config may turn them on for any universe) but probably not meant
+void Config::warn_about_idle_realism() const {
+    const Simulation::Realism& realism = sim.realism;
+    const auto any = [this](const auto& has) {
+        return std::any_of(body_data.begin(), body_data.end(),
+                [&has](const auto& entry) { return has(entry.second); });
+    };
+    if (realism.relativity && !any([](const BodyData& data) { return data.relativistic; })) {
+        Log::warning("Config::Simulation::realism::relativity is on, but no body is relativistic");
+    }
+    if (realism.oblateness && !any([](const BodyData& data) {
+            return std::any_of(data.zonal.begin(), data.zonal.end(),
+                    [](double j) { return j != 0.0; });
+        })) {
+        Log::warning("Config::Simulation::realism::oblateness is on, but no body is oblate");
+    }
 }
 
 bool Config::BodyData::validate(const std::string& id) {
@@ -415,12 +438,15 @@ std::string Config::Simulation::to_string() const {
     theta:               {}
     softening_factor:    {}
     softening_length_m:  {}
-    threads:             {})";
+    threads:             {}
+    relativity:          {}
+    oblateness:          {})";
     const auto optional_str = [](const std::optional<double>& x) {
         return x ? fmt::format("{}", *x) : "-";
     };
     return fmt::format(fmt_str, timestep, iterations, simtype_str, theta,
-            optional_str(softening_factor), optional_str(softening_length_m), threads);
+            optional_str(softening_factor), optional_str(softening_length_m), threads,
+            realism.relativity, realism.oblateness);
 }
 
 bool Config::Simulation::validate() {

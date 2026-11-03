@@ -65,7 +65,8 @@ orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, massless particles among planets, moons and asteroids feel all their pulls, and massless,
 coincident, collinear or coplanar bodies are handled. Relativity and oblateness turn orbits at the
-rates theory gives, and their reactions conserve momentum. They also check the
+rates theory gives, their reactions conserve momentum, and the realism options switch on exactly
+what they model. They also check the
 viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
 cursor in place), orbital elements (in 3D, and against the elements the generator gives the
 Solar System), orbits traced through perspective and orthographic views, named bodies and labels,
@@ -338,6 +339,7 @@ doesn't know are ignored.
 | `softening_length_m` | Plummer softening length in metres (0 for none)                             |
 | `softening_factor` | Or: the softening length as a fraction of the mean distance between bodies, from 0 (none) to 0.2 |
 | `threads`          | Threads for the CPU Barnes-Hut (1 to 256), at most one per 400 bodies          |
+| `realism`          | What of the `Bodies` section acts, all off for plain Newtonian point masses (which then cost nothing extra): `relativity` (the relativistic bodies' fields) and `oblateness` (the oblate bodies' zonal harmonics) |
 
 **`Graphics`**
 
@@ -358,16 +360,16 @@ doesn't know are ignored.
 
 **`Bodies`**
 
-The bodies' physical data, by exact body id (`{}` for none): a body without an entry is a
-Newtonian point mass, and every key of an entry is optional. Ids that match no body are warned
-about. For example `{"Sun": {"relativistic": true}, "Jupiter": {"radius_m": 71492000, "zonal":
-[0.0146965, 0, -0.0005866], "pole": [-0.0435, -0.0099, 0.999]}}`.
+The bodies' physical data, by exact body id (`{}` for none): a body without an entry is a Newtonian
+point mass, and every key of an entry is optional. `Simulation.realism` decides which of it acts.
+Ids that match no body are warned about. For example `{"Sun": {"relativistic": true}, "Jupiter":
+{"radius_m": 71492000, "zonal": [0.0146965, 0, -0.0005866], "pole": [-0.0435, -0.0099, 0.999]}}`.
 
 | Key            | Meaning                                                                    |
 | -------------- | -------------------------------------------------------------------------- |
 | `radius_m`     | Equatorial radius in metres, the reference radius of the zonal harmonics   |
-| `relativistic` | `true`: the body's field of general relativity, to first post-Newtonian order, acts on every lighter body |
-| `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body. Needs `radius_m` and `pole` |
+| `relativistic` | `true`: the body's field of general relativity, to first post-Newtonian order, acts on every lighter body (with `realism.relativity`) |
+| `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body (with `realism.oblateness`). Needs `radius_m` and `pole` |
 | `pole`         | The body's north pole (spin axis) in the universe's frame, `[x, y, z]` of any length but 0 |
 
 ## Universe files
@@ -388,14 +390,15 @@ and the S-stars from Earth.
 ## Good to know
 
 - **Physics.** Bodies are point masses pulling each other by Newton's law, moved by a
-  kick-drift-kick leapfrog. The `Bodies` section can make a body relativistic, which adds the
-  first post-Newtonian term of general relativity to its pull on every lighter body (Mercury's
-  perihelion advances by 43 arcseconds a century from it), or oblate, which adds its zonal
-  harmonics about its pole, which stays fixed. The other bodies pull it back, so momentum is
-  conserved. Each such body costs a pass over all the bodies in every step, on every algorithm:
-  with the Sun and six oblate planets the Solar System runs at about half its speed, and on the
-  GPU, which computes these forces in double precision too, Saturn's harmonics slow its rings to
-  0.77x and a relativistic body among a million to 0.93x.
+  kick-drift-kick leapfrog. The `Bodies` section can make a body relativistic, which adds the first
+  post-Newtonian term of general relativity to its pull on every lighter body (Mercury's perihelion
+  advances by 43 arcseconds a century from it), or oblate, which adds its zonal harmonics about its
+  pole, which stays fixed. These act where the realism options `relativity` and `oblateness` are on,
+  which no generated scenario does. The other bodies pull it back, so momentum is conserved. Each
+  such body costs a pass over all the bodies in every step, on every algorithm: with the Sun and six
+  oblate planets the Solar System runs at about half its speed, and on the GPU, which computes these
+  forces in double precision too, Saturn's harmonics slow its rings to 0.77x and a relativistic body
+  among a million to 0.93x.
 - **One timestep for everything.** Every body moves with the same fixed timestep, so the fastest
   orbit limits how large it can be (a few hundred steps per orbit). That's why each scenario stays
   at one scale: a planet with moons inside a galaxy would need billions of steps per galactic

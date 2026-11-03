@@ -24,7 +24,8 @@ public:
         double simulated_elapsed_s = 0;
     };
 
-    // `body_data`: the entries of the config's Bodies section, by body index
+    // `body_data`: the entries of the config's Bodies section, by body index, of which the realism
+    // options take what they model
     Simulation(const Config::Simulation& sim_cfg, Bodies& bodies,
             const std::vector<Config::IndexedBodyData>& body_data);
     virtual ~Simulation();
@@ -44,7 +45,8 @@ protected:
     const Config::Simulation& sim_cfg;
     Bodies& bodies;
     const double epsilon_squared;
-    // The relativistic and oblate bodies that have a mass: the others' extra forces are 0
+    // The bodies whose extra forces the realism options model, if they have a mass: relativistic
+    // ones with relativity, oblate ones with oblateness. The others' extra forces are 0.
     const std::vector<ExtraForces::Source> extra_sources;
 
     static double compute_plummer_softening(const Bodies& bodies, const Config::Simulation& sim_cfg,

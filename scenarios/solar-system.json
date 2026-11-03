@@ -11,7 +11,11 @@
         "theta": 0.3,
         "algorithm": "All Pairs",
         "softening_length_m": 0.0,
-        "threads": 1
+        "threads": 1,
+        "realism": {
+            "relativity": false,
+            "oblateness": false
+        }
     },
     "Graphics": {
         "enabled": true,

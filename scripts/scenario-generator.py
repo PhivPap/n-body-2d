@@ -54,7 +54,8 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
 
 Physics notes:
   * Every body is a Newtonian point mass: the configs' Bodies section, which gives the simulator
-    bodies' radii, relativity and zonal harmonics, is empty.
+    bodies' radii, relativity and zonal harmonics, is empty, and their realism options
+    (Simulation.realism: relativity, oblateness), which decide what of it acts, are off.
   * Positions and velocities are 3D, in a right-handed frame whose x-y plane is the scenario's
     reference plane: the ecliptic of J2000 for the Solar System, a binary's or a disk's orbital
     plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
@@ -2752,6 +2753,8 @@ def make_config(name, sc, p, csv_path):
             # Only the CPU Barnes-Hut is multithreaded, so other configs don't depend on the
             # machine that generated them
             "threads": min(CPU_THREADS, n) if p.algorithm == BH_CPU else 1,
+            # What of the Bodies section acts: nothing
+            "realism": {"relativity": False, "oblateness": False},
         },
         "Graphics": {
             "enabled": True,

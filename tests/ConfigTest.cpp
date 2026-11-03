@@ -29,7 +29,8 @@ json valid_config() {
             "theta": 0.5,
             "algorithm": "All Pairs",
             "softening_length_m": 1000,
-            "threads": 4
+            "threads": 4,
+            "realism": {"relativity": true, "oblateness": false}
         },
         "Graphics": {
             "enabled": false,
@@ -103,6 +104,7 @@ void test_valid(const fs::path& dir) {
     CHECK(!cfg.sim.softening_factor);
     CHECK(cfg.sim.softening_length_m == 1000.0);
     CHECK(cfg.sim.threads == 4);
+    CHECK(cfg.sim.realism.relativity && !cfg.sim.realism.oblateness);
     CHECK(!cfg.graphics.enabled);
     CHECK(cfg.graphics.resolution == sf::Vector2<uint16_t>(1600, 900));
     const Config::Graphics::Camera& camera = cfg.graphics.camera;
@@ -206,6 +208,22 @@ void test_algorithm_case(const fs::path& dir) {
 #endif
 }
 
+// The realism options, each on or off whatever the Bodies section holds: options without data for
+// them are only warned about
+void test_realism(const fs::path& dir) {
+    json j = with("/Simulation/realism", {{"relativity", false}, {"oblateness", true}});
+    const Config::Simulation::Realism realism = parse(dir, j).sim.realism;
+    CHECK(!realism.relativity && realism.oblateness);
+    j["Bodies"] = json::object();
+    CHECK(parse(dir, j).sim.realism.oblateness);
+    j["Simulation"]["realism"]["relativity"] = true;
+    CHECK(parse(dir, j).sim.realism.relativity);
+    // Harmonics that are all 0 make no body oblate
+    j = with("/Bodies/Jupiter/zonal", std::vector<double>{0.0, 0.0});
+    j["Simulation"]["realism"]["oblateness"] = true;
+    CHECK(parse(dir, j).body_data.at("Jupiter").zonal.size() == 2);
+}
+
 void test_color_mode_case(const fs::path& dir) {
     const Config cfg = parse(dir, with("/Graphics/render/color_mode", "dOPPLER"));
     CHECK(cfg.graphics.color_mode == ColorMode::DOPPLER);
@@ -257,6 +275,12 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Simulation/softening_length_m", -1.0)));
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 0.0)));
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 1e20)));
+    CHECK_THROWS(parse(dir, without("/Simulation/realism")));
+    for (const char* key : {"relativity", "oblateness"}) {
+        CHECK_THROWS(parse(dir, without(fmt::format("/Simulation/realism/{}", key).c_str())));
+    }
+    CHECK_THROWS(parse(dir, with("/Simulation/realism", true)));
+    CHECK_THROWS(parse(dir, with("/Simulation/realism/relativity", "yes")));
     CHECK_THROWS(parse(dir, without("/Graphics/render")));
     CHECK_THROWS(parse(dir, without("/Graphics/show_legend_panel")));
     CHECK_THROWS(parse(dir, without("/Graphics/render/groups")));
@@ -330,6 +354,7 @@ int main() {
     test_body_data(dir.path);
     test_paths(dir.path);
     test_algorithm_case(dir.path);
+    test_realism(dir.path);
     test_color_mode_case(dir.path);
     test_projection_case(dir.path);
     test_camera_limits(dir.path);

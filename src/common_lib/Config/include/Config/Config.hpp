@@ -27,6 +27,13 @@ public:
     } io;
 
     struct Simulation {
+        // What the simulation models beyond Newtonian point masses, of the Bodies section's data:
+        // every option off is the plain simulation, which pays nothing for them
+        struct Realism {
+            bool relativity;  // the relativistic bodies' 1PN fields
+            bool oblateness;  // the oblate bodies' zonal harmonics
+        };
+
         double timestep;
         uint64_t iterations;
         std::string simtype_str;
@@ -36,6 +43,7 @@ public:
         std::optional<double> softening_factor;
         std::optional<double> softening_length_m;
         uint16_t threads;
+        Realism realism;
 
         bool parse_simtype();
         static std::string_view simtype_to_string(SimType simtype);
@@ -128,4 +136,5 @@ public:
 
 private:
     bool validate();
+    void warn_about_idle_realism() const;
 };

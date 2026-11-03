@@ -333,19 +333,6 @@ __device__ __forceinline__ uint32_t first_source_from(const ExtraForces::Source*
     return first;
 }
 
-// The pull of an oblate source's harmonics up to its degree: zonal() with the recursion unrolled
-// for each degree
-template <uint32_t DEGREE = Constants::Simulation::ZONAL_DEGREE_MAX>
-__device__ __forceinline__ ExtraForces::Vec zonal_to_degree(const ExtraForces::Vec& r,
-        const ExtraForces::Source& source) {
-    if constexpr (DEGREE > 2) {
-        if (source.degree < DEGREE) {
-            return zonal_to_degree<DEGREE - 1>(r, source);
-        }
-    }
-    return ExtraForces::zonal<DEGREE>(r, source);
-}
-
 // Compensated (Kahan) float sum, as accurate as a double for the few terms it gets
 struct KahanSum {
     float sum = 0.0f;
@@ -495,8 +482,7 @@ __global__ void reorder_sources(const uint32_t* __restrict__ order,
     }
 }
 
-// The extra forces' accelerations of the sorted bodies (Simulation/ExtraForces.hpp, as on the
-// CPU), from their positions and their velocities `lag` behind before the iteration changes them,
+// The extra forces' accelerations of the sorted bodies (ExtraForces::pull(), as on the CPU), from their positions and their velocities `lag` behind before the iteration changes them,
 // and each block's pull on every source, the sum of m a over its bodies, for add_extra_reactions
 __global__ void __launch_bounds__(BLOCK_SIZE)
         compute_extra_forces(const ExtraForces::Source* __restrict__ sources,
@@ -517,16 +503,9 @@ __global__ void __launch_bounds__(BLOCK_SIZE)
         const ExtraForces::Source& source = sources[s];
         const int32_t slot = source_slot[s];
         const double3 at = pos[slot];
-        const ExtraForces::Vec r{p.x - at.x, p.y - at.y, p.z - at.z};
-        ExtraForces::Vec a{0.0, 0.0, 0.0};
-        if (source.relativistic && m < source.mass) {
-            const double3 moving = vel[slot];
-            a = ExtraForces::relativity(r, {v.x - moving.x, v.y - moving.y, v.z - moving.z}, lag,
-                    source.mu, source.mu + Constants::Simulation::G * m, source.floor_sq);
-        }
-        if (source.degree > 0) {
-            a = a + Device::zonal_to_degree(r, source);
-        }
+        const double3 moving = vel[slot];
+        const ExtraForces::Vec a = ExtraForces::pull(source, {p.x - at.x, p.y - at.y, p.z - at.z},
+                {v.x - moving.x, v.y - moving.y, v.z - moving.z}, m, lag);
         acc = acc + a;
         const double3 pull = make_double3(weight * a.x, weight * a.y, weight * a.z);
         const double3 block_pull = Device::block_sum(pull, warp_sums);

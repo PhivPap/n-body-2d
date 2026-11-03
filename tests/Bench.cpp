@@ -2,6 +2,7 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -221,6 +222,24 @@ void add_simulation_arguments(argparse::ArgumentParser& parser) {
     parser.add_argument("softening_m").help("Plummer softening length (m)").scan<'g', double>();
 }
 
+// The realism options of a comma-separated list
+Config::Simulation::Realism realism_options(const std::string& list) {
+    Config::Simulation::Realism realism{.relativity = false, .oblateness = false};
+    std::stringstream options(list);
+    for (std::string option; std::getline(options, option, ',');) {
+        if (option == "relativity") {
+            realism.relativity = true;
+        }
+        else if (option == "oblateness") {
+            realism.oblateness = true;
+        }
+        else {
+            throw std::runtime_error("Unknown realism option `" + option + "`");
+        }
+    }
+    return realism;
+}
+
 void add_threads_argument(argparse::ArgumentParser& parser) {
     parser.add_argument("--threads")
             .help("threads of the CPU Barnes-Hut")
@@ -248,6 +267,9 @@ int main(int argc, const char* argv[]) {
     speed.add_argument("--repeat").help("runs").default_value(3u).scan<'u', uint32_t>();
     speed.add_argument("--bodies").help("config whose Bodies section the simulation takes: "
                                         "radii, relativity, zonal harmonics and poles");
+    speed.add_argument("--realism").help("the realism options that act on the Bodies section's "
+                                         "data, comma-separated: relativity, oblateness")
+            .default_value(std::string());
     argparse::ArgumentParser accuracy("accuracy");
     accuracy.add_description("Relative force errors against exact sums: median, 99th percentile, "
                              "and the RMS error over the RMS acceleration");
@@ -275,9 +297,10 @@ int main(int argc, const char* argv[]) {
                 .simtype_str = args.get("algorithm"), .theta = args.get<double>("theta"),
                 .softening_factor = std::nullopt,
                 .softening_length_m = args.get<double>("softening_m"),
-                .threads = args.get<uint16_t>("--threads")};
+                .threads = args.get<uint16_t>("--threads"), .realism = realism_options("")};
         if (&args == &speed) {
             cfg.timestep = args.get<double>("timestep_s");
+            cfg.realism = realism_options(args.get("--realism"));
         }
         if (!cfg.validate()) {
             return 1;
@@ -292,6 +315,7 @@ int main(int argc, const char* argv[]) {
                     : std::vector<Config::IndexedBodyData>();
             result = inputs("speed", csv, initial, cfg);
             result["bodies"] = bodies_config ? json(*bodies_config) : json();
+            result["realism"] = args.get("--realism");
             result.update(measure_speed(cfg, initial, body_data, args.get<double>("--seconds"),
                     args.get<double>("--warmup"), args.get<uint32_t>("--repeat")));
         }
