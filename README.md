@@ -57,7 +57,7 @@ another build type, e.g. `-DCMAKE_BUILD_TYPE=Debug`.
 ### Tests
 
 ```sh
-ctest --test-dir build --output-on-failure   # after building, ~20 s
+ctest --test-dir build --output-on-failure   # after building, ~35 s (-j8: 25 s)
 ```
 
 The tests check config parsing, CSV files, and the physics of every algorithm: an inclined circular
