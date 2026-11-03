@@ -2,7 +2,8 @@ project(tests)
 
 # Every test executable returns non-zero if one of its checks failed
 add_executable(test-config ${CMAKE_CURRENT_LIST_DIR}/ConfigTest.cpp)
-target_link_libraries(test-config PRIVATE lib-config lib-logger nlohmann_json::nlohmann_json)
+target_link_libraries(test-config PRIVATE lib-config lib-body lib-logger
+        nlohmann_json::nlohmann_json)
 add_test(NAME config COMMAND test-config)
 
 add_executable(test-input-output ${CMAKE_CURRENT_LIST_DIR}/InputOutputTest.cpp)

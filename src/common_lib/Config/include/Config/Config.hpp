@@ -4,6 +4,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "SFML/Graphics/Color.hpp"
 #include "SFML/System/Vector2.hpp"
@@ -11,6 +12,8 @@
 
 
 namespace fs = std::filesystem;
+
+class Bodies;
 
 class Config {
 public:
@@ -95,9 +98,33 @@ public:
         std::string to_string() const;
     } graphics;
 
+    // A body's physical data, from the Bodies section by its exact id: what makes it more than a
+    // Newtonian point mass. Every field is optional, and a body without an entry is a point.
+    struct BodyData {
+        std::optional<double> radius_m;  // equatorial: the reference radius of the harmonics
+        bool relativistic;               // its 1PN field acts on every lighter body
+        std::vector<double> zonal;       // J2, J3, ...: needs the radius and the pole
+        std::optional<sf::Vector3<double>> pole;  // north (spin axis), a unit vector once valid
+
+        bool validate(const std::string& id);
+    };
+    // An entry of the Bodies section with its body's index in the universe
+    struct IndexedBodyData {
+        uint64_t index;
+        BodyData data;
+    };
+    std::map<std::string, BodyData> body_data;  // by body id
+
     Config() = delete;
     Config(const fs::path& path);
     void print();
+
+    // The Bodies section of the config at `path`, validated, without the rest of the config
+    static std::map<std::string, BodyData> read_body_data(const fs::path& path);
+    // The entries of `body_data` whose ids match a body, by the bodies' indices. Warns about the
+    // ids that match none.
+    static std::vector<IndexedBodyData> index_body_data(
+            const std::map<std::string, BodyData>& body_data, const Bodies& bodies);
 
 private:
     bool validate();

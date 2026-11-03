@@ -1,5 +1,6 @@
 #include <fstream>
 
+#include "Body/Body.hpp"
 #include "Check.hpp"
 #include "Config/Config.hpp"
 #include "Logger/Logger.hpp"
@@ -58,6 +59,12 @@ json valid_config() {
                     "star-0": {"color": "#7D6AA8", "brightness": 0.25}
                 }
             }
+        },
+        "Bodies": {
+            "Sun": {"radius_m": 695700000.0, "relativistic": true},
+            "Jupiter": {"radius_m": 71492000.0, "zonal": [0.0146965, 0.0, -0.0005866],
+                    "pole": [3.0, 0.0, 4.0]},
+            "Io": {}
         }
     })");
 }
@@ -126,6 +133,51 @@ void test_valid(const fs::path& dir) {
     const Config cfg_factor = parse(dir, j);
     CHECK(cfg_factor.sim.softening_factor == 0.01);
     CHECK(!cfg_factor.sim.softening_length_m);
+}
+
+// Every field of an entry is optional, and the pole becomes a unit vector
+void test_body_data(const fs::path& dir) {
+    const Config cfg = parse(dir, valid_config());
+    CHECK(cfg.body_data.size() == 3);
+    const Config::BodyData& sun = cfg.body_data.at("Sun");
+    CHECK(sun.radius_m == 695700000.0 && sun.relativistic && sun.zonal.empty() && !sun.pole);
+    const Config::BodyData& jupiter = cfg.body_data.at("Jupiter");
+    CHECK(jupiter.radius_m == 71492000.0 && !jupiter.relativistic);
+    CHECK(jupiter.zonal == std::vector<double>({0.0146965, 0.0, -0.0005866}));
+    CHECK(jupiter.pole && (*jupiter.pole - sf::Vector3<double>(0.6, 0.0, 0.8)).length() < 1e-15);
+    const Config::BodyData& io = cfg.body_data.at("Io");
+    CHECK(!io.radius_m && !io.relativistic && io.zonal.empty() && !io.pole);
+    CHECK(parse(dir, with("/Bodies", json::object())).body_data.empty());
+
+    // J2 to J8, a coefficient just below 1, and poles whose lengths would overflow or underflow
+    const std::vector<double> zonal = {1e-3, -2e-6, 0.999, 0.0, 1e-7, -0.999, 3e-9};
+    CHECK(parse(dir, with("/Bodies/Jupiter/zonal", zonal)).body_data.at("Jupiter").zonal == zonal);
+    for (const auto& [pole, unit] : {std::pair{json::array({1e300, 0.0, -1e300}),
+                                             sf::Vector3<double>(std::sqrt(0.5), 0.0,
+                                                     -std::sqrt(0.5))},
+                 std::pair{json::array({0.0, 1e-310, 0.0}), sf::Vector3<double>(0.0, 1.0, 0.0)}}) {
+        const auto parsed = parse(dir, with("/Bodies/Jupiter/pole", pole)).body_data.at("Jupiter");
+        CHECK((*parsed.pole - unit).length() < 1e-15);
+    }
+
+    // The section alone, from a config file
+    std::ofstream(dir / "bodies.json") << valid_config().dump(4);
+    const auto read = Config::read_body_data(dir / "bodies.json");
+    CHECK(read.size() == 3 && read.at("Sun").relativistic && read.at("Jupiter").pole);
+    json invalid = with("/Bodies/Sun/radius_m", -1.0);
+    invalid.erase("Graphics");  // which isn't read
+    std::ofstream(dir / "bodies.json") << invalid.dump(4);
+    CHECK_THROWS(Config::read_body_data(dir / "bodies.json"));
+
+    // Entries by their bodies' indices, without the ids that match no body (warned about)
+    const Bodies bodies({"Sun", "Earth", "Jupiter"}, {2e30, 6e24, 1.9e27},
+            {{0.0, 0.0, 0.0}, {1.5e11, 0.0, 0.0}, {7.8e11, 0.0, 0.0}},
+            {{0.0, 0.0, 0.0}, {0.0, 3e4, 0.0}, {0.0, 1.3e4, 0.0}});
+    const auto indexed = Config::index_body_data(cfg.body_data, bodies);
+    CHECK(indexed.size() == 2);
+    CHECK(indexed.at(0).index == 0 && indexed.at(0).data.relativistic);
+    CHECK(indexed.at(1).index == 2 && indexed.at(1).data.zonal == jupiter.zonal);
+    CHECK(Config::index_body_data({}, bodies).empty());
 }
 
 // Relative universe paths are relative to the config file, not to the working directory
@@ -242,6 +294,26 @@ void test_invalid(const fs::path& dir) {
     json old = without("/Graphics/camera");  // a config from before the camera
     old["Graphics"]["pixel_scale"] = 1e9;
     CHECK_THROWS(parse(dir, old));
+    // The Bodies section
+    CHECK_THROWS(parse(dir, without("/Bodies")));
+    CHECK_THROWS(parse(dir, with("/Bodies", json::array())));
+    CHECK_THROWS(parse(dir, with("/Bodies/Io", 5.0)));
+    for (const double radius : {0.0, -7e7}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Sun/radius_m", radius)));
+    }
+    CHECK_THROWS(parse(dir, with("/Bodies/Sun/radius_m", "big")));
+    CHECK_THROWS(parse(dir, with("/Bodies/Sun/relativistic", "yes")));
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/zonal", std::vector<double>(8, 1e-3))));
+    for (const double j : {1.0, -1.5}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/zonal/1", j)));
+    }
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/zonal", 1e-3)));
+    CHECK_THROWS(parse(dir, without("/Bodies/Jupiter/radius_m")));  // which the harmonics need
+    CHECK_THROWS(parse(dir, without("/Bodies/Jupiter/pole")));      // as they do the pole
+    for (const json& pole : {json::array({0.0, 0.0, 0.0}), json::array({1.0, 2.0}),
+                 json::array({1.0, 2.0, 3.0, 4.0}), json("north")}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/pole", pole)));
+    }
 }
 }  // namespace
 
@@ -254,6 +326,7 @@ int main() {
                                                       << "sun,2e30,0,0,0,0\n";
 
     test_valid(dir.path);
+    test_body_data(dir.path);
     test_paths(dir.path);
     test_algorithm_case(dir.path);
     test_color_mode_case(dir.path);

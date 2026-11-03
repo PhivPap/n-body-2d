@@ -1,11 +1,14 @@
 #include "Config/Config.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <system_error>
 
+#include "Body/Body.hpp"
 #include "Constants/Constants.hpp"
 #include "Logger/Logger.hpp"
 #include "StopWatch/StopWatch.hpp"
@@ -15,6 +18,33 @@
 
 using json = nlohmann::json;
 
+
+// The Bodies section: an object (it throws otherwise) of objects with any of "radius_m" (a number),
+// "relativistic" (a boolean), "zonal" (an array of numbers) and "pole" (an array of 3 numbers)
+static std::map<std::string, Config::BodyData> parse_body_data(const json& j_bodies) {
+    std::map<std::string, Config::BodyData> body_data;
+    for (const auto& [id, j_body] : j_bodies.get<std::map<std::string, json>>()) {
+        if (!j_body.is_object()) {
+            throw std::runtime_error("Bodies `" + id + "` is not an object");
+        }
+        std::optional<sf::Vector3<double>> pole;
+        if (j_body.contains("pole")) {
+            const json& j_pole = j_body.at("pole");
+            if (!j_pole.is_array() || j_pole.size() != 3) {
+                throw std::runtime_error("Bodies `" + id + "`: the pole is not [x, y, z]");
+            }
+            pole = sf::Vector3<double>(j_pole.at(0), j_pole.at(1), j_pole.at(2));
+        }
+        body_data.emplace(id, Config::BodyData{
+                .radius_m = j_body.contains("radius_m")
+                                    ? std::optional(j_body.at("radius_m").get<double>())
+                                    : std::nullopt,
+                .relativistic = j_body.value("relativistic", false),
+                .zonal = j_body.value("zonal", std::vector<double>()),
+                .pole = pole});
+    }
+    return body_data;
+}
 
 Config::Config(const fs::path& path) {
     const StopWatch sw;
@@ -86,6 +116,8 @@ Config::Config(const fs::path& path) {
                 .exposure_ev = j_render.at("exposure_ev"),
                 .bloom = j_render.at("bloom"),
                 .group_styles = std::move(group_styles)};
+
+        body_data = parse_body_data(json_cfg.at("Bodies"));
     }
     catch (const std::exception& e) {
         Log::error("{}", e.what());
@@ -103,8 +135,72 @@ Config::Config(const fs::path& path) {
     Log::debug("Parsed configuration from `{}`: [{}]", path.c_str(), sw);
 }
 
+// The Bodies section's entries, by what they hold
+static std::string body_data_to_string(const std::map<std::string, Config::BodyData>& body_data) {
+    constexpr const char* fmt_str = R"(
+  Bodies:
+    entries:             {}
+    with a radius:       {}
+    relativistic:        {}
+    oblate:              {})";
+    const auto count = [&body_data](const auto& has) {
+        return std::count_if(body_data.begin(), body_data.end(),
+                [&has](const auto& entry) { return has(entry.second); });
+    };
+    return fmt::format(fmt_str, body_data.size(),
+            count([](const Config::BodyData& data) { return data.radius_m.has_value(); }),
+            count([](const Config::BodyData& data) { return data.relativistic; }),
+            count([](const Config::BodyData& data) { return !data.zonal.empty(); }));
+}
+
 void Config::print() {
-    fmt::println("Configuration:{}{}{}", io.to_string(), sim.to_string(), graphics.to_string());
+    fmt::println("Configuration:{}{}{}{}", io.to_string(), sim.to_string(), graphics.to_string(),
+            body_data_to_string(body_data));
+}
+
+std::map<std::string, Config::BodyData> Config::read_body_data(const fs::path& path) {
+    std::map<std::string, BodyData> body_data;
+    try {
+        body_data = parse_body_data(json::parse(std::ifstream(path.c_str())).at("Bodies"));
+    }
+    catch (const std::exception& e) {
+        Log::error("{}", e.what());
+        throw std::runtime_error("Failed to parse the Bodies section of `" + path.string() + "`");
+    }
+    bool ok = true;
+    for (auto& [id, data] : body_data) {
+        ok &= data.validate(id);
+    }
+    if (!ok) {
+        throw std::runtime_error("Failed to validate the Bodies section of `" + path.string()
+                                 + "`");
+    }
+    return body_data;
+}
+
+std::vector<Config::IndexedBodyData> Config::index_body_data(
+        const std::map<std::string, BodyData>& body_data, const Bodies& bodies) {
+    std::vector<IndexedBodyData> indexed;
+    if (body_data.empty()) {
+        return indexed;
+    }
+    std::set<std::string_view> matched;
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        if (const auto it = body_data.find(bodies.id(i)); it != body_data.end()) {
+            indexed.push_back({.index = i, .data = it->second});
+            matched.insert(it->first);
+        }
+    }
+    std::string unmatched;
+    for (const auto& [id, data] : body_data) {
+        if (!matched.contains(id)) {
+            unmatched += fmt::format("{}`{}`", unmatched.empty() ? "" : ", ", id);
+        }
+    }
+    if (!unmatched.empty()) {
+        Log::warning("Config::Bodies: no body has the id {}", unmatched);
+    }
+    return indexed;
 }
 
 static fs::path resolve_infile_path(const fs::path& infile) {
@@ -151,12 +247,58 @@ bool Config::validate() {
     const bool io_cfg_ok = io.validate();
     const bool sim_cfg_ok = sim.validate();
     const bool graphics_cfg_ok = graphics.validate();
+    bool body_data_ok = true;
+    for (auto& [id, data] : body_data) {
+        body_data_ok &= data.validate(id);
+    }
 
     Log::info("IO Configuration: {}", symbol(io_cfg_ok));
     Log::info("Simulation Configuration: {}", symbol(sim_cfg_ok));
     Log::info("Graphics Configuration: {}", symbol(graphics_cfg_ok));
+    Log::info("Bodies Configuration: {}", symbol(body_data_ok));
 
-    return io_cfg_ok && sim_cfg_ok && graphics_cfg_ok;
+    return io_cfg_ok && sim_cfg_ok && graphics_cfg_ok && body_data_ok;
+}
+
+bool Config::BodyData::validate(const std::string& id) {
+    using namespace Constants::Simulation;
+    bool ok = true;
+    if (radius_m && !(std::isfinite(*radius_m) && *radius_m > 0.0)) {
+        ok = false;
+        Log::error("Config::Bodies `{}`: radius_m {} must be > 0", id, *radius_m);
+    }
+    if (zonal.size() > ZONAL_DEGREE_MAX - 1) {
+        ok = false;
+        Log::error("Config::Bodies `{}`: zonal has {} coefficients, more than J2 to J{}", id,
+                zonal.size(), ZONAL_DEGREE_MAX);
+    }
+    for (size_t k = 0; k < zonal.size(); k++) {
+        if (!(std::abs(zonal[k]) < ZONAL_COEFFICIENT_MAX)) {
+            ok = false;
+            Log::error("Config::Bodies `{}`: zonal J{} = {} must be below {} in magnitude", id,
+                    k + 2, zonal[k], ZONAL_COEFFICIENT_MAX);
+        }
+    }
+    if (!zonal.empty() && !(radius_m && pole)) {
+        ok = false;
+        Log::error("Config::Bodies `{}`: zonal needs radius_m and pole", id);
+    }
+    if (pole) {
+        // Scaled to its largest component first, so that its length neither overflows nor
+        // underflows
+        const double largest = std::max({std::abs(pole->x), std::abs(pole->y),
+                std::abs(pole->z)});
+        if (std::isfinite(largest) && largest > 0.0) {
+            *pole /= largest;
+            *pole /= pole->length();
+        }
+        else {
+            ok = false;
+            Log::error("Config::Bodies `{}`: pole ({}, {}, {}) is not a direction", id, pole->x,
+                    pole->y, pole->z);
+        }
+    }
+    return ok;
 }
 
 static std::string to_lower(std::string_view sv) {

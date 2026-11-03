@@ -17,6 +17,9 @@ namespace Constants {
 namespace Simulation {
 
 constexpr double G = 6.67430e-11;  // (m^3 * kg^-1 * s^-2)
+// The zonal harmonics of an oblate body: J2 to J_ZONAL_DEGREE_MAX, each below 1 in magnitude
+constexpr uint32_t ZONAL_DEGREE_MAX = 8;
+constexpr double ZONAL_COEFFICIENT_MAX = 1.0;
 // [picosecond (s), billion years (s)]
 constexpr Range<double> TIMESTEP_RANGE = {1e-9, 31'556'952'000'000'000};
 constexpr Range<double> SOFTENING_FACTOR_RANGE = {0.0, 0.2};
@@ -30,6 +33,7 @@ constexpr double MIN_EPSILON_SQUARED = 1e-100;
 constexpr double TIMESTEP_CHANGE_FACTOR = 1.1;
 
 static_assert(TIMESTEP_CHANGE_FACTOR > 1.0);
+static_assert(ZONAL_DEGREE_MAX >= 2);
 }  // namespace Simulation
 
 namespace Graphics {

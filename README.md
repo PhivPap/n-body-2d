@@ -313,8 +313,9 @@ Scenarios with more than 600 bodies use the GPU algorithm. On a build without CU
 
 ## Configuration
 
-A config is a JSON file with three sections. Every key below is required, except that the
-softening takes one of two keys; keys the simulator doesn't know are ignored.
+A config is a JSON file with four sections. Every key below is required, except that the
+softening takes one of two keys and the `Bodies` section's entries are optional; keys the simulator
+doesn't know are ignored.
 
 **`IO`**
 
@@ -353,6 +354,20 @@ softening takes one of two keys; keys the simulator doesn't know are ignored.
 | `trails_fade_time_s`    | Seconds a trail takes to fade (0 for no trails)            |
 | `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. Populations not styled take an automatic palette, other bodies white. |
 | `enabled`               | Open a window. `false` runs headless until `iterations` or Ctrl+C |
+
+**`Bodies`**
+
+The bodies' physical data, by exact body id (`{}` for none): a body without an entry is a
+Newtonian point mass, and every key of an entry is optional. Ids that match no body are warned
+about. For example `{"Sun": {"relativistic": true}, "Jupiter": {"radius_m": 71492000, "zonal":
+[0.0146965, 0, -0.0005866], "pole": [-0.0435, -0.0099, 0.999]}}`.
+
+| Key            | Meaning                                                                    |
+| -------------- | -------------------------------------------------------------------------- |
+| `radius_m`     | Equatorial radius in metres, the reference radius of the zonal harmonics   |
+| `relativistic` | `true`: the body's field of general relativity, to first post-Newtonian order, acts on every lighter body |
+| `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body. Needs `radius_m` and `pole` |
+| `pole`         | The body's north pole (spin axis) in the universe's frame, `[x, y, z]` of any length but 0 |
 
 ## Universe files
 

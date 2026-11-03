@@ -53,6 +53,8 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     softening would weaken an orbit that has to hold.
 
 Physics notes:
+  * Every body is a Newtonian point mass: the configs' Bodies section, which gives the simulator
+    bodies' radii, relativity and zonal harmonics, is empty.
   * Positions and velocities are 3D, in a right-handed frame whose x-y plane is the scenario's
     reference plane: the ecliptic of J2000 for the Solar System, a binary's or a disk's orbital
     plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
@@ -2772,6 +2774,9 @@ def make_config(name, sc, p, csv_path):
             "render": {"color_mode": sc.color_mode, "exposure_ev": 0.0, "bloom": True,
                     "groups": sc.styles},
         },
+        # The bodies' physical data by id (radii, relativity, zonal harmonics, poles): none, all
+        # are Newtonian point masses
+        "Bodies": {},
         # Not read by the simulator (unknown keys are ignored): documentation and --verify input
         "Scenario": {
             "name": name,
