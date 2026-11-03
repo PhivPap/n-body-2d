@@ -19,6 +19,7 @@ Usage (from anywhere; paths are resolved against the repo root). Needs numpy and
     python3 scripts/scenario-generator.py solar-system 'galaxy-*'
     python3 scripts/scenario-generator.py --scale 0.1 ...    # 10x fewer particles (quick tests)
     python3 scripts/scenario-generator.py --verify solar-system
+    python3 scripts/scenario-generator.py --realism relativity --verify sgr-a-star
     ./build/n-body scenarios/solar-system.json
 
 How the configs are chosen (this mirrors the simulator, see src/Simulation/):
@@ -53,10 +54,20 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     softening would weaken an orbit that has to hold.
 
 Physics notes:
-  * Every body is a Newtonian point mass: the configs' Bodies section, which gives the simulator
-    bodies' radii, relativity and zonal harmonics, is empty, and their realism options
-    (Simulation.realism: relativity, oblateness, the extra forces' interval), which decide what of
-    it acts, are off.
+  * Bodies are Newtonian point masses unless the realism options (Simulation.realism: relativity,
+    oblateness, the extra forces' interval) turn on what the configs' Bodies section gives them:
+    the Solar System's Sun its general relativity, the Sun and the planets their zonal harmonics
+    about their spin axes (ZONAL_HARMONICS, SPIN_AXES, which also give Pluto the axis the
+    inspector measures its moons' inclinations from), saturn-rings' Saturn its J2 to J6 about +z,
+    and Sgr A* its relativity. The options are off in every config but solar-system-1976's, which
+    is about accuracy; --realism sets them instead. With them on, --verify adds the extra forces'
+    terms to the energy (the zonal potential, the 1PN terms) and to the angular momentum (the 1PN
+    terms), allows for the torques that the bodies' fixed poles don't take up, measures the
+    satellites of oblate planets against their Laplace planes, and checks what the forces do: S2's
+    relativistic precession, Mimas' nodal regression, and solar-system-1976's planets against JPL
+    Horizons after 50 years and its moons after one. A scenario whose bodies depend on the physics
+    is built for its options: saturn-rings' rings and moons start on the circles of Saturn's oblate
+    field with oblateness, else on Newton's.
   * Positions and velocities are 3D, in a right-handed frame whose x-y plane is the scenario's
     reference plane: the ecliptic of J2000 for the Solar System, a binary's or a disk's orbital
     plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
@@ -86,6 +97,7 @@ Physics notes:
 
 import argparse
 import fnmatch
+import inspect
 import json
 import math
 import os
@@ -101,8 +113,9 @@ from pathlib import Path
 import numpy as np
 from scipy.integrate import quad, solve_ivp
 from scipy.ndimage import map_coordinates
+from scipy.optimize import brentq
 from scipy.spatial import cKDTree
-from scipy.special import ellipe, ellipkm1
+from scipy.special import ellipe, ellipkm1, eval_legendre
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCENARIOS_DIR = Path("scenarios")  # relative to the repo root
@@ -112,6 +125,7 @@ SIMULATOR = REPO_ROOT / "build" / "n-body"
 # Units & constants (SI)
 # ------------------------------------------------------------------------------------------------
 G = 6.67430e-11  # must match Constants::Simulation::G
+C = 299_792_458.0  # the speed of light, Constants::Simulation::SPEED_OF_LIGHT
 AU = 1.495978707e11
 KM = 1e3
 DAY = 86400.0
@@ -145,6 +159,9 @@ THREADS_RANGE = (1, 256)
 CAMERA_DISTANCE_RANGE = (1e-9, 1e54)
 
 ALL_PAIRS_MAX_BODIES = 600
+# Simulation.realism's toggles: what of the Bodies section acts, the relativistic bodies' 1PN
+# fields and the oblate bodies' zonal harmonics
+REALISM_OPTIONS = ("relativity", "oblateness")
 CPU_THREADS = max(THREADS_RANGE[0], min(THREADS_RANGE[1], os.cpu_count() or 1))
 
 STEPS_PER_ORBIT = 300  # minimum steps per orbit of the tightest bound pair (timestep_max_s)
@@ -456,16 +473,19 @@ class BoundPair:
         return orbit_dt_limit(self.mu, self.a, self.e)
 
 
-def build_system(name, mass, satellites):
+def build_system(name, mass, satellites, circular_mu=None):
     """Central body plus (recursively) orbiting subsystems, returned in the barycentric frame,
-    together with the bound pairs (central, orbiter) of every level."""
+    together with the bound pairs (central, orbiter) of every level. With `circular_mu`, (mu, r)
+    -> r v^2 of circular orbits of radius r around the central body (equatorial_mu() of an oblate
+    one), its satellites' orbits are placed with that mu at their semi-major axis, which keeps them
+    near the shapes their elements give."""
     system = Bodies.single(name, mass)
     pairs = []
     for sat in sorted(satellites, key=lambda s: s.a):
         sub, sub_pairs = build_system(sat.name, sat.mass, sat.satellites)
         mu = G * (system.total_mass + sub.total_mass)
-        r, v = orbit_state(mu, sat.a, sat.e, sat.arg_periapsis, sat.mean_anomaly, sat.inclination,
-                sat.node)
+        r, v = orbit_state(circular_mu(mu, sat.a) if circular_mu else mu, sat.a, sat.e,
+                sat.arg_periapsis, sat.mean_anomaly, sat.inclination, sat.node)
         pairs += [BoundPair(name, sat.name, sat.a, sat.e, mu, tuple(system.ids.tolist()),
                 tuple(sub.ids.tolist()))] + sub_pairs
         system = Bodies.concat(system, sub.moved(r, v)).in_com_frame()
@@ -1094,7 +1114,8 @@ class Scenario:
     show_period: float  # [s] the motion the default speed is tuned for...
     show_seconds: float  # ...should take this many wall seconds
     softening: float = 0.0  # Plummer epsilon [m]
-    dt_max: float = math.inf  # accuracy limit [s] besides the bound pairs
+    dt_max: float = math.inf  # accuracy limit [s] besides the bound pairs...
+    dt_max_reason: str = "scenario dynamics"  # ...and what sets it
     pairs: list = field(default_factory=list)  # BoundPairs (tight orbits that must hold)
     trails: float = 0.0  # trail fade time [s]
     algorithm: str | None = None  # None: by body count
@@ -1104,13 +1125,28 @@ class Scenario:
     self_gravitating: bool = False  # report the virial ratio
     softening_tolerance: float = 0.05  # max softening / periapsis of the bound pairs
     inclination_tolerance: float = 1.0 * DEG  # max change of the bound pairs' inclinations...
-    precessing: tuple = ()  # ...except these secondaries', whose planes precess about tilted axes
+    # ...except these secondaries', whose planes precess about tilted axes without their primaries'
+    # oblateness
+    precessing: tuple = ()
     check: object = None  # extra --verify check: (initial, final) -> [(passed, message), ...]
     early_check: object = None  # ...and one at early_time [s], e.g. an equilibrium before a bar
     early_time: float = 0.0
+    # --verify checks of what realism options do: (options, check), run at the end, or at
+    # early_time, when all those options act: (initial, state, time) -> [(passed, message), ...]
+    realism_checks: list = field(default_factory=list)
+    realism_early_checks: list = field(default_factory=list)
     virial_prefix: str = ""  # ids of the subsystem whose virial ratio is reported
     color_mode: str = "Groups"  # the starting colour mode, one of COLOR_MODES
     styles: dict = field(default_factory=dict)  # body id or id group -> style()
+    # The Bodies section, the bodies' physical data by id (body_entry()), and the realism options
+    # (REALISM_OPTIONS) that its config turns on: none, but where accuracy is the point
+    body_data: dict = field(default_factory=dict)
+    realism: tuple = ()
+    # Its speed with realism options against the default simulation's on the reference machine
+    # (bench), by the set of options that act, which the expected speed of its config takes
+    realism_speed: dict = field(default_factory=dict)
+    epoch: str | None = None  # the start (TDB, "YYYY-MM-DDTHH:MM:SS"), for a real date
+    end_time: float = math.inf  # [s] the simulated time after which the simulator stops
 
 
 def style(color, brightness=1.0):
@@ -1138,6 +1174,70 @@ def scenario_rng(name, seed):
 
 def scaled(n, scale, minimum=1):
     return max(minimum, int(round(n * scale)))
+
+
+# ------------------------------------------------------------------------------------------------
+# Physical data: the Bodies section
+# ------------------------------------------------------------------------------------------------
+# The ecliptic of J2000 is turned from the ICRF's equator by the obliquity of the IAU 1976 system,
+# as JPL Horizons' ecliptic frame is
+OBLIQUITY_J2000 = 84381.448 / 3600 * DEG
+
+
+def icrf_to_ecliptic(ra, dec):
+    """The unit vector of an ICRF direction (right ascension and declination [deg]) in the ecliptic
+    and equinox of J2000."""
+    ra, dec, eps = ra * DEG, dec * DEG, OBLIQUITY_J2000
+    x, y, z = math.cos(dec) * math.cos(ra), math.cos(dec) * math.sin(ra), math.sin(dec)
+    return [x, math.cos(eps) * y + math.sin(eps) * z, -math.sin(eps) * y + math.cos(eps) * z]
+
+
+# Zonal harmonics [J2, J3, ...] (unnormalized) and their reference radius [km], which is the
+# simulator's radius_m of the body: DE440's Sun (its header: J2SUN at ASUN) and Earth (J2E-J4E at
+# RE); Mars from JPL's MRO120F (Konopliv et al. 2020: J_n = -sqrt(2n + 1) C_n0 of its normalized
+# C_20-C_40); Jupiter from Juno (Iess et al. 2018) and Saturn from Cassini's Grand Finale (Iess et
+# al. 2019), to J6; Uranus (Jacobson 2014) and Neptune (Jacobson 2009)
+ZONAL_HARMONICS = {
+    "Sun": (696000.0, [2.19613915165298e-7]),
+    "Earth": (6378.1366, [1.08262539e-3, -2.53241e-6, -1.619898e-6]),
+    "Mars": (3396.0, [1.956608634e-3, 3.1476119e-5, -1.5387645e-5]),
+    "Jupiter": (71492.0, [14696.5722e-6, -0.0424e-6, -586.6092e-6, -0.0690e-6, 34.1980e-6]),
+    "Saturn": (60330.0, [16290.573e-6, 0.059e-6, -935.314e-6, -0.224e-6, 86.340e-6]),
+    "Uranus": (25559.0, [3510.7e-6, 0.0, -34.2e-6]),
+    "Neptune": (25225.0, [3408.4e-6, 0.0, -33.4e-6]),
+}
+# Spin axes (by the right-hand rule) as right ascension and declination [deg] in the ICRF at J2000,
+# the IAU's north poles (Archinal et al. 2018) at T = 0, with Mars', Jupiter's and Neptune's
+# periodic terms. Uranus turns the other way round its north pole (257.311, -15.175): its axis is
+# the opposite. Odd harmonics' signs are the gravity models', whose north is the spin axis but for
+# Uranus, which has none.
+SPIN_AXES = {"Sun": (286.13, 63.87), "Earth": (0.0, 90.0), "Mars": (317.6809, 52.8864),
+        "Jupiter": (268.0572, 64.4958), "Saturn": (40.589, 83.537), "Uranus": (77.311, 15.175),
+        "Neptune": (299.3337, 42.9504), "Pluto": (132.993, -6.163)}
+
+
+def equatorial_mu(mu, entry, r):
+    """r v^2 of circular orbits of radius r (an array) in the equatorial plane of a body of mu = G
+    m with the zonal harmonics of its Bodies `entry`: mu (1 - sum (n + 1) P_n(0) J_n (R/r)^n),
+    whose odd terms vanish. Keplerian circles in the plane are that much too slow: J2 makes them
+    epicycles 1.5 J2 (R/r)^2 r wide, ~1000 km for Saturn's rings."""
+    q = entry["radius_m"] / np.asarray(r, float)
+    return mu * (1 - sum((n + 1) * eval_legendre(n, 0.0) * j * q ** n
+            for n, j in enumerate(entry["zonal"], 2)))
+
+
+def body_entry(name, relativistic=False, pole=None):
+    """A body's entry of the Bodies section: relativistic or not, its zonal harmonics with their
+    radius if ZONAL_HARMONICS has them, and its spin axis (`pole`, else from SPIN_AXES turned into
+    the ecliptic of J2000), which the harmonics turn about and the inspector measures satellites'
+    inclinations from."""
+    entry = {"relativistic": True} if relativistic else {}
+    if name in ZONAL_HARMONICS:
+        radius, zonal = ZONAL_HARMONICS[name]
+        entry.update(radius_m=radius * KM, zonal=zonal)
+    if pole is not None or name in SPIN_AXES:
+        entry["pole"] = list(pole) if pole is not None else icrf_to_ecliptic(*SPIN_AXES[name])
+    return entry
 
 
 def view_box(half_width, half_height):
@@ -1463,6 +1563,275 @@ BARYCENTRES_J2000 = {
     "Pluto": (-1.478399372814445e+09, -4.182994717884240e+09, 8.752451135691508e+08,
             5.253463931238531e+00, -2.675435128625950e+00, -1.233311499541177e+00),
 }
+# Likewise at 1976-10-23 00:00 TDB, as JPL Horizons gave them on 2026-10-23: solar-system-1976's
+# start
+HORIZONS_1976 = {
+    "Sun": (-8.065853652503953e+03, -5.785993068429391e+05, -1.770832760498160e+01,
+            1.202909392649405e-02, -5.889628323342263e-03, -3.055813488735716e-04),
+    "Mercury": (-5.548035521355737e+07, 7.320466479470065e+06, 5.739907853344088e+06,
+            -1.696914882200471e+01, -4.612968039072781e+01, -2.207105020881581e+00),
+    "Venus": (3.962781578984244e+07, -1.019363856111140e+08, -3.667236738702774e+06,
+            3.239234124630163e+01, 1.262916713091049e+01, -1.698064100361519e+00),
+    "Earth": (1.288299144750659e+08, 7.391888746243021e+07, 4.378152937129140e+03,
+            -1.539155193302211e+01, 2.568311454702419e+01, -2.582471128107500e-04),
+    "Moon": (1.285113630307126e+08, 7.375678088183407e+07, 3.887089857719839e+02,
+            -1.488405959908008e+01, 2.471088670986125e+01, 1.008432761082840e-01),
+    "Mars": (-1.610836740418372e+08, -1.692808078976814e+08, 4.346481354236230e+05,
+            1.845399614876482e+01, -1.467000461281932e+01, -7.616209555992057e-01),
+    "Phobos": (-1.610759945485879e+08, -1.692841086761070e+08, 4.307238353085816e+05,
+            1.921066649927357e+01, -1.264764882168756e+01, -9.778168587661371e-01),
+    "Deimos": (-1.610785960623702e+08, -1.692579402569515e+08, 4.334725849429816e+05,
+            1.725395229294386e+01, -1.437583022240610e+01, -2.141188584446860e-01),
+    "Vesta": (-6.812439486068684e+06, 3.825244632792255e+08, -1.089700035744341e+07,
+            -1.763952462349183e+01, -7.389971565081470e-01, 2.166507393596995e+00),
+    "Ceres": (-3.115690663281488e+08, 2.118748324397324e+08, 6.391749122124888e+07,
+            -1.047660650683898e+01, -1.616618524834892e+01, 1.452933776757642e+00),
+    "Pallas": (-5.205985123678280e+07, 2.645003168240879e+08, -1.788920962146027e+08,
+            -2.162877952909139e+01, -3.625844851666930e+00, 4.214219304356515e+00),
+    "Hygiea": (-3.669124770112299e+08, 2.980319264723952e+08, -1.905248986765838e+07,
+            -8.874302003107198e+00, -1.408156315579511e+01, -8.065329607908014e-01),
+    "Jupiter": (4.391938245803013e+08, 6.058016590736496e+08, -1.233237915279528e+07,
+            -1.073341696299704e+01, 8.276658364774082e+00, 2.063381569621323e-01),
+    "Io": (4.394945525754904e+08, 6.060990649891733e+08, -1.231715093401548e+07,
+            -2.291531736903774e+01, 2.052533298111884e+01, 4.672324920087974e-01),
+    "Europa": (4.388660583761647e+08, 6.063889674349593e+08, -1.231425319974449e+07,
+            -2.276130973556311e+01, 1.710707234973744e+00, -9.024142008582992e-02),
+    "Ganymede": (4.387390452789270e+08, 6.048350016859505e+08, -1.236997914224547e+07,
+            -8.789030031130665e-01, 3.631649521911063e+00, 1.614495173731216e-01),
+    "Callisto": (4.382681967855306e+08, 6.041616416881750e+08, -1.239955369113022e+07,
+            -3.564809837049261e+00, 4.302279776719273e+00, 1.608086856358892e-01),
+    "Saturn": (-8.768394048460366e+08, 1.043865493753934e+09, 1.658581734899449e+07,
+            -7.916670238684164e+00, -6.238684912536350e+00, 4.239660778819843e-01),
+    "Mimas": (-8.767378764798760e+08, 1.043721708921014e+09, 1.665205329543066e+07,
+            3.766958034552397e+00, 3.366676897922161e-02, -4.434233320467021e+00),
+    "Enceladus": (-8.766033868297129e+08, 1.043866817596410e+09, 1.656226242966503e+07,
+            -8.520365823325079e+00, 5.003049043711912e+00, -5.406392470757077e+00),
+    "Tethys": (-8.765805375108715e+08, 1.043733715445691e+09, 1.663556640848219e+07,
+            -2.543464056066570e+00, 2.439542281954696e+00, -4.540252384226005e+00),
+    "Dione": (-8.764846571372741e+08, 1.043742745932390e+09, 1.661552717752647e+07,
+            -4.661460408879641e+00, 2.052379406213277e+00, -4.232631381548671e+00),
+    "Rhea": (-8.773541369679134e+08, 1.043980405547815e+09, 1.657593603883278e+07,
+            -9.621058296755193e+00, -1.355068835233978e+01, 4.360884009732388e+00),
+    "Titan": (-8.762899174771261e+08, 1.044817730055558e+09, 1.604021808045936e+07,
+            -1.278126279149439e+01, -3.705840196856501e+00, -4.104460509642949e-01),
+    "Hyperion": (-8.755233404201499e+08, 1.044148159238542e+09, 1.629639750884175e+07,
+            -9.741552203593846e+00, -1.616641686990856e+00, -1.754902320849024e+00),
+    "Iapetus": (-8.752698066170130e+08, 1.040742506960184e+09, 1.703041856561244e+07,
+            -5.073072298216823e+00, -4.841332697372367e+00, -4.915367900019594e-01),
+    "Halley": (-1.166057473687086e+09, 2.746793206516607e+09, -7.749802097372472e+08,
+            3.590696137108143e+00, -4.551694368138468e+00, 1.740238290397984e+00),
+    "Uranus": (-2.194626288338439e+09, -1.697442351697946e+09, 2.217361601985645e+07,
+            4.116093192839837e+00, -5.705091626817894e+00, -7.470058073080077e-02),
+    "Miranda": (-2.194632080335083e+09, -1.697432223039433e+09, 2.230288048369753e+07,
+            1.058859192510425e+01, -7.320412893196537e+00, 3.343730513903695e-01),
+    "Ariel": (-2.194627032471806e+09, -1.697468405811328e+09, 2.198485899238265e+07,
+            -1.278184416700667e+00, -4.540323264529044e+00, -2.104776135738557e-01),
+    "Umbriel": (-2.194603428205227e+09, -1.697483589007221e+09, 2.191291886764503e+07,
+            -4.446826695809243e-01, -4.774584337347828e+00, -6.151504319256047e-01),
+    "Titania": (-2.194780872529156e+09, -1.697466016935308e+09, 2.176644554512441e+07,
+            7.931362697731537e-01, -4.806785324628982e+00, 1.127160749596286e+00),
+    "Oberon": (-2.194844700508832e+09, -1.697471007450964e+09, 2.163270162896204e+07,
+            1.271329026458837e+00, -4.932469492780074e+00, 1.030602430177720e+00),
+    "Neptune": (-1.267234130947587e+09, -4.349856469147696e+09, 1.187629574570343e+08,
+            5.184502352159518e+00, -1.489815027974876e+00, -8.918331931260970e-02),
+    "Proteus": (-1.267342148388735e+09, -4.349850930031654e+09, 1.188091805730124e+08,
+            3.898510339996490e+00, -8.696174856082740e+00, -2.222345180228892e+00),
+    "Triton": (-1.267341947065768e+09, -4.350127446301387e+09, 1.185609157613423e+08,
+            1.333053094217180e+00, -1.526725328878048e+00, 2.016330567289079e+00),
+    "Nereid": (-1.263379209546545e+09, -4.348435496489175e+09, 1.190728204941866e+08,
+            5.837439594936871e+00, -2.107703173946077e-01, 3.451001903835874e-02),
+    "Pluto": (-4.276662766713519e+09, -9.133114617286869e+08, 1.334741085902822e+09,
+            1.924128456052778e+00, -5.636963573203823e+00, 5.616166157816371e-02),
+    "Charon": (-4.276655464581173e+09, -9.133146850095863e+08, 1.334723189432521e+09,
+            1.782787002572422e+00, -5.807465569969564e+00, 2.916070122334702e-02),
+    "Nix": (-4.276628756568175e+09, -9.132761682965413e+08, 1.334738344925519e+09,
+            1.947559291848517e+00, -5.695441187417313e+00, -7.840287327002038e-02),
+    "Hydra": (-4.276700352623090e+09, -9.133619418749362e+08, 1.334725975539237e+09,
+            1.855445266942567e+00, -5.643296393860289e+00, 1.642898057418805e-01),
+    "Haumea": (-6.946793350496835e+09, 1.847827027510941e+09, 2.636908592681499e+09,
+            -6.611202497948723e-01, -3.466380593531371e+00, 1.284574688859233e+00),
+    "Makemake": (-5.132478673910915e+09, 4.185793548098749e+09, 3.222176992348977e+09,
+            -2.552194017241917e+00, -2.977253014916822e+00, 1.088512815634578e+00),
+    "Eris": (1.332064897149896e+10, 3.326956770854816e+09, -4.955547322103605e+09,
+            7.426730357415265e-02, 1.801108194655422e+00, 1.365077720035425e+00),
+}
+BARYCENTRES_1976 = {
+    "Earth": (1.288260438888569e+08, 7.391691777274156e+07, 4.329678861699998e+03,
+            -1.538538560458831e+01, 2.567130141063676e+01, 9.701954776346611e-04),
+    "Mars": (-1.610836740416988e+08, -1.692808078976846e+08, 4.346481353560388e+05,
+            1.845399615859248e+01, -1.467000457869147e+01, -7.616209579477511e-01),
+    "Jupiter": (4.391937425084826e+08, 6.058015195551757e+08, -1.233238471841618e+07,
+            -1.073311883263485e+01, 8.276480888589379e+00, 2.063368494795306e-01),
+    "Saturn": (-8.768392707028757e+08, 1.043865709286213e+09, 1.658568970100754e+07,
+            -7.917806514195648e+00, -6.238082802094503e+00, 4.237658740806629e-01),
+    "Uranus": (-2.194626571622835e+09, -1.697442552134827e+09, 2.217358920780933e+07,
+            4.115721061102713e+00, -5.704998194885694e+00, -7.462293901464978e-02),
+    "Neptune": (-1.267234090906233e+09, -4.349856558949535e+09, 1.187629145850985e+08,
+            5.183696844245121e+00, -1.489825638577940e+00, -8.874421967810908e-02),
+    "Pluto": (-4.276661972456154e+09, -9.133118123822761e+08, 1.334739139204691e+09,
+            1.908754134828221e+00, -5.655509797115704e+00, 5.322467248496787e-02),
+}
+# What solar-system-1976 is checked against, likewise: the planets with moons and their moons a year
+# later, at 1977-10-23 00:00 TDB, and the Sun, the planets and their moons 50 years later, at
+# 2026-10-23 00:00 TDB, with their systems' barycentres
+HORIZONS_1977 = {
+    "Earth": (1.295767835690069e+08, 7.328310841944419e+07, -7.097783040218055e+03,
+            -1.527326228227981e+01, 2.573155431660820e+01, 1.743554415501336e-03),
+    "Moon": (1.299451047324245e+08, 7.317243374650288e+07, 1.187464747782424e+04,
+            -1.493772080515321e+01, 2.669308926259216e+01, -7.543757288169495e-02),
+    "Mars": (4.650953836398899e+07, 2.252910693577558e+08, 3.584745386311725e+06,
+            -2.280308972957743e+01, 6.898387551831912e+00, 7.059639023998598e-01),
+    "Phobos": (4.650151663819090e+07, 2.252929524672938e+08, 3.588947046478122e+06,
+            -2.324760294666980e+01, 4.781940460956661e+00, 8.386139052082104e-01),
+    "Deimos": (4.649869458632974e+07, 2.253110587746398e+08, 3.590466059132203e+06,
+            -2.386744597632417e+01, 6.193604687104392e+00, 1.150361134222855e+00),
+    "Jupiter": (5.167602842328856e+07, 7.626062773565056e+08, -4.298269559491813e+06,
+            -1.318931162048546e+01, 1.487718776275361e+00, 2.893129658039788e-01),
+    "Io": (5.128399792398623e+07, 7.627643886981785e+08, -4.298505958288491e+06,
+            -1.959834598704110e+01, -1.456526770878444e+01, -3.790388478118851e-01),
+    "Europa": (5.219562056682585e+07, 7.630261011041090e+08, -4.280095067875206e+06,
+            -2.195517090631281e+01, 1.214010873956688e+01, 6.200494561668028e-01),
+    "Ganymede": (5.132223285798426e+07, 7.615981441815045e+08, -4.336180122263610e+06,
+            -2.911629167345959e+00, -2.122789471696847e+00, 2.834326640011345e-01),
+    "Callisto": (4.984116138570704e+07, 7.621383694185328e+08, -4.337230288328230e+06,
+            -1.113368785019335e+01, -6.401506906712512e+00, 4.795711482185627e-02),
+    "Saturn": (-1.101833964267997e+09, 8.219765663833147e+08, 2.940836053314614e+07,
+            -6.296274659614686e+00, -7.768142527937355e+00, 3.866235491833652e-01),
+    "Mimas": (-1.101729044167391e+09, 8.221016941936920e+08, 2.932726051310611e+07,
+            -1.818429729498584e+01, 1.549785897783835e-01, -2.457114443206532e+00),
+    "Enceladus": (-1.102016503246194e+09, 8.221175654724505e+08, 2.935210668127441e+07,
+            -1.436120126865644e+01, -1.607677435897028e+01, 5.520817941871435e+00),
+    "Tethys": (-1.101866402424199e+09, 8.222347412614708e+08, 2.926993378171170e+07,
+            -1.753920928679474e+01, -8.429103500988425e+00, 1.787497985491639e+00),
+    "Dione": (-1.101971939817503e+09, 8.222931658190235e+08, 2.925612413403511e+07,
+            -1.559883666098364e+01, -1.063884370547412e+01, 2.791269171570158e+00),
+    "Rhea": (-1.101882661446192e+09, 8.224450698594288e+08, 2.917109271788698e+07,
+            -1.470939716056960e+01, -8.136135292334089e+00, 1.374964372037460e+00),
+    "Titan": (-1.100734053171771e+09, 8.223585325504050e+08, 2.910364564889681e+07,
+            -8.412053038264856e+00, -3.026353774457931e+00, -1.857670229543897e+00),
+    "Hyperion": (-1.101437507230215e+09, 8.230981664403673e+08, 2.878796397826362e+07,
+            -1.151863196633114e+01, -5.870658295173004e+00, -1.801116728075591e-02),
+    "Iapetus": (-1.105151684655641e+09, 8.234622079935393e+08, 2.971568287136924e+07,
+            -7.511656782412476e+00, -1.056171290804002e+01, 1.312840276611298e+00),
+    "Uranus": (-2.058199874726131e+09, -1.871938002867612e+09, 1.975435354373550e+07,
+            4.531650232806025e+00, -5.356315350840275e+00, -7.875097033665379e-02),
+    "Miranda": (-2.058075181303324e+09, -1.871964792518302e+09, 1.977788008441818e+07,
+            5.633707949577028e+00, -5.995086516189351e+00, -6.644982642907765e+00),
+    "Ariel": (-2.058030871713215e+09, -1.871985508676577e+09, 1.967936253111076e+07,
+            2.242508766056325e+00, -5.549434537178668e+00, -5.086793406497909e+00),
+    "Umbriel": (-2.058298369987933e+09, -1.871950370299848e+09, 1.950876265468097e+07,
+            2.954412279854211e-01, -4.195596687442263e+00, 1.555813420301563e+00),
+    "Titania": (-2.058159883889745e+09, -1.872007362713940e+09, 1.932553267321467e+07,
+            9.863537870642776e-01, -4.643313900727644e+00, -5.335733731466930e-01),
+    "Oberon": (-2.058705267009097e+09, -1.871868110155221e+09, 1.947155832981610e+07,
+            3.100926956184398e+00, -4.663189533021388e+00, 2.643351043566795e+00),
+    "Neptune": (-1.102900366008290e+09, -4.393741093219514e+09, 1.158806467512422e+08,
+            5.237499107464711e+00, -1.293406192533584e+00, -9.469806720580315e-02),
+    "Proteus": (-1.102939586513286e+09, -4.393849433397434e+09, 1.158567578921041e+08,
+            1.188248301634156e+01, -2.967093176732092e+00, -3.431043210836575e+00),
+    "Triton": (-1.103179465067574e+09, -4.393954418501734e+09, 1.158311467922618e+08,
+            3.083635323869558e+00, 7.794960360988508e-01, 3.120147050068327e+00),
+    "Nereid": (-1.098806241402138e+09, -4.391800346293096e+09, 1.162397268655431e+08,
+            5.751384476887891e+00, -7.178114305184546e-02, 1.759885508892377e-02),
+    "Pluto": (-4.213511946408396e+09, -1.090987221440087e+09, 1.335491912268813e+09,
+            2.112646690080350e+00, -5.603106049932249e+00, -2.144703732763320e-02),
+    "Charon": (-4.213517308685844e+09, -1.091001044629179e+09, 1.335479095979174e+09,
+            1.960453657684659e+00, -5.678293238104020e+00, 1.232903976753743e-01),
+    "Nix": (-4.213537810427210e+09, -1.090990370053376e+09, 1.335531903548822e+09,
+            2.170606237061054e+00, -5.499377267741949e+00, 4.378356009844375e-02),
+    "Hydra": (-4.213466393001585e+09, -1.090943804134157e+09, 1.335482448083272e+09,
+            2.120558919714663e+00, -5.655456035568069e+00, -1.177486312314655e-01),
+}
+HORIZONS_2026 = {
+    "Sun": (-1.664868732789277e+05, -7.604547067271401e+05, 1.373556191047118e+04,
+            1.036275603363211e-02, 4.645386632331339e-03, -2.242367632732810e-04),
+    "Mercury": (5.288565270260733e+07, -2.128682788967125e+07, -6.529511370004187e+06,
+            8.096937997157218e+00, 4.763230617773189e+01, 3.150437289274887e+00),
+    "Venus": (9.494810627697098e+07, 5.095621928268470e+07, -4.763583442850173e+06,
+            -1.682878363033203e+01, 3.062015679848901e+01, 1.392083457326770e+00),
+    "Earth": (1.297415763684879e+08, 7.192862246202585e+07, 8.353065005172044e+03,
+            -1.502017121294883e+01, 2.587642213298568e+01, -2.744275774833937e-03),
+    "Moon": (1.301178635914660e+08, 7.185256601888266e+07, 2.054275195615739e+04,
+            -1.488328787636796e+01, 2.688867277046517e+01, 7.968996196288813e-02),
+    "Mars": (-2.536735656392888e+07, 2.348496565742417e+08, 5.569185636039644e+06,
+            -2.316393135448289e+01, -5.147500680496084e-01, 5.571231859943679e-01),
+    "Phobos": (-2.536895937927385e+07, 2.348403773690325e+08, 5.569389209383249e+06,
+            -2.127150678967181e+01, -8.310121568436060e-01, -3.628041747081139e-01),
+    "Deimos": (-2.535586614634262e+07, 2.348302121212135e+08, 5.562819861268699e+06,
+            -2.212036058736498e+01, 2.370942790035242e-01, 1.443518994010244e-01),
+    "Jupiter": (-5.410882746776042e+08, 5.817219903979350e+08, 9.696499206084013e+06,
+            -9.724279847074873e+00, -8.284620635130191e+00, 2.519777989462324e-01),
+    "Io": (-5.413000109104379e+08, 5.813563894620142e+08, 9.680236800301939e+06,
+            5.272348313800348e+00, -1.689793126256646e+01, 1.551941996030903e-01),
+    "Europa": (-5.407090829161186e+08, 5.811650786642761e+08, 9.687374027994245e+06,
+            1.649709227297189e+00, -6.855976830687499e-01, 7.097507862352104e-01),
+    "Ganymede": (-5.406388599272994e+08, 5.826921296593279e+08, 9.740155342037380e+06,
+            -1.958789976636114e+01, -3.686953144836025e+00, 2.834472665187324e-01),
+    "Callisto": (-5.394381611766093e+08, 5.808379137030900e+08, 9.691013198105544e+06,
+            -5.861514571637972e+00, -9.987215266764291e-01, 5.321639353919329e-01),
+    "Saturn": (1.380406050346388e+09, 2.815001246850199e+08, -5.985721015882959e+07,
+            -2.459572396999269e+00, 9.444777257118432e+00, -6.687997663637413e-02),
+    "Mimas": (1.380244508058379e+09, 2.815903121182063e+08, -5.989469051718284e+07,
+            -9.795599308423455e+00, -8.788429447180897e-01, 6.061103266868195e+00),
+    "Enceladus": (1.380492913299355e+09, 2.813006700953068e+08, -5.976113841302505e+07,
+            9.240728064224692e+00, 1.313337956810285e+01, -3.131426624784499e+00),
+    "Tethys": (1.380180292839137e+09, 2.813406105711758e+08, -5.975527332166528e+07,
+            4.794887853795933e+00, 1.513961954093109e+00, 3.590088729586320e+00),
+    "Dione": (1.380073628477474e+09, 2.816690177833554e+08, -5.991352707803551e+07,
+            -7.138380962828332e+00, 1.771403008426683e+00, 4.401494407704493e+00),
+    "Rhea": (1.380919413835786e+09, 2.813840320999622e+08, -5.984383741035065e+07,
+            -7.082547703145232e-01, 1.672050720390623e+01, -4.084708237199514e+00),
+    "Titan": (1.379221036948687e+09, 2.819080113493786e+08, -5.994965066854933e+07,
+            -4.217608041901977e+00, 4.964942596538425e+00, 2.417909132300736e+00),
+    "Hyperion": (1.379680953339258e+09, 2.827385579593058e+08, -6.041221094609939e+07,
+            -6.525917331902086e+00, 7.206922398302188e+00, 1.433813440786015e+00),
+    "Iapetus": (1.383725787044139e+09, 2.820524971443468e+08, -6.065095036384776e+07,
+            -3.143616152985631e+00, 1.267715416958340e+01, -6.723636977403116e-01),
+    "Uranus": (1.324226427839322e+09, 2.587885919131604e+09, -7.544512171505451e+06,
+            -6.112790574798262e+00, 2.784807836295427e+00, 8.978586168957414e-02),
+    "Miranda": (1.324145204222789e+09, 2.587924118714993e+09, -7.450922719458103e+06,
+            -1.260722657359176e+00, 1.979941029056094e+00, 4.623903119002391e+00),
+    "Ariel": (1.324412297416356e+09, 2.587848360705640e+09, -7.522284821672797e+06,
+            -5.639709026356111e+00, 1.929205454011051e+00, -5.331956761184804e+00),
+    "Umbriel": (1.324438757324400e+09, 2.587861610844821e+09, -7.386623206305623e+06,
+            -3.469898096748687e+00, 1.697356152862263e+00, -3.606544643454407e+00),
+    "Titania": (1.324646695168545e+09, 2.587805784593193e+09, -7.459015815717936e+06,
+            -5.520474046110394e+00, 2.160907114718245e+00, -3.451464180667825e+00),
+    "Oberon": (1.324213263595516e+09, 2.587970761613099e+09, -6.967726657212973e+06,
+            -3.031012758507099e+00, 2.136112728486086e+00, 2.500952277456541e-01),
+    "Neptune": (4.462895067187512e+09, 2.160799733342758e+08, -1.073018234891018e+08,
+            -2.993576911321610e-01, 5.460826305254201e+00, -1.052202901210360e-01),
+    "Proteus": (4.462929571953740e+09, 2.161894101035054e+08, -1.072761329377504e+08,
+            -7.038528354969941e+00, 6.809113195371591e+00, 3.201746834445725e+00),
+    "Triton": (4.462896878468987e+09, 2.163442585211029e+08, -1.070652379597491e+08,
+            3.429596445855973e+00, 6.992421185127129e+00, -1.844516971935499e+00),
+    "Nereid": (4.461160047630048e+09, 2.230463815708477e+08, -1.069350434230483e+08,
+            -7.091785359102348e-01, 4.762134042852563e+00, -1.759981495344660e-01),
+    "Pluto": (2.995255393137640e+09, -4.390951573745129e+09, -3.965457001820188e+08,
+            4.662269484018688e+00, 1.854908798878548e+00, -1.557237685834741e+00),
+    "Charon": (2.995249983235026e+09, -4.390965419946443e+09, -3.965584715403283e+08,
+            4.510302416338622e+00, 1.780271088517922e+00, -1.411979374914345e+00),
+    "Nix": (2.995241315133721e+09, -4.390939785721853e+09, -3.965022082373488e+08,
+            4.742903509093743e+00, 1.950817239048955e+00, -1.543987414115174e+00),
+    "Hydra": (2.995210418412342e+09, -4.391000381248983e+09, -3.965452647033424e+08,
+            4.612761084670313e+00, 1.880764497004092e+00, -1.428016040020611e+00),
+}
+BARYCENTRES_2026 = {
+    "Earth": (1.297461484781478e+08, 7.192769833179459e+07, 8.501176825221628e+03,
+            -1.501850800041532e+01, 2.588872156978611e+01, -1.742651612095969e-03),
+    "Mars": (-2.536735656392961e+07, 2.348496565740445e+08, 5.569185636028737e+06,
+            -2.316393132082274e+01, -5.147500715953440e-01, 5.571231698440223e-01),
+    "Jupiter": (-5.410881464910542e+08, 5.817219847389365e+08, 9.696501306347162e+06,
+            -9.723837805299130e+00, -8.284062127278453e+00, 2.520031479455769e-01),
+    "Saturn": (1.380405781737319e+09, 2.815002224756779e+08, -5.985723449611261e+07,
+            -2.459982941005956e+00, 9.443733537140314e+00, -6.629778613368931e-02),
+    "Uranus": (1.324227544484461e+09, 2.587886455341746e+09, -7.544526581365228e+06,
+            -6.112601839619092e+00, 2.784732689150255e+00, 8.952616737064578e-02),
+    "Neptune": (4.462894766728765e+09, 2.160802072329245e+08, -1.073017710511251e+08,
+            -2.985814434199770e-01, 5.461147095601985e+00, -1.055825056301827e-01),
+    "Pluto": (2.995254804566049e+09, -4.390953079929083e+09, -3.965470892967994e+08,
+            4.645739505028760e+00, 1.846790396237639e+00, -1.541437122385016e+00),
+}
 
 
 def jacobi_pairs(b, primary, orbiters):
@@ -1479,16 +1848,16 @@ def jacobi_pairs(b, primary, orbiters):
     return pairs
 
 
-def solar_system_j2000(moons=True):
+def solar_system_at(states, barycentres, moons=True):
     """The Sun, the planets with their moons (or without `moons` each planet system as one body at
-    its barycentre) and the smaller bodies at J2000 from JPL Horizons, in the barycentric frame,
-    with the bound pairs of every orbit: each moon around its planet and the moons inside it, each
-    planet system or smaller body around the Sun and the ones inside it, outwards by semi-major
-    axis. Each planet system is moved as a whole onto its DE441 barycentre: the satellite
-    ephemerides' planets stray from it by up to 364 km (Uranus), more than the moons' masses
-    allow."""
+    its barycentre) and the smaller bodies from JPL Horizons' `states` (as HORIZONS_J2000), in the
+    barycentric frame, with the bound pairs of every orbit: each moon around its planet and the
+    moons inside it, each planet system or smaller body around the Sun and the ones inside it,
+    outwards by semi-major axis. Each planet system is moved as a whole onto its DE441 barycentre
+    (`barycentres`): the satellite ephemerides' planets stray from it by up to 364 km (Uranus at
+    J2000), more than the moons' masses allow."""
     def bodies(names, gms):
-        s = np.array([HORIZONS_J2000[name] for name in names]) * KM  # [m, m/s]
+        s = np.array([states[name] for name in names]) * KM  # [m, m/s]
         return Bodies(np.array(names), np.array([mass_from_gm(gm) for gm in gms]), s[:, :3],
                 s[:, 3:])
 
@@ -1499,15 +1868,15 @@ def solar_system_j2000(moons=True):
             return 1 / (2 / np.linalg.norm(p - q) - (v - u) @ (v - u) / mu)
         return sorted(parts, key=a)
 
-    sun = Bodies.single("Sun", M_SUN, *np.split(np.array(HORIZONS_J2000["Sun"]) * KM, 2))
+    sun = Bodies.single("Sun", M_SUN, *np.split(np.array(states["Sun"]) * KM, 2))
     systems = []
     for planet, gm in PLANET_GM.items():
         main = bodies([planet], [gm])
         system = Bodies.concat(main, *outwards(main, [bodies([moon], [moon_gm])
                 for moon, moon_gm in MOONS.get(planet, [])]))
-        if planet in BARYCENTRES_J2000:
+        if planet in barycentres:
             p, v = system.com()
-            q, u = np.split(np.array(BARYCENTRES_J2000[planet]) * KM, 2)
+            q, u = np.split(np.array(barycentres[planet]) * KM, 2)
             system = system.moved(q - p, u - v)
         systems.append(system if moons else Bodies.single(planet, system.total_mass,
                 *system.com()))
@@ -1521,6 +1890,20 @@ def solar_system_j2000(moons=True):
     return b, pairs
 
 
+# The Solar System's speed with its realism options (bench, All Pairs, 1.31M steps/s without):
+# relativity's pass over the 43 lighter bodies costs a seventh, the harmonics' of seven bodies
+# (degrees 2 to 6) as much as the 946 Newtonian pairs
+SOLAR_SYSTEM_SPEED = {frozenset({"relativity"}): 0.87, frozenset({"oblateness"}): 0.46,
+        frozenset(REALISM_OPTIONS): 0.43}
+
+
+def solar_system_data():
+    """The Solar System's Bodies section: the Sun relativistic, the zonal harmonics of the Sun and
+    the planets that have them in ZONAL_HARMONICS, and the spin axes of those and Pluto, which the
+    inspector measures their satellites' inclinations from."""
+    return {name: body_entry(name, relativistic=name == "Sun") for name in SPIN_AXES}
+
+
 # The planets' and the Sun's colours (their moons are white)
 PLANET_STYLES = {name: style(color) for name, color in (("Sun", "#ffd27f"), ("Mercury", "#b8b8b8"),
         ("Venus", "#f0dca8"), ("Earth", "#7fb2ff"), ("Mars", "#ff8a5c"), ("Jupiter", "#e0b88a"),
@@ -1531,7 +1914,7 @@ PLANET_STYLES = {name: style(color) for name, color in (("Sun", "#ffd27f"), ("Me
 @scenario("solar-system", "systems",
         "Sun, planets with 26 major moons, dwarf planets and Halley's comet at J2000")
 def solar_system(rng, scale):
-    bodies, pairs = solar_system_j2000()
+    bodies, pairs = solar_system_at(HORIZONS_J2000, BARYCENTRES_J2000)
     a_jup = next(p.a for p in pairs if p.secondary == "Jupiter")
     return Scenario(bodies, "The Solar System at J2000 from JPL Horizons' positions and "
             "velocities: Sun, eight planets with their major moons (Moon, Phobos, Deimos, the "
@@ -1541,7 +1924,9 @@ def solar_system(rng, scale):
             "inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, "
             "Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, "
             "tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour "
-            "orbit.", View(0.8 * a_jup, elevation=30),
+            "orbit. With relativity and oblateness (realism options), the Sun's general "
+            "relativity and the zonal harmonics of the Sun and the planets act too, as in "
+            "solar-system-1976, which is checked against JPL.", View(0.8 * a_jup, elevation=30),
             show_period=orbital_period(G * M_SUN, a_jup), show_seconds=30, pairs=pairs,
             trails=3, check_time=2 * orbital_period(G * M_SUN, a_jup),
             tips=["Right-drag around a planet to select it with its moons, press F to follow it "
@@ -1550,11 +1935,107 @@ def solar_system(rng, scale):
                     "(timestep_max_s) is set by Phobos.",
                     "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
                     "left-drag turns the view, T looks down on the ecliptic."],
-            styles=PLANET_STYLES,
+            styles=PLANET_STYLES, body_data=solar_system_data(), realism_speed=SOLAR_SYSTEM_SPEED,
+            epoch="2000-01-01T12:00:00",
             # Without their planets' oblateness to hold them to the equators, Miranda's orbit
             # precesses about the plane of Uranus' other moons, 4.4 degrees from its own, and
             # Proteus' about Triton's, 22 degrees from its own: they tilt by degrees in decades
             precessing=("Miranda", "Proteus"))
+
+
+def horizons_states(states, barycentres=None):
+    """JPL Horizons' `states` (as HORIZONS_J2000) [m, m/s] by name, each planet system moved as a
+    whole onto its DE441 barycentre (`barycentres`) as solar_system_at() places them: comparisons
+    within a planet system need none."""
+    out = {name: np.array(state) * KM for name, state in states.items()}
+    for planet, barycentre in (barycentres or {}).items():
+        members = [(planet, PLANET_GM[planet])] + MOONS.get(planet, [])
+        com = sum(gm * out[name] for name, gm in members) / sum(gm for _, gm in members)
+        for name, _ in members:
+            out[name] = out[name] + np.array(barycentre) * KM - com
+    return out
+
+
+def horizons_check(label, states, when, allowed, barycentres=None):
+    """--verify check (a realism check: (initial, state, time) -> results) against JPL Horizons'
+    `states` `when` [s] after the start (the state at that time only): each body of `allowed`,
+    body -> (the body it is measured from, the distance allowed [km]), within that distance of
+    where JPL has it relative to that body."""
+    jpl = horizons_states(states, barycentres)
+
+    def check(init, state, time):
+        if abs(time - when) > 1e-6 * when:
+            return [(False, f"{label}: needs the state after {fmt_time(when)}, not "
+                    f"{fmt_time(time)}")]
+        errors = {body: np.linalg.norm(state.pos[state.index(body)] - state.pos[state.index(
+                center)] - (jpl[body][:3] - jpl[center][:3])) / KM
+                for body, (center, _) in allowed.items()}
+        failed = [body for body, (_, km) in allowed.items() if not errors[body] < km]
+        return [(not failed, f"{label} from JPL Horizons' (km, allowed): " + ", ".join(
+                f"{body} {errors[body]:.3g}{'' if errors[body] < km else ' FAILED'} ({km:g})"
+                for body, (_, km) in allowed.items()))]
+
+    return check
+
+
+# solar-system-1976's 50 years, 1976-10-23 to 2026-10-23, and first year
+FIFTY_YEARS = 18_262 * DAY
+FIRST_YEAR = 365 * DAY
+
+
+@scenario("solar-system-1976", "systems",
+        "The Solar System of 1976 run to 2026 with general relativity and oblate planets")
+def solar_system_1976(rng, scale):
+    bodies, pairs = solar_system_at(HORIZONS_1976, BARYCENTRES_1976)
+    a_jup = next(p.a for p in pairs if p.secondary == "Jupiter")
+    # The distances allowed from JPL [km]: twice to five times what the simulator makes at 12 s
+    # (Mercury 0.7, Venus 1.6, Earth 1.7, Mars 15, Jupiter 13, Saturn 30, Uranus 7.4, Neptune 131,
+    # Pluto 190, the Moon around the Earth 205; Newtonian point masses: Mercury 12,900, Venus
+    # 4,400, Earth 2,900, Saturn 220, the Moon 1,090),
+    # with room for the arithmetic noise that steers the outer planets (two implementations of
+    # the same physics have differed by 16-109 km there). After a year the moons' are 1.5-3
+    # times theirs: those of the research's reference integrator with the Sun's 1PN term and the
+    # planets' J2 and J4, but Mimas', Enceladus' and Tethys', which J6 brings down (from 490, 140
+    # and 150 km). Phobos (5,750 km, 35 degrees round its orbit) needs Mars' tesseral harmonics
+    # and its tides, Titania's (1,940 km) and Deimos' (840 km) are the research's too.
+    planets = {"Mercury": 3, "Venus": 4, "Earth": 4, "Mars": 30, "Jupiter": 30, "Saturn": 60,
+            "Uranus": 150, "Neptune": 300, "Pluto": 400}
+    moons = {"Moon": 10, "Phobos": 10_000, "Deimos": 1500, "Io": 300, "Europa": 50,
+            "Ganymede": 20, "Callisto": 20, "Mimas": 500, "Enceladus": 200, "Tethys": 250,
+            "Dione": 60, "Rhea": 40, "Titan": 20, "Hyperion": 20, "Iapetus": 15, "Miranda": 80,
+            "Ariel": 30, "Umbriel": 60, "Titania": 3000, "Oberon": 600, "Proteus": 250,
+            "Triton": 30, "Nereid": 50, "Charon": 40, "Nix": 25, "Hydra": 50}
+    primary = {moon: planet for planet, ms in MOONS.items() for moon, _ in ms}
+    return Scenario(bodies, "The Solar System of 1976-10-23 from JPL Horizons' positions and "
+            "velocities, the same 44 bodies as the J2000 one, run for 50 years to 2026-10-23 "
+            "with the realism options on: the Sun's general relativity, the zonal harmonics "
+            "of the Sun, the Earth, Mars and the giant planets, and 12-second steps. Where does "
+            "it land? The planets end within kilometres of where JPL's ephemeris puts them "
+            "today (Newtonian point masses miss Mercury by 12,900 km), the Moon within 210 km, "
+            "Pluto within 200 (the moons' phases, which arithmetic noise steers, move it "
+            "round its barycentre).", View(0.8 * a_jup, elevation=30),
+            show_period=FIFTY_YEARS, show_seconds=60, dt_max=12.0,
+            dt_max_reason="the JPL accuracy (50 years in whole steps)", pairs=pairs, trails=3,
+            check_time=FIFTY_YEARS, end_time=FIFTY_YEARS, early_time=FIRST_YEAR,
+            tips=["It runs for about 4 minutes to 2026-10-23 00:00 TDB (the stats panel shows the "
+                    "date), then stops, closing the window, and writes its final state to "
+                    "output.csv. Speeding it up (Right arrow) costs accuracy, and it then stops "
+                    "later.",
+                    "The scenario generator's --verify compares the end with JPL Horizons' "
+                    "states of 2026-10-23, and the moons after a year with those of 1977.",
+                    "Right-drag around a planet to select it with its moons, F to follow it, C to "
+                    "centre it, then zoom in."],
+            styles=PLANET_STYLES, body_data=solar_system_data(), realism=REALISM_OPTIONS,
+            realism_speed=SOLAR_SYSTEM_SPEED, epoch="1976-10-23T00:00:00",
+            precessing=("Miranda", "Proteus"),
+            realism_checks=[(REALISM_OPTIONS, horizons_check("the planets' heliocentric "
+                    "positions in 2026", HORIZONS_2026, FIFTY_YEARS,
+                    {name: ("Sun", km) for name, km in planets.items()}, BARYCENTRES_2026)),
+                    (REALISM_OPTIONS, horizons_check("the Moon's position around the Earth in "
+                            "2026", HORIZONS_2026, FIFTY_YEARS, {"Moon": ("Earth", 400)}))],
+            realism_early_checks=[(REALISM_OPTIONS, horizons_check("the moons' positions "
+                    "around their planets in 1977", HORIZONS_1977, FIRST_YEAR,
+                    {name: (primary[name], km) for name, km in moons.items()}))])
 
 
 @scenario("sgr-a-star", "systems",
@@ -1620,14 +2101,22 @@ def sgr_a_star(rng, scale):
             "from the GRAVITY Collaboration 2022). The view is the sky seen from Earth, north up "
             "and east left, with the line of sight along z. S2 passes 120 AU from the black hole "
             "at 7,750 km/s in May 2018 and S29 101 AU at 8,600 km/s in 2021; S175 and S14 dive "
-            "within ~50 AU. Newtonian (no relativistic precession).",
+            "within ~50 AU. With relativity (a realism option), the black hole's field of "
+            "general relativity turns S2's orbit by 12 arcminutes an orbit, as the GRAVITY "
+            "Collaboration measured in 2020; without it the orbits are Newtonian.",
             View(2.6 * s2, elevation=-90, azimuth=90), show_period=orbital_period(G * m_bh, s2),
             show_seconds=12, pairs=pairs, trails=10, check_time=4 * orbital_period(G * m_bh, s2),
             tips=["Press V twice for the Doppler colours, the stars' radial velocities as seen "
                     "from Earth: S2 swings from 4,000 km/s away from us to 2,000 towards us as "
                     "it rounds the black hole.",
                     "Zoom out to see the outer S-stars (periods up to ~3600 years)."],
-            styles={"S": style("#a8c4ff")})  # young blue stars
+            styles={"S": style("#a8c4ff")},  # young blue stars
+            body_data={"Sgr A*": body_entry("Sgr A*", relativistic=True)},
+            realism_speed={frozenset({"relativity"}): 0.86},  # bench, All Pairs
+            # After 4 of S2's orbits, as at the start: its relativistic precession, 1% less by the
+            # other stars' pulls
+            realism_checks=[(("relativity",), precession_check("S2", "Sgr A*"))],
+            epoch="2010-01-01T00:00:00")
 
 
 @scenario("kepler-16", "systems",
@@ -1738,6 +2227,82 @@ def thickness_check(label, idx_of, center, tolerance=0.1, floor=0.0, bins=8):
     return check
 
 
+def possessive(name):
+    return name + ("'" if name.endswith("s") else "'s")
+
+
+def relative_orbit(b, body, center):
+    """The eccentricity vector, the angular momentum per unit mass and mu = G (m1 + m2) of body
+    `body` around body `center` in state `b`."""
+    i, k = b.index(body), b.index(center)
+    r, v = b.pos[i] - b.pos[k], b.vel[i] - b.vel[k]
+    mu = G * (b.mass[i] + b.mass[k])
+    return ((v @ v - mu / np.linalg.norm(r)) * r - (r @ v) * v) / mu, np.cross(r, v), mu
+
+
+def precession_check(body, center, allowed=0.03):
+    """--verify check of relativity (a realism check: (initial, final, duration) -> results): the
+    turn of the periapsis of `body` around the relativistic body `center` (its eccentricity
+    vector's, about its orbit's pole) per orbit, within `allowed` of general relativity's 6 pi G
+    (m1 + m2) / (c^2 a (1 - e^2)) from its initial elements. Compared at the same phase, after
+    whole orbits, it leaves out the term's oscillations along the orbit."""
+    def check(init, final, duration):
+        e0, h0, mu = relative_orbit(init, body, center)
+        e1, _, _ = relative_orbit(final, body, center)
+        e = np.linalg.norm(e0)
+        a = (h0 @ h0) / (mu * (1 - e * e))
+        turn = math.atan2(np.cross(e0, e1) @ h0 / np.linalg.norm(h0), e0 @ e1)
+        orbits = duration / orbital_period(mu, a)
+        theory = 6 * math.pi * G * init.mass[init.index(center)] / (C ** 2 * a * (1 - e * e))
+        ratio = turn / orbits / theory
+        return [(abs(ratio - 1) < allowed, f"{possessive(body)} periapsis turned by "
+                f"{turn / orbits / DEG * 60:.2f}' an orbit around {center} ({orbits:.2f} orbits), "
+                f"{ratio:.4f} of general relativity's {theory / DEG * 60:.2f}' (allowed "
+                f"{allowed:.0%})")]
+
+    return check
+
+
+def nodal_regression_check(body, center, entry, allowed=0.01):
+    """--verify check of oblateness (a realism check: (initial, final, duration) -> results): the
+    regression of the ascending node of `body`, a satellite of the oblate body `center` with the
+    zonal harmonics of its Bodies `entry`, on its equator, within `allowed` of the rate n - nu of
+    the field's circular frequency n and vertical one nu at the radius of the circular orbit with
+    its angular momentum along the pole: in the equatorial plane n^2 = mu/r^3 (1 - sum (n + 1)
+    P_n(0) J_n (R/r)^n) and nu^2 = mu/r^3 (1 - sum (n + 1)^2 P_n(0) J_n (R/r)^n), -3/2 n J2 (R/r)^2
+    to first order. The node's short-period terms, about (nu - n) / n rad at each end, need a few
+    weeks of regression to stay within it."""
+    pole = unit_pole(entry)
+    x = np.cross(pole, [1.0, 0.0, 0.0] if abs(pole[0]) < 0.9 else [0.0, 1.0, 0.0])
+    x /= np.linalg.norm(x)
+    y = np.cross(pole, x)
+
+    def frequencies(mu, r):
+        q = entry["radius_m"] / r
+        terms = [(n, eval_legendre(n, 0.0) * j * q ** n) for n, j in enumerate(entry["zonal"], 2)]
+        return math.sqrt(mu / r ** 3 * (1 - sum((n + 1) * t for n, t in terms))), math.sqrt(
+                mu / r ** 3 * (1 - sum((n + 1) ** 2 * t for n, t in terms)))
+
+    def check(init, final, duration):
+        def node(b):
+            h = relative_orbit(b, body, center)[1]
+            return math.atan2(h @ x, -(h @ y))
+        _, h, mu = relative_orbit(init, body, center)
+        # h_z^2 = r^4 n^2: the radius of the circular orbit with the body's angular momentum
+        r = brentq(lambda r: r ** 4 * frequencies(mu, r)[0] ** 2 - (h @ pole) ** 2,
+                entry["radius_m"], 100 * np.linalg.norm(h) ** 2 / mu)
+        n, nu = frequencies(mu, r)
+        theory = (n - nu) * duration
+        regressed = math.remainder(node(final) - node(init), 2 * math.pi)
+        ratio = regressed / theory
+        return [(abs(ratio - 1) < allowed, f"{possessive(body)} node regressed by "
+                f"{-regressed / DEG:.2f} deg on {possessive(center)} equator in "
+                f"{fmt_time(duration)}, {ratio:.4f} of the zonal "
+                f"harmonics' {-theory / DEG:.2f} deg (allowed {allowed:.0%})")]
+
+    return check
+
+
 def ids_with_prefix(prefix):
     return lambda b: np.flatnonzero(np.char.startswith(b.ids, prefix))
 
@@ -1758,8 +2323,14 @@ def densest(pos, radius):
 
 @scenario("saturn-rings", "disks",
         "Saturn's rings with their gaps, shepherd moons and major moons (250k bodies)")
-def saturn_rings(rng, scale):
+def saturn_rings(rng, scale, realism=()):
     saturn = mass_from_gm(PLANET_GM["Saturn"])
+    # Saturn's zonal harmonics about its pole, +z. With the realism option oblateness the rings and
+    # moons are placed on the circles of its oblate field, else on Newton's: the other field's
+    # would be epicycles up to ~1000 km wide, which fill the gaps.
+    data = body_entry("Saturn", pole=(0.0, 0.0, 1.0))
+    circular_mu = (lambda mu, r: equatorial_mu(mu, data, r)) if "oblateness" in realism else (
+            lambda mu, r: mu)
     # The x-y plane is Saturn's equator. Small moons: name, a [km], e, inclination to the equator
     # [deg], mass [kg]
     small = [("Pan", 133584, 0.0, 0.0001, 4.95e15), ("Daphnis", 136505, 0.0, 0.0036, 7.7e13),
@@ -1779,7 +2350,7 @@ def saturn_rings(rng, scale):
     moons += [Orbiter(n, mass_from_gm(gm[n]), a * KM, e, rng.uniform(0, 2 * math.pi),
             rng.uniform(0, 2 * math.pi), i * DEG, rng.uniform(0, 2 * math.pi))
             for n, a, e, i in major]
-    system, pairs = build_system("Saturn", saturn, moons)
+    system, pairs = build_system("Saturn", saturn, moons, circular_mu)
     s = system.index("Saturn")
 
     # Ring segments: inner, outer [km], relative particle surface density (~ optical depth)
@@ -1808,7 +2379,7 @@ def saturn_rings(rng, scale):
     radii.append(140220 + 25 * rng.standard_normal(n_f))  # F ring core
     r = np.concatenate(radii) * KM
     th = rng.uniform(0, 2 * math.pi, len(r))
-    v = np.sqrt(G * saturn / r)
+    v = np.sqrt(circular_mu(G * saturn, r) / r)
     ring = Bodies.group("ring-", 0.0, planar(np.stack([r * np.cos(th), r * np.sin(th)], -1)),
             planar(np.stack([-v * np.sin(th), v * np.cos(th)], -1)))
     bodies = Bodies.concat(system, ring.moved(system.pos[s], system.vel[s])).in_com_frame()
@@ -1818,25 +2389,32 @@ def saturn_rings(rng, scale):
             "the narrow F ring between its shepherds Prometheus and Pandora), co-orbital Janus "
             "and Epimetheus, and Saturn's eight major moons out to Iapetus. The rings lie flat in "
             "Saturn's equator (the x-y plane), and the moons' orbits are tilted to it by their "
-            "real inclinations: Mimas' by 1.6 degrees, Iapetus' by 15. Without Saturn's "
-            "oblateness, which turns the real orbits' nodes round in a year (Mimas) to millennia "
-            "(Iapetus), they keep their nodes. Ring particles are massless; moons have their "
-            "real masses.", View(1.6e8, elevation=25),
+            "real inclinations: Mimas' by 1.6 degrees, Iapetus' by 15. With oblateness (a realism "
+            "option), Saturn's zonal harmonics (J2 to J6, measured by Cassini) turn the moons' "
+            "nodes back round its pole, Mimas' in a year and Iapetus' in millennia, and leave "
+            "the rings flat; without it the moons keep their nodes. Ring particles are "
+            "massless; moons have their real masses.", View(1.6e8, elevation=25),
             show_period=orbital_period(G * saturn, mimas), show_seconds=12,
             dt_max=orbital_period(G * saturn, 66900 * KM) / STEPS_PER_ORBIT, pairs=pairs,
-            trails=0.4, theta=0.6, check_time=5 * DAY,
-            # The moons and the forces' rounding lift ring particles by ~10 m over the check time
+            # 20 days: over Mimas' 21 orbits its node regresses by 20 degrees, enough to tell J4
+            # and J6 (1.5%) from its short-period terms (0.15 degrees)
+            trails=0.4, theta=0.6, check_time=20 * DAY,
+            # The moons and the forces' rounding lift ring particles by tens of metres over the
+            # check time
             check=combined(bound_fraction_check("ring particles", ids_with_prefix("ring-"),
                     "Saturn", a_tolerance=0.01, required=0.999),
                     thickness_check("ring particles", ids_with_prefix("ring-"), "Saturn",
                             floor=0.001 * DEG)),
+            realism_checks=[(("oblateness",), nodal_regression_check("Mimas", "Saturn", data))],
             tips=["Zoom into the outer A ring for Pan and Daphnis in their gaps, and the F ring "
                     "with Prometheus and Pandora.",
                     "Janus and Epimetheus share an orbit and swap places every ~4 years.",
                     "Turn the rings edge-on (left-drag) and they all but vanish: the real ones "
                     "are about ten metres thick. T looks straight down on them."],
             styles={"ring": style("#e8dcc0"), "Saturn": style("#ead39a"),
-                    "Titan": style("#e8a85c")})
+                    "Titan": style("#e8a85c")},
+            body_data={"Saturn": data}, realism=realism,
+            realism_speed={frozenset({"oblateness"}): 0.77})  # bench, GPU, 3.1k steps/s without
 
 
 @scenario("binary-black-hole", "disks",
@@ -1888,7 +2466,7 @@ def binary_black_hole(rng, scale):
 @scenario("solar-system-belts", "disks",
         "Planets plus the asteroid belt, Hildas, Trojans and Kuiper belt (50k bodies)")
 def solar_system_belts(rng, scale):
-    system, pairs = solar_system_j2000(moons=False)
+    system, pairs = solar_system_at(HORIZONS_J2000, BARYCENTRES_J2000, moons=False)
     sun = system.index("Sun")
     jup = system.index("Jupiter")
     nep = system.index("Neptune")
@@ -2712,8 +3290,9 @@ def plan(sc):
     n = len(sc.bodies)
     algorithm = sc.algorithm or choose_algorithm(n)
     flatness = massive_flatness(sc.bodies) if algorithm != ALL_PAIRS else 1.0
-    ips = estimate_ips(algorithm, n, sc.theta, int((sc.bodies.mass > 0).sum()), flatness)
-    limits = [(sc.dt_max, "scenario dynamics")]
+    ips = estimate_ips(algorithm, n, sc.theta, int((sc.bodies.mass > 0).sum()), flatness) * (
+            sc.realism_speed.get(frozenset(acting_realism(sc)), 1.0))
+    limits = [(sc.dt_max, sc.dt_max_reason)]
     limits += [(p.dt_limit, f"{p.secondary} around {p.primary}") for p in sc.pairs]
     dt_max, limiter = min(limits, key=lambda lim: lim[0])
     dt = round_down(min(dt_max, sc.show_period / (sc.show_seconds * ips)))
@@ -2747,15 +3326,17 @@ def make_config(name, sc, p, csv_path):
         },
         "Simulation": {
             "timestep": p.dt,
-            "iterations": 10_000_000_000,
+            "iterations": round(sc.end_time / p.dt) if math.isfinite(sc.end_time)
+                    else 10_000_000_000,
             "theta": p.theta,
             "algorithm": p.algorithm,
             "softening_length_m": sc.softening,
             # Only the CPU Barnes-Hut is multithreaded, so other configs don't depend on the
             # machine that generated them
             "threads": min(CPU_THREADS, n) if p.algorithm == BH_CPU else 1,
-            # What of the Bodies section acts: nothing, and the extra forces would act every step
-            "realism": {"relativity": False, "oblateness": False, "extra_force_interval": 1},
+            # What of the Bodies section acts, its forces every step
+            "realism": {**{option: option in sc.realism for option in REALISM_OPTIONS},
+                    "extra_force_interval": 1},
         },
         "Graphics": {
             "enabled": True,
@@ -2778,9 +3359,8 @@ def make_config(name, sc, p, csv_path):
             "render": {"color_mode": sc.color_mode, "exposure_ev": 0.0, "bloom": True,
                     "groups": sc.styles},
         },
-        # The bodies' physical data by id (radii, relativity, zonal harmonics, poles): none, all
-        # are Newtonian point masses
-        "Bodies": {},
+        # The bodies' physical data by id (radii, relativity, zonal harmonics, poles)
+        "Bodies": sc.body_data,
         # Not read by the simulator (unknown keys are ignored): documentation and --verify input
         "Scenario": {
             "name": name,
@@ -2792,6 +3372,7 @@ def make_config(name, sc, p, csv_path):
             "simulated_seconds_per_second": round_sig(p.dt * p.ips, 3),
             "tips": sc.tips,
             "bound_pairs": [[bp.primary, bp.secondary] for bp in sc.pairs],
+            "epoch": sc.epoch,
         },
     }
 
@@ -2875,9 +3456,10 @@ def lagrangian_radii(b, fractions=(0.1, 0.5, 0.9)):
     return [float(r[order][np.searchsorted(cum, f)]) for f in fractions]
 
 
-def pair_elements(b, bp):
-    """Semi-major axis, eccentricity and inclination (to the x-y plane) of a (Jacobi) BoundPair in
-    state `b`; an unbound pair has an infinite semi-major axis and eccentricity."""
+def pair_elements(b, bp, pole=(0.0, 0.0, 1.0)):
+    """Semi-major axis, eccentricity and inclination (to the plane normal to the unit vector
+    `pole`, by default the x-y plane) of a (Jacobi) BoundPair in state `b`; an unbound pair has an
+    infinite semi-major axis and eccentricity."""
     def bary(names):
         idx = np.array([b.index(nm) for nm in names])
         m = b.mass[idx]
@@ -2889,7 +3471,7 @@ def pair_elements(b, bp):
     mu = G * (m_in + m_out)
     dr, dv = p_out - p_in, v_out - v_in
     h = np.cross(dr, dv)
-    inclination = math.atan2(math.hypot(h[0], h[1]), h[2])
+    inclination = math.atan2(np.linalg.norm(np.cross(h, pole)), h @ pole)
     energy = 0.5 * dv @ dv - mu / np.linalg.norm(dr)
     if energy >= 0:
         return math.inf, math.inf, inclination
@@ -2897,14 +3479,151 @@ def pair_elements(b, bp):
     return a, math.sqrt(max(0.0, 1 - h @ h / (mu * a))), inclination
 
 
-def angular_momentum(b):
-    """The total angular momentum about the barycentre, and its scale, the sum of m |r| |v| about
-    the barycentre, which unlike the total doesn't vanish in a system that moves (not even in an
-    expanding one, whose bodies move radially)."""
+def angular_momentum(b, relativistic=()):
+    """The total angular momentum about the barycentre, with the 1PN terms of the bodies lighter
+    than each of the `relativistic` ones (indices) in its field (relativistic_terms()), and its
+    scale, the sum of m |r| |v| about the barycentre, which unlike the total doesn't vanish in a
+    system that moves (not even in an expanding one, whose bodies move radially)."""
     p, v = b.com()
     r, u = b.pos - p, b.vel - v
     scale = (b.mass * np.linalg.norm(r, axis=1) * np.linalg.norm(u, axis=1)).sum()
-    return (b.mass[:, None] * np.cross(r, u)).sum(0), float(scale)
+    total = (b.mass[:, None] * np.cross(r, u)).sum(0)
+    return total + sum((relativistic_terms(b, k)[1] for k in relativistic), np.zeros(3)), \
+            float(scale)
+
+
+def acting_realism(sc):
+    """The realism options that act in the scenario: on in its config, and with bodies to act
+    through (relativistic ones, oblate ones), as the simulator builds its extra force sources."""
+    def acts(option, entry):
+        return entry.get("relativistic", False) if option == "relativity" else any(
+                entry.get("zonal", []))
+    return {option for option in sc.realism
+            if any(acts(option, entry) for entry in sc.body_data.values())}
+
+
+def extra_sources(sc, b, acting):
+    """The indices in `b` of the relativistic bodies and of the oblate bodies whose extra forces
+    act (with a mass, as the simulator's sources)."""
+    def sources(option, has):
+        return [b.index(i) for i, e in sc.body_data.items() if option in acting and has(e)
+                and i in b.ids and b.mass[b.index(i)] > 0]
+    return sources("relativity", lambda e: e.get("relativistic", False)), \
+            sources("oblateness", lambda e: any(e.get("zonal", [])))
+
+
+def unit_pole(entry):
+    pole = np.asarray(entry["pole"], float)
+    return pole / np.linalg.norm(pole)
+
+
+def relativistic_terms(b, k):
+    """The first post-Newtonian terms of the energy and of the angular momentum of the bodies
+    lighter than body k in its field, as the simulator's test-particle term moves them: with r and
+    v relative to the body, mu = G m_k, the terms of the Lagrangian v^2/2 + mu/r + (v^4/8 + 3 mu
+    v^2/(2 r) - mu^2/(2 r^2))/c^2, whose energy and angular momentum the term conserves to first
+    order in 1/c^2 (the reactions on the body, and its own motion, change them by m_i/m_k of
+    that): m (3 v^4/8 + 3 mu v^2/(2 r) + mu^2/(2 r^2))/c^2 and m (r x v)(v^2/2 + 3 mu/r)/c^2."""
+    lighter = b.mass < b.mass[k]
+    r, v = b.pos[lighter] - b.pos[k], b.vel[lighter] - b.vel[k]
+    m, mu = b.mass[lighter], G * b.mass[k]
+    d, v2 = np.linalg.norm(r, axis=1), (v ** 2).sum(1)
+    energy = (m * (0.375 * v2 ** 2 + 1.5 * mu * v2 / d + 0.5 * (mu / d) ** 2)).sum() / C ** 2
+    return float(energy), ((m * (0.5 * v2 + 3 * mu / d))[:, None] * np.cross(r, v)).sum(0) / C ** 2
+
+
+def relativistic_allowance(b, k, duration):
+    """How much the 1PN terms leave of the change of the angular momentum in `duration` [s]: the
+    simulator's term conserves it to first order in mu/(c^2 r), so each body lighter than body k
+    may change it by about m h (mu / (c^2 r_p))^2 at each periapsis around it, r_p from its orbit
+    in state `b` [kg m^2/s]."""
+    total, mu = 0.0, G * b.mass[k]
+    for i in np.flatnonzero(b.mass < b.mass[k]):
+        r, v = b.pos[i] - b.pos[k], b.vel[i] - b.vel[k]
+        mu_pair, h = mu + G * b.mass[i], np.linalg.norm(np.cross(r, v))
+        energy = 0.5 * v @ v - mu_pair / np.linalg.norm(r)
+        e = math.sqrt(max(0.0, 1 + 2 * energy * h * h / mu_pair ** 2))
+        passages = duration / orbital_period(mu_pair, -mu_pair / (2 * energy)) if energy < 0 \
+                else 0.0
+        total += b.mass[i] * h * (mu * (1 + e) / (C * h) ** 2 * mu_pair) ** 2 * max(1.0, passages)
+    return total
+
+
+def zonal_terms(b, k, entry):
+    """The potential energy of every other body in the zonal harmonics of body k (radius R, pole
+    p, mu = G m_k), m mu sum J_n R^n P_n(r.p / r) / r^(n+1) (the simulator's forces are minus its
+    gradient), and the torque of their forces on those bodies about body k, which its fixed pole
+    doesn't take up."""
+    others = np.arange(len(b)) != k
+    r, m = b.pos[others] - b.pos[k], b.mass[others]
+    radius, pole = entry["radius_m"], unit_pole(entry)
+    d = np.linalg.norm(r, axis=1)
+    s, q = r @ pole / d, radius / d
+    legendre, previous = s, np.ones_like(s)  # P_1, P_0
+    derivative, previous_derivative = np.ones_like(s), np.zeros_like(s)
+    potential, along_pole = np.zeros_like(s), np.zeros_like(s)  # sum J_n q^n P_n and its d/ds
+    for n, j in enumerate(entry["zonal"], 2):
+        legendre, previous = ((2 * n - 1) * s * legendre - (n - 1) * previous) / n, legendre
+        derivative, previous_derivative = previous_derivative + (2 * n - 1) * previous, derivative
+        potential += j * q ** n * legendre
+        along_pole += j * q ** n * derivative
+    mu = G * b.mass[k]
+    energy = float((m * mu / d * potential).sum())
+    # The forces' part along the pole, -m mu/r^2 sum J_n q^n P'_n p, is what turns the bodies
+    # about body k: the rest is along r
+    torque = np.cross(r, (-m * mu / d ** 2 * along_pole)[:, None] * pole).sum(0)
+    return energy, torque
+
+
+def extra_energy(sc, b, acting):
+    """The energy terms of the extra forces that act: the oblate bodies' zonal potential and the
+    relativistic bodies' 1PN terms [J]."""
+    relativistic, oblate = extra_sources(sc, b, acting)
+    return sum(relativistic_terms(b, k)[0] for k in relativistic) + sum(
+            zonal_terms(b, k, sc.body_data[b.ids[k]])[0] for k in oblate)
+
+
+def laplace_pole(sc, b, bp, oblate):
+    """The pole of the plane that the orbit of a BoundPair's secondary precesses about, in state
+    `b`, for --verify's inclination check. If its primary is oblate (in `oblate`, ids) and itself
+    orbits a primary, the classical Laplace plane (Tremaine et al. 2009): the primary's J2 and its
+    satellites inside the orbit, as rings in its equator, turn the orbit about its pole, and its
+    own primary's tide about the normal of its orbit, with rates 2 (r_L / a)^5 apart, r_L^5 = J2
+    R^2 a_p^3 (1 - e_p^2)^(3/2) m_p / m_*. The plane's pole lies between, at phi from the
+    primary's, tan 2 phi = sin 2 eps / (cos 2 eps + 2 (r_L / a)^5), eps the angle between them: the
+    equator for close satellites, the primary's orbital plane for far ones. Otherwise the x-y
+    plane's (+z)."""
+    z = np.array([0.0, 0.0, 1.0])
+    orbit = next((q for q in sc.pairs if q.secondary == bp.primary), None)
+    if bp.primary not in oblate or orbit is None:
+        return z
+    entry = sc.body_data[bp.primary]
+    pole = unit_pole(entry)
+    inner = [i for i in (bp.inner or (bp.primary,)) if i != bp.primary]
+    m_inner = sum(b.mass[b.index(i)] for i in (bp.inner or (bp.primary,)))
+    j2r2 = (entry["zonal"][0] * entry["radius_m"] ** 2 * b.mass[b.index(bp.primary)] + 0.5 * sum(
+            b.mass[b.index(i)] * pair_elements(b, BoundPair(bp.primary, i, 0, 0, 0))[0] ** 2
+            for i in inner)) / m_inner
+    a = pair_elements(b, bp)[0]
+    a_p, e_p, _ = pair_elements(b, orbit)
+    m_p = sum(b.mass[b.index(i)] for i in (orbit.outer or (orbit.secondary,)))
+    m_star = orbit.mu / G - m_p
+    ratio = 2 * j2r2 * a_p ** 3 * (1 - e_p ** 2) ** 1.5 * m_p / m_star / a ** 5
+    # The normal of the primary's orbit, and its part normal to the pole
+    def bary(names):
+        idx = np.array([b.index(i) for i in names])
+        return b.mass[idx] @ b.pos[idx] / b.mass[idx].sum(), b.mass[idx] @ b.vel[
+                idx] / b.mass[idx].sum()
+    (p_in, v_in), (p_out, v_out) = bary(orbit.inner or (orbit.primary,)), bary(orbit.outer or (
+            orbit.secondary,))
+    normal = np.cross(p_out - p_in, v_out - v_in)
+    normal /= np.linalg.norm(normal)
+    towards = normal - (normal @ pole) * pole
+    if not np.linalg.norm(towards) > 1e-12:
+        return pole
+    eps = math.atan2(np.linalg.norm(towards), normal @ pole)
+    phi = 0.5 * math.atan2(math.sin(2 * eps), math.cos(2 * eps) + ratio)
+    return math.cos(phi) * pole + math.sin(phi) * towards / np.linalg.norm(towards)
 
 
 def verify(sc, p, cfg, csv_path, simulator, duration=None):
@@ -2917,7 +3636,8 @@ def verify(sc, p, cfg, csv_path, simulator, duration=None):
     duration = duration or sc.check_time or 3 * sc.show_period
     dt = round_down(p.dt_max) if math.isfinite(p.dt_max) else p.dt
     iterations = max(1, math.ceil(duration / dt))
-    early = min(iterations, math.ceil(sc.early_time / dt)) if sc.early_check else 0
+    early = min(iterations, math.ceil(sc.early_time / dt)) if (
+            sc.early_check or sc.realism_early_checks) else 0
     print(f"  verify: {iterations:,} iterations of {fmt_time(dt)} = {fmt_time(iterations * dt)} "
             f"simulated, ~{fmt_time(iterations / p.ips)} of wall time on the reference machine")
     with tempfile.TemporaryDirectory(prefix="scenario-verify-") as tmp:
@@ -2947,24 +3667,32 @@ def verify(sc, p, cfg, csv_path, simulator, duration=None):
         wall = time.time() - t0
     print(f"  verify: simulator finished in {wall:.1f} s ({iterations / wall:,.0f} it/s incl. "
             f"startup)")
-    return compare(sc, final, p, midway)
+    return compare(sc, final, p, iterations * dt, midway)
 
 
-def compare(sc, final, p, midway=None):
-    """Scenario health checks between the initial conditions and the simulator's output, and the
-    early check on the state `midway` (its time and bodies)."""
+def compare(sc, final, p, duration, midway=None):
+    """Scenario health checks between the initial conditions and the simulator's output after
+    `duration` [s], and the early check on the state `midway` (its time and bodies), with what the
+    realism options that act add to what is conserved."""
     init = sc.bodies
     ok = True
     if not np.isfinite(final.pos).all() or not np.isfinite(final.vel).all():
         print("  FAIL: non-finite positions/velocities")
         return False
+    acting = acting_realism(sc)
+    relativistic, oblate = extra_sources(sc, init, acting)
+    oblate_ids = [init.ids[k] for k in oblate]
     eps = sc.softening
     if len(init) <= 20_000:
-        e0, e1 = total_energy(init, eps), total_energy(final, eps)
+        e0 = total_energy(init, eps) + extra_energy(sc, init, acting)
+        e1 = total_energy(final, eps) + extra_energy(sc, final, acting)
         drift = abs(e1 / e0 - 1)
         tol = 1e-3 if p.algorithm == ALL_PAIRS else 1e-2
+        terms = [term for option, term in (("oblateness", "the zonal harmonics' potential"),
+                ("relativity", "the 1PN terms")) if option in acting]
+        terms = f" (with {' and '.join(terms)})" if terms else ""
         status = "ok" if drift < tol else "WARN"
-        print(f"  {status}: total energy changed by {drift:.2e} (tolerance {tol:g})")
+        print(f"  {status}: total energy{terms} changed by {drift:.2e} (tolerance {tol:g})")
         ok &= drift < tol
     if sc.self_gravitating:
         r0 = lagrangian_radii(subsystem(init, sc.virial_prefix))
@@ -2972,20 +3700,48 @@ def compare(sc, final, p, midway=None):
         label = f" of {sc.virial_prefix}*" if sc.virial_prefix else ""
         print(f"  info: 10/50/90% mass radii{label} " + ", ".join(
                 f"{fmt_dist(a)} -> {fmt_dist(b)}" for a, b in zip(r0, r1)))
-    # Exact for All Pairs (pairwise central forces), up to the force errors for the trees
-    l0, scale = angular_momentum(init)
-    l1, _ = angular_momentum(final)
-    change = float(np.linalg.norm(l1 - l0)) / scale
+    # Exact for All Pairs (pairwise central forces), up to the force errors for the trees, and the
+    # 1PN terms to first order. The oblate bodies' fixed poles don't take up the torques of their
+    # zonal harmonics: a single body's conserve the component along its pole, several bodies' are
+    # allowed what their torques could change in the run.
+    l0, scale = angular_momentum(init, relativistic)
+    l1, _ = angular_momentum(final, [final.index(init.ids[k]) for k in relativistic])
     tol = 1e-9 if p.algorithm == ALL_PAIRS else 1e-3
-    print(f"  {'ok' if change < tol else 'FAIL'}: total angular momentum changed by {change:.2e} "
-            f"of sum m |r| |v| (tolerance {tol:g})")
-    ok &= change < tol
-    worst, worst_tilt, failed, tilted = 0.0, 0.0, [], []
+    allowed, why = tol, ""
+    if relativistic:
+        second_order = sum(relativistic_allowance(init, k, duration) for k in relativistic) / scale
+        allowed += second_order
+        why += f" + {second_order:.2g} for the 1PN terms' second order"
+    terms = " (with the 1PN terms)" if relativistic else ""
+    change = float(np.linalg.norm(l1 - l0)) / scale
+    if len(oblate) == 1:
+        pole = unit_pole(sc.body_data[oblate_ids[0]])
+        along = abs(float((l1 - l0) @ pole)) / scale
+        print(f"  {'ok' if along < allowed else 'FAIL'}: angular momentum{terms} along "
+                f"{possessive(oblate_ids[0])} pole changed by {along:.2e} of sum m |r| |v| "
+                f"(tolerance {tol:g}{why}), the total by {change:.2e}: the pole doesn't take up "
+                f"the torques of its zonal harmonics")
+        ok &= along < allowed
+    else:
+        if oblate:
+            torque = sum(max(np.linalg.norm(zonal_terms(b, b.index(i), sc.body_data[i])[1])
+                    for b in (init, final)) for i in oblate_ids)
+            allowed += duration * torque / scale
+            why += (f" + {duration * torque / scale:.2g} for the torques of the zonal harmonics, "
+                    f"which the oblate bodies' fixed poles don't take up: {torque:.3g} N m at most "
+                    f"at the start or the end, for {fmt_time(duration)}")
+        print(f"  {'ok' if change < allowed else 'FAIL'}: total angular momentum{terms} changed "
+                f"by {change:.2e} of sum m |r| |v| (tolerance {tol:g}{why})")
+        ok &= change < allowed
+    worst, worst_tilt, failed, tilted, laplace = 0.0, 0.0, [], [], False
+    unchecked = [] if "oblateness" in acting else list(sc.precessing)
     for bp in sc.pairs:
-        a0, _, i0 = pair_elements(init, bp)
-        a1, _, i1 = pair_elements(final, bp)
+        poles = [laplace_pole(sc, b, bp, oblate_ids) for b in (init, final)]
+        laplace |= poles[0][2] != 1.0
+        a0, _, i0 = pair_elements(init, bp, poles[0])
+        a1, _, i1 = pair_elements(final, bp, poles[1])
         change = abs(a1 / a0 - 1)
-        tilt = 0.0 if bp.secondary in sc.precessing else abs(i1 - i0)
+        tilt = 0.0 if bp.secondary in unchecked else abs(i1 - i0)
         worst, worst_tilt = max(worst, change), max(worst_tilt, tilt)
         if not change < 0.1:
             failed.append(f"{bp.secondary} around {bp.primary} (a {fmt_dist(a0)} -> "
@@ -2999,17 +3755,31 @@ def compare(sc, final, p, midway=None):
         print(f"  FAIL: {len(tilted)}/{len(sc.pairs)} bound pairs tilted by "
                 f"{sc.inclination_tolerance / DEG:g} deg or more: " + "; ".join(tilted[:8]))
     if sc.pairs and not failed and not tilted:
-        unchecked = f", not checked for {' and '.join(sc.precessing)}" if sc.precessing else ""
+        planes = ", the satellites of oblate planets to their Laplace planes" if laplace else ""
+        unchecked = f", not checked for {' and '.join(unchecked)}" if unchecked else ""
         print(f"  ok: all {len(sc.pairs)} bound pairs hold (largest semi-major axis change "
-                f"{worst:.2%}, largest inclination change {worst_tilt / DEG:.2g} deg{unchecked})")
+                f"{worst:.2%}, largest inclination change {worst_tilt / DEG:.2g} deg{planes}"
+                f"{unchecked})")
     ok &= not failed and not tilted
+
+    def run_checks(check, realism_checks, state, time, when=""):
+        passed_all = True
+        for passed, message in check(init, state) if check else []:
+            print(f"  {'ok' if passed else 'FAIL'}: {when}{message}")
+            passed_all &= passed
+        for options, realism_check in realism_checks:  # unless the options don't act
+            if not set(options) <= acting:
+                print(f"  skipped: {when}a check of {' and '.join(options)}, which "
+                        f"{'do' if len(options) > 1 else 'does'} not act")
+                continue
+            for passed, message in realism_check(init, state, time):
+                print(f"  {'ok' if passed else 'FAIL'}: {when}{message}")
+                passed_all &= passed
+        return passed_all
     if midway:
-        for passed, message in sc.early_check(init, midway[1]):
-            print(f"  {'ok' if passed else 'FAIL'}: after {fmt_time(midway[0])}, {message}")
-            ok &= passed
-    for passed, message in (sc.check(init, final) if sc.check else []):
-        print(f"  {'ok' if passed else 'FAIL'}: {message}")
-        ok &= passed
+        ok &= run_checks(sc.early_check, sc.realism_early_checks, midway[1], midway[0],
+                f"after {fmt_time(midway[0])}, ")
+    ok &= run_checks(sc.check, sc.realism_checks, final, duration)
     return ok
 
 
@@ -3019,7 +3789,13 @@ def compare(sc, final, p, midway=None):
 def generate(name, args):
     fn = SCENARIOS[name][2]
     t0 = time.time()
-    sc = fn(scenario_rng(name, args.seed), args.scale)
+    # A scenario whose bodies depend on the physics (it takes `realism`) is built for --realism's
+    if args.realism is not None and "realism" in inspect.signature(fn).parameters:
+        sc = fn(scenario_rng(name, args.seed), args.scale, realism=args.realism)
+    else:
+        sc = fn(scenario_rng(name, args.seed), args.scale)
+    if args.realism is not None:
+        sc.realism = args.realism
     validate_bodies(sc.bodies)
     p = plan(sc)
     out_dir = Path(args.out_dir) if args.out_dir else REPO_ROOT / SCENARIOS_DIR
@@ -3051,6 +3827,15 @@ def generate(name, args):
     return sc, p, cfg, csv_path
 
 
+def realism_options(text):
+    """--realism's options: a comma-separated list of REALISM_OPTIONS, or "none"."""
+    options = () if text == "none" else tuple(text.split(","))
+    unknown = [o for o in options if o not in REALISM_OPTIONS]
+    if unknown:
+        raise argparse.ArgumentTypeError(f"unknown realism options {', '.join(unknown)}")
+    return options
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
             formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -3066,6 +3851,10 @@ def main():
     parser.add_argument("--verify", action="store_true",
             help="run the built simulator on each generated scenario at its timestep_max_s "
             "and check that tight orbits hold, energy is conserved, etc.")
+    parser.add_argument("--realism", type=realism_options, metavar="OPTIONS",
+            help="the realism options the configs turn on, comma-separated, of "
+            f"{', '.join(REALISM_OPTIONS)}, or 'none' (default: each scenario's, all off but "
+            "where accuracy is its point)")
     parser.add_argument("--verify-time", type=float,
             help="simulated seconds for --verify (default: per scenario)")
     parser.add_argument("--simulator", type=lambda path: Path(path).resolve(), default=SIMULATOR,

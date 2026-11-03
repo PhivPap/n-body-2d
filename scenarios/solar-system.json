@@ -98,10 +98,50 @@
             }
         }
     },
-    "Bodies": {},
+    "Bodies": {
+        "Sun": {
+            "relativistic": true,
+            "radius_m": 696000000.0,
+            "zonal": [2.19613915165298e-07],
+            "pole": [0.12235349347232782, -0.0310378702450671, 0.9920011457885356]
+        },
+        "Earth": {
+            "radius_m": 6378136.6,
+            "zonal": [0.00108262539, -2.53241e-06, -1.619898e-06],
+            "pole": [6.123233995736766e-17, 0.3977771559319137, 0.9174820620691818]
+        },
+        "Mars": {
+            "radius_m": 3396000.0,
+            "zonal": [0.001956608634, 3.1476119e-05, -1.5387645e-05],
+            "pole": [0.4461559982232225, -0.05551666621981716, 0.8932316189103906]
+        },
+        "Jupiter": {
+            "radius_m": 71492000.0,
+            "zonal": [0.0146965722, -4.24e-08, -0.0005866092, -6.9e-08, 3.4198e-05],
+            "pole": [-0.014597326581091134, -0.035804573014851515, 0.9992521956983177]
+        },
+        "Saturn": {
+            "radius_m": 60330000.0,
+            "zonal": [0.016290573, 5.9e-08, -0.000935314, -2.24e-07, 8.634e-05],
+            "pole": [0.0854788318610717, 0.46244167759081517, 0.882519724499492]
+        },
+        "Uranus": {
+            "radius_m": 25559000.0,
+            "zonal": [0.0035107, 0.0, -3.42e-05],
+            "pole": [0.2119995815377976, 0.9679890018799521, -0.1343632005693996]
+        },
+        "Neptune": {
+            "radius_m": 25225000.0,
+            "zonal": [0.0034084, 0.0, -3.34e-05],
+            "pole": [0.35857583629710466, -0.31440921856065757, 0.8789597333825416]
+        },
+        "Pluto": {
+            "pole": [-0.677967909916917, 0.624497537629506, -0.3877658296157241]
+        }
+    },
     "Scenario": {
         "name": "solar-system",
-        "description": "The Solar System at J2000 from JPL Horizons' positions and velocities: Sun, eight planets with their major moons (Moon, Phobos, Deimos, the Galilean moons in their Laplace resonance, Saturn's eight major moons, Uranus' five, Proteus, retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, Vesta, Pallas, Hygiea, Eris, Haumea, Makemake and Halley's comet, at their real inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour orbit.",
+        "description": "The Solar System at J2000 from JPL Horizons' positions and velocities: Sun, eight planets with their major moons (Moon, Phobos, Deimos, the Galilean moons in their Laplace resonance, Saturn's eight major moons, Uranus' five, Proteus, retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, Vesta, Pallas, Hygiea, Eris, Haumea, Makemake and Halley's comet, at their real inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour orbit. With relativity and oblateness (realism options), the Sun's general relativity and the zonal harmonics of the Sun and the planets act too, as in solar-system-1976, which is checked against JPL.",
         "bodies": 44,
         "timestep_max_s": 91.92,
         "timestep_limited_by": "Phobos around Mars",
@@ -156,6 +196,7 @@
             ["Sun", "Haumea"],
             ["Sun", "Makemake"],
             ["Sun", "Eris"]
-        ]
+        ],
+        "epoch": "2000-01-01T12:00:00"
     }
 }

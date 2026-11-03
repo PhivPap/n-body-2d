@@ -284,6 +284,7 @@ pressing.
 | `maxwell-ring-unstable`   |     37 | The same ring with heavier moonlets, which breaks up into clumps     |
 | `trappist-1`              |      8 | Seven Earth-sized planets in a resonant chain around a red dwarf     |
 | `solar-system`            |     44 | The Sun, planets, 26 major moons, dwarf planets and Halley's comet, where JPL puts them |
+| `solar-system-1976`       |     44 | The same in 1976, run to 2026 with general relativity and oblate planets: how close does it land? |
 | `sgr-a-star`              |     38 | The S-stars on their measured orbits around the Milky Way's central black hole, seen from Earth |
 | `kepler-16`               |   1.5k | A planet and a debris ring around a pair of suns (a real "Tatooine") |
 | `saturn-rings`            |   250k | Saturn's rings with their gaps, shepherd moons and major moons       |
@@ -309,7 +310,12 @@ cavity, the protoplanetary disk and the spiral galaxy grow spiral arms, the barr
 the Whirlpool two grand-design arms, the colliding galaxies tidal tails that leave their orbital
 plane and the dwarf galaxy streams round its host, the star is shredded with half its debris bound
 to the black hole, and the toy universe grows a web while it expands to 3x its size as a closed
-Friedmann universe does, then falls back.
+Friedmann universe does, then falls back. `--realism relativity,oblateness` turns the realism
+options on in the configs it writes (`none` off; by default only `solar-system-1976` has them), and
+`--verify` then checks what they do too: S2's orbit turns by general relativity's 12 arcminutes an
+orbit, Mimas' node regresses as Saturn's zonal harmonics make it, moons keep their inclinations to
+their Laplace planes, and `solar-system-1976` lands within kilometres of JPL Horizons' planets
+after 50 years (about 4 minutes) and its moons after one.
 
 Scenarios with more than 600 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
@@ -395,7 +401,10 @@ and the S-stars from Earth.
   post-Newtonian term of general relativity to its pull on every lighter body (Mercury's perihelion
   advances by 43 arcseconds a century from it), or oblate, which adds its zonal harmonics about its
   pole, which stays fixed. These act where the realism options `relativity` and `oblateness` are on,
-  which no generated scenario does. The other bodies pull it back, so momentum is conserved. Each
+  which only `solar-system-1976` does of the generated scenarios: the Solar System has the Sun's
+  relativity and the harmonics of the Sun and the planets, `saturn-rings` Saturn's and `sgr-a-star`
+  the black hole's relativity, for the options to turn on (see Accuracy below). The other bodies
+  pull it back, so momentum is conserved. Each
   such body costs a pass over all the bodies whenever these forces are evaluated, on every
   algorithm: every step, the Solar System with the Sun and six oblate planets runs at about half its
   speed, and on the GPU, which computes these forces in double precision too, Saturn's harmonics
@@ -413,6 +422,54 @@ and the S-stars from Earth.
 - **Playback speed** is steps per second × timestep, so it depends on your hardware. The generated
   timesteps are tuned for a Ryzen 9 9950X3D and an RTX 5070 Ti. On a slower machine a scenario
   plays slower, and you can use the Right arrow to speed it up, up to its `timestep_max_s`.
+
+## Accuracy
+
+`solar-system-1976` measures it. It starts from JPL Horizons' states of 1976-10-23 (the same 44
+bodies as `solar-system`, each planet system on its barycentre) and runs 50 years in 12-second
+steps with the realism options on, to 2026-10-23. The Sun's general relativity is on, and so are
+the zonal harmonics: the Sun's J2 (DE440), the Earth's and Mars' J2-J4 (DE440, MRO120F), Jupiter's
+and Saturn's to J6 (Juno, Cassini) and Uranus' and Neptune's J2 and J4. Then it is compared with
+where JPL's ephemeris (DE441 and the satellite ephemerides) puts the bodies. The scenario
+generator's `--verify` checks these numbers against limits a few times larger:
+
+| After 50 years (km from JPL) | Newtonian | With relativity and oblateness |
+| ---------------------------- | --------: | -----------------------------: |
+| Mercury (from the Sun)       |    12,925 |                            0.7 |
+| Venus                        |     4,404 |                            1.6 |
+| Earth                        |     2,873 |                            1.7 |
+| Mars                         |     1,267 |                             15 |
+| Jupiter                      |       101 |                             13 |
+| Saturn                       |       223 |                             30 |
+| Uranus                       |        30 |                            7.4 |
+| Neptune                      |       161 |                            131 |
+| Pluto                        |       188 |                            190 |
+| Moon (from the Earth)        |     1,089 |                            205 |
+
+After one year the Moon is 3.9 km from JPL's, the Galilean moons 8.6-188 km, Titan 8.1, Mimas
+300, Miranda 43, Triton 16 and Charon 22. Without the planets' oblateness their nodes and
+periapses don't turn: Io is then 586,000 km off and Mimas 35,000.
+
+What is left:
+
+- **Phobos** is 5,750 km (35 degrees) off after a year, and Deimos 840 km. They need Mars'
+  tesseral harmonics (its gravity isn't symmetric about its axis), the tides that bring Phobos
+  in, and a smaller step.
+- **Tides and moving poles.** There are no tides, and the poles are fixed: the planets' spins
+  don't take up the torques of their harmonics, and they don't precess.
+- **Higher harmonics.** The zonal harmonics stop at J6, and there are no tesseral ones.
+- **Relativity.** Only the Sun's field is relativistic: there are no terms between the planets
+  or for the Sun's own motion.
+- **Asteroids.** JPL integrates hundreds of asteroids that the scenario leaves out, which pull on
+  Mars most of the planets: a candidate, not tested, for its remaining 15 km.
+- **Arithmetic noise.** The outer planets' errors are mostly this. It moves their moons' phases,
+  which move each planet round its system's barycentre, and two implementations of the same
+  physics differed by 16-109 km there. Titania's 1,940 km after a year is also the research
+  reference integrator's.
+
+Halving the step to 6 s changes Mercury by about 2 km. The extra forces cost: the Solar System
+runs at 0.43x its Newtonian speed with both options, 0.87x with relativity alone (bench, All
+Pairs).
 
 ## License
 
