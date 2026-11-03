@@ -20,7 +20,8 @@ public:
     struct Arrival;
     struct Seed;
 
-    BarnesHutCuda(const Config::Simulation& sim_cfg, Bodies& bodies);
+    BarnesHutCuda(const Config::Simulation& sim_cfg, Bodies& bodies,
+            const std::vector<Config::IndexedBodyData>& body_data);
     ~BarnesHutCuda() override;
 
 private:

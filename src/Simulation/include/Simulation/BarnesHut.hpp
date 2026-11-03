@@ -12,7 +12,8 @@
 // walk it together. The simulation thread and `threads` - 1 workers share each part of a step.
 class BarnesHut : public Simulation {
 public:
-    BarnesHut(const Config::Simulation& sim_cfg, Bodies& bodies);
+    BarnesHut(const Config::Simulation& sim_cfg, Bodies& bodies,
+            const std::vector<Config::IndexedBodyData>& body_data);
     ~BarnesHut() override;
 
 private:
@@ -72,7 +73,11 @@ private:
     std::vector<Node> top_nodes;
     std::vector<Subtree> subtrees;
     std::vector<Interactions> interactions;  // per thread
+    // The extra forces' accelerations of the bodies (by index in `bodies`), and reactions on their
+    // sources per thread, if any
+    std::vector<sf::Vector3<double>> extra_acc, extra_reactions;
 
+    StopWatch sw_extra{StopWatch::State::PAUSED};
     StopWatch sw_sort{StopWatch::State::PAUSED};
     StopWatch sw_build{StopWatch::State::PAUSED};
     StopWatch sw_walk{StopWatch::State::PAUSED};

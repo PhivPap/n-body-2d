@@ -117,15 +117,18 @@ void split(const uint64_t* keys, uint32_t first, uint32_t last, uint32_t level,
 }  // namespace
 
 
-BarnesHut::BarnesHut(const Config::Simulation& sim_cfg, Bodies& bodies)
-        : Simulation(sim_cfg, bodies),
+BarnesHut::BarnesHut(const Config::Simulation& sim_cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data)
+        : Simulation(sim_cfg, bodies, body_data),
           n_threads(std::max<uint64_t>(
                   std::min<uint64_t>(bodies.n / MIN_BODIES_PER_THREAD, sim_cfg.threads), 1)),
           sync_point(n_threads),
           thread_bounds(n_threads), order(bodies.n), keys(bodies.n), sorted_pos(bodies.n),
           sorted_mass(bodies.n), splitters(n_threads * n_threads), body_buckets(bodies.n),
           bucket_sizes(n_threads * n_threads), bucket_offsets(n_threads * n_threads),
-          sort_items(bodies.n), sort_scratch(bodies.n), interactions(n_threads) {
+          sort_items(bodies.n), sort_scratch(bodies.n), interactions(n_threads),
+          extra_acc(extra_sources.empty() ? 0 : bodies.n),
+          extra_reactions(n_threads * extra_sources.size()) {
     if (sim_cfg.threads == 0)
         throw std::runtime_error("Thread count 0 is invalid");
     // The tree refers to bodies and to its nodes (fewer than three per body) by 32-bit signed
@@ -152,7 +155,10 @@ BarnesHut::~BarnesHut() {
         pause();
     }
 
-    StopWatch sw_total = sw_sort + sw_build + sw_walk;
+    StopWatch sw_total = sw_extra + sw_sort + sw_build + sw_walk;
+    if (!extra_sources.empty()) {
+        Log::debug("Extra: [{}] ({})", sw_extra, sw_extra / sw_total);
+    }
     Log::debug("Sort:  [{}] ({})", sw_sort, sw_sort / sw_total);
     Log::debug("Build: [{}] ({})", sw_build, sw_build / sw_total);
     Log::debug("Walk:  [{}] ({})", sw_walk, sw_walk / sw_total);
@@ -239,6 +245,17 @@ void BarnesHut::step(double kick, double drift) {
     root_x = 0.5 * (bounds.min_x + bounds.max_x - root_size);
     root_y = 0.5 * (bounds.min_y + bounds.max_y - root_size);
     root_z = 0.5 * (bounds.min_z + bounds.max_z - root_size);
+
+    // Every thread computes the extra forces on a slice of the bodies, before any is kicked
+    if (!extra_sources.empty()) {
+        sw_extra.resume();
+        parallel([this](uint32_t thread) {
+            extra_accelerations(bodies.n * thread / n_threads, bodies.n * (thread + 1) / n_threads,
+                    extra_acc.data(), &extra_reactions[thread * extra_sources.size()]);
+        });
+        add_extra_reactions(extra_acc.data(), extra_reactions.data(), n_threads);
+        sw_extra.pause();
+    }
 
     sw_sort.resume();
     parallel([this](uint32_t thread) { sort_bodies(thread); });
@@ -445,12 +462,13 @@ void BarnesHut::sum_children(Node& node) const {
 // bounding box, else it is opened, and leaves add their bodies one by one (a body's pull on itself
 // is zero). Massless nodes and bodies pull nothing and are skipped, so test particles cost a walk
 // only through the cells of the massive bodies. Then every body of the group sums the accepted
-// nodes and bodies, and is kicked and drifted.
+// nodes and bodies, and is kicked, by its extra forces too, and drifted.
 void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
     const uint32_t n = bodies.n;
     const uint32_t groups = (n + GROUP_SIZE - 1) / GROUP_SIZE;
     const double inv_root_sq = 1.0 / (root_size * root_size);
     const double acc_kick = Constants::Simulation::G * kick;
+    const sf::Vector3<double>* const extra = extra_acc.empty() ? nullptr : extra_acc.data();
     Interactions& list = interactions[thread];
     Bounds drifted{DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
     int32_t stack[STACK_CAPACITY];
@@ -534,6 +552,9 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
             sf::Vector3<double>& vel = bodies.vel(order[i]);
             sf::Vector3<double>& pos = bodies.pos(order[i]);
             vel += sf::Vector3<double>(acc_x, acc_y, acc_z) * acc_kick;
+            if (extra) {
+                vel += extra[order[i]] * kick;
+            }
             pos += vel * drift;
             drifted = {std::min(drifted.min_x, pos.x), std::max(drifted.max_x, pos.x),
                     std::min(drifted.min_y, pos.y), std::max(drifted.max_y, pos.y),

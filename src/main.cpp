@@ -5,6 +5,7 @@
 #include <thread>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 #include "Body/Body.hpp"
 #include "CLArgs/CLArgs.hpp"
@@ -32,34 +33,38 @@ void sigint_handler([[maybe_unused]] int signum) {
     Controller::sigint_flag = true;
 }
 
-std::unique_ptr<Simulation> create_sim(const Config::Simulation& sim_cfg, Bodies& bodies) {
+std::unique_ptr<Simulation> create_sim(const Config::Simulation& sim_cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data) {
     if (sim_cfg.simtype == Config::Simulation::SimType::ALL_PAIRS) {
-        return std::make_unique<AllPairsSim>(sim_cfg, bodies);
+        return std::make_unique<AllPairsSim>(sim_cfg, bodies, body_data);
     }
     else if (sim_cfg.simtype == Config::Simulation::SimType::BARNES_HUT) {
-        return std::make_unique<BarnesHut>(sim_cfg, bodies);
+        return std::make_unique<BarnesHut>(sim_cfg, bodies, body_data);
     }
 #ifdef NBODY_CUDA
     else if (sim_cfg.simtype == Config::Simulation::SimType::BARNES_HUT_GPU) {
-        return std::make_unique<BarnesHutCuda>(sim_cfg, bodies);
+        return std::make_unique<BarnesHutCuda>(sim_cfg, bodies, body_data);
     }
 #endif
     assert(false);
     return nullptr;
 }
 
-// A scenario's run: its config, its bodies, their simulation and, with a window, their graphics.
-// Destroyed in reverse: the simulation and the graphics keep references to the config and bodies.
+// A scenario's run: its config, its bodies with their entries of the Bodies section, their
+// simulation and, with a window, their graphics. Destroyed in reverse: the simulation and the
+// graphics keep references to the config and bodies.
 struct Session {
     const Config cfg;
     Bodies bodies;
+    const std::vector<Config::IndexedBodyData> body_data;
     std::unique_ptr<Simulation> sim;
     std::optional<Graphics> graphics;
 
     explicit Session(const fs::path& config_path)
             : cfg(config_path),
               bodies(IO::parse_csv(cfg.io.universe_infile.string(), cfg.io.echo_bodies)),
-              sim(create_sim(cfg.sim, bodies)) {}
+              body_data(Config::index_body_data(cfg.body_data, bodies)),
+              sim(create_sim(cfg.sim, bodies, body_data)) {}
 };
 
 // "N-Body Sim - solar-system": the separator is ASCII, since X11's WM_NAME is Latin-1

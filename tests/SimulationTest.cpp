@@ -38,15 +38,16 @@ Config::Simulation sim_config(SimType simtype, double timestep, uint64_t iterati
             .threads = 1};
 }
 
-std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bodies) {
+std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data) {
     switch (cfg.simtype) {
     case SimType::ALL_PAIRS:
-        return std::make_unique<AllPairsSim>(cfg, bodies);
+        return std::make_unique<AllPairsSim>(cfg, bodies, body_data);
     case SimType::BARNES_HUT:
-        return std::make_unique<BarnesHut>(cfg, bodies);
+        return std::make_unique<BarnesHut>(cfg, bodies, body_data);
     case SimType::BARNES_HUT_GPU:
 #ifdef NBODY_CUDA
-        return std::make_unique<BarnesHutCuda>(cfg, bodies);
+        return std::make_unique<BarnesHutCuda>(cfg, bodies, body_data);
 #endif
         break;
     }
@@ -54,8 +55,9 @@ std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bo
 }
 
 // Runs the simulation of `bodies` until it finished
-void simulate(const Config::Simulation& cfg, Bodies& bodies) {
-    const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies);
+void simulate(const Config::Simulation& cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data = {}) {
+    const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies, body_data);
     sim->run();
     while (!sim->is_finished()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -255,7 +257,7 @@ void test_pause(SimType simtype) {
     Bodies bodies = initial;
     uint32_t pauses = 0;  // that interrupted the run
     {
-        const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies);
+        const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies, {});
         sim->run();
         while (!sim->is_finished()) {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -436,6 +438,332 @@ void test_particles(SimType simtype) {
     CHECK(all_finite(bodies));
     CHECK(max_error < tolerance);
 }
+
+// The extra forces' tests: a relativistic or oblate body's entry of the Bodies section, the only
+// one of the universe's (its first body's, at index 0)
+std::vector<Config::IndexedBodyData> body_data(Config::BodyData data, uint64_t index = 0) {
+    return {{.index = index, .data = std::move(data)}};
+}
+
+// The signed angle from `a` to `b` about `axis`
+double angle_about(const Vector& a, const Vector& b, const Vector& axis) {
+    return std::atan2(a.cross(b).dot(axis) / axis.length(), a.dot(b));
+}
+
+// The Laplace-Runge-Lenz vector of an orbit of gravitational parameter mu: towards the
+// periapsis, as long as the eccentricity
+Vector eccentricity_vector(const Vector& r, const Vector& v, double mu) {
+    return v.cross(r.cross(v)) / mu - r / r.length();
+}
+
+// A massless probe on an orbit of eccentricity 0.8 around a relativistic black hole of 4 million
+// solar masses, 1,000 AU across (S2's around Sagittarius A*), inclined by 30 degrees, at 4,000
+// steps an orbit from the apoapsis. Against the same Newtonian run, its periapsis precesses by
+// 6 pi mu / (c^2 a (1 - e^2)) an orbit (2.1e-3 rad; measured 4e-4 more), and it keeps its 1PN
+// energy, v^2/2 - mu/r + (3/8 v^4 + 3/2 mu v^2 / r + 1/2 mu^2 / r^2) / c^2: in 20 orbits it changes
+// by 0.11 of its 1PN terms (a drift in proportion to the timestep and to mu / (c^2 a), left by
+// synchronizing the velocity by the Newtonian pull alone), while velocities half a step behind the
+// positions would change it by 200 times them. Equal masses don't act on each other.
+void test_relativity(SimType simtype) {
+    constexpr double MASS = 4e6 * SOLAR_MASS, AXIS = 1000.0 * 1.496e11, ECCENTRICITY = 0.8;
+    constexpr double INCLINATION = 30.0 * std::numbers::pi / 180.0;  // about the x axis
+    constexpr uint64_t STEPS_PER_ORBIT = 4000, ORBITS = 20;
+    constexpr double C = Constants::Simulation::SPEED_OF_LIGHT;
+    const double mu = G * MASS;
+    const double period = 2 * std::numbers::pi * std::sqrt(AXIS * AXIS * AXIS / mu);
+    const double apoapsis = AXIS * (1.0 + ECCENTRICITY);
+    const double speed = std::sqrt(mu * (1.0 - ECCENTRICITY) / apoapsis);
+    const Bodies initial({"hole", "probe"}, {MASS, 0.0}, {{0.0, 0.0, 0.0}, {apoapsis, 0.0, 0.0}},
+            {{0.0, 0.0, 0.0},
+                    {0.0, speed * std::cos(INCLINATION), speed * std::sin(INCLINATION)}});
+    const Config::Simulation cfg =
+            sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS);
+    Bodies newtonian = initial;
+    simulate(cfg, newtonian);
+    Bodies relativistic = initial;
+    simulate(cfg, relativistic, body_data({.radius_m = std::nullopt, .relativistic = true,
+                                        .zonal = {}, .pole = std::nullopt}));
+
+    const auto relative = [](const Bodies& bodies) {
+        return std::pair(bodies.pos(1) - bodies.pos(0), bodies.vel(1) - bodies.vel(0));
+    };
+    const auto energy = [mu](const std::pair<Vector, Vector>& state) {
+        const double r = state.first.length(), v_sq = state.second.lengthSquared();
+        return 0.5 * v_sq - mu / r
+               + (0.375 * v_sq * v_sq + 1.5 * mu * v_sq / r + 0.5 * mu * mu / (r * r)) / (C * C);
+    };
+    const auto [r, v] = relative(relativistic);
+    const auto [r_newton, v_newton] = relative(newtonian);
+    const double precession = angle_about(eccentricity_vector(r_newton, v_newton, mu),
+            eccentricity_vector(r, v, mu), r.cross(v));
+    const double expected = ORBITS * 6 * std::numbers::pi * mu
+                            / (C * C * AXIS * (1.0 - ECCENTRICITY * ECCENTRICITY));
+    // Relative to the 1PN terms of the energy
+    const double energy_change = std::abs(energy({r, v}) - energy(relative(initial)))
+                                 / std::abs(energy(relative(initial)) + mu / (2 * AXIS));
+    fmt::println("Periapsis precession in {} orbits: {:.6g} rad, expected {:.6g} (ratio {:.6f}); "
+            "1PN energy change {:.3g} of its 1PN terms", ORBITS, precession, expected,
+            precession / expected, energy_change);
+    CHECK(all_finite(relativistic));
+    CHECK_NEAR(precession, expected, 0.01 * expected);
+    CHECK(energy_change < 0.5);
+    // The forces lie in the orbit's plane
+    CHECK_NEAR(r.cross(v).normalized().dot(initial.pos(1).cross(initial.vel(1)).normalized()), 1.0,
+            1e-12);
+
+    // A binary of two relativistic stars of a solar mass is Newtonian
+    const Bodies binary({"a", "b"}, {SOLAR_MASS, SOLAR_MASS}, {{-1e9, 0.0, 0.0}, {1e9, 0.0, 0.0}},
+            {{0.0, -1e5, 2e4}, {0.0, 1e5, -2e4}});
+    const Config::Simulation binary_cfg = sim_config(simtype, 10.0, 1000);
+    Bodies binary_newtonian = binary;
+    simulate(binary_cfg, binary_newtonian);
+    Bodies binary_relativistic = binary;
+    const Config::BodyData relativistic_data{.radius_m = 7e8, .relativistic = true, .zonal = {},
+            .pole = std::nullopt};
+    simulate(binary_cfg, binary_relativistic,
+            {{.index = 0, .data = relativistic_data}, {.index = 1, .data = relativistic_data}});
+    for (uint64_t i = 0; i < binary.n; i++) {
+        CHECK(binary_relativistic.pos(i) == binary_newtonian.pos(i));
+        CHECK(binary_relativistic.vel(i) == binary_newtonian.vel(i));
+    }
+}
+
+// The zonal harmonics' potential mu sum_n J_n R^n P_n(s) / r^(n+1), with Legendre polynomials from
+// the standard library, whose gradient is the opposite of their pull
+double zonal_potential(const Vector& r, const ExtraForces::Source& source) {
+    const double dist = r.length();
+    const double s = r.dot({source.pole.x, source.pole.y, source.pole.z}) / dist;
+    double sum = 0.0;
+    for (uint32_t n = 2; n <= source.degree; n++) {
+        sum += source.zonal[n] * std::pow(source.radius / dist, n) * std::legendre(n, s);
+    }
+    return source.mu * sum / dist;
+}
+
+// The orientation of an orbit in the frame of an oblate body's equator: the inclination, the
+// ascending node's longitude from `x_axis` and the argument of periapsis
+struct Orientation {
+    double inclination, node, periapsis;
+};
+
+Orientation orientation(const Vector& r, const Vector& v, double mu, const Vector& pole,
+        const Vector& x_axis) {
+    const Vector h = r.cross(v);
+    const Vector node = pole.cross(h);
+    return {std::acos(h.dot(pole) / h.length()), angle_about(x_axis, node, pole),
+            angle_about(node, eccentricity_vector(r, v, mu), h)};
+}
+
+// An Earth with J2 = 1e-3 about a tilted pole, and a massless probe on an orbit of a = 3 R,
+// e = 0.2, inclined by 50 degrees to its equator, at 1000 steps an orbit for 50 orbits from the
+// apoapsis. Against the same Newtonian run, its node regresses by -(3/2) n J2 (R/p)^2 cos i and its
+// periapsis advances by (3/4) n J2 (R/p)^2 (5 cos^2 i - 1), to first order in J2: 0.036 and 0.030
+// rad, which first-order theory gives within 1e-3. The harmonics' pulls are the gradient of their
+// potential up to J8, at the poles too; zero coefficients pull nothing, exactly; a body inside the
+// radius feels the surface's field, one at the center nothing; and the even harmonics keep an
+// equatorial ring exactly in its plane, while an odd one doesn't.
+void test_oblateness(SimType simtype) {
+    constexpr double MASS = 6e24, RADIUS = 6.4e6, J2 = 1e-3;
+    constexpr double AXIS = 3.0 * RADIUS, ECCENTRICITY = 0.2, INCLINATION = 50.0;  // degrees
+    constexpr uint64_t STEPS_PER_ORBIT = 1000, ORBITS = 50;
+    const double mu = G * MASS;
+    const Vector pole = Vector(0.3, -0.2, 1.0).normalized();
+    const Vector x_axis = Vector(0.0, 0.0, 1.0).cross(pole).normalized();  // in the equator
+    const Vector y_axis = pole.cross(x_axis);
+    const Config::BodyData oblate{.radius_m = RADIUS, .relativistic = false, .zonal = {J2},
+            .pole = pole};
+
+    // From the apoapsis, with the node 30 degrees from the x axis and the periapsis 40 from it
+    const double i = INCLINATION * std::numbers::pi / 180.0;
+    const double node = 30.0 * std::numbers::pi / 180.0;
+    const double periapsis = 40.0 * std::numbers::pi / 180.0;
+    const Vector node_axis = std::cos(node) * x_axis + std::sin(node) * y_axis;
+    const Vector normal = std::cos(i) * pole - std::sin(i) * pole.cross(node_axis);
+    const Vector towards_periapsis = std::cos(periapsis) * node_axis
+                                     + std::sin(periapsis) * normal.cross(node_axis);
+    const double apoapsis = AXIS * (1.0 + ECCENTRICITY);
+    const double speed = std::sqrt(mu * (1.0 - ECCENTRICITY) / apoapsis);
+    const Bodies initial({"earth", "probe"}, {MASS, 0.0}, {{}, -apoapsis * towards_periapsis},
+            {{}, -speed * normal.cross(towards_periapsis)});
+    const double period = 2 * std::numbers::pi * std::sqrt(AXIS * AXIS * AXIS / mu);
+    const Config::Simulation cfg =
+            sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS);
+    Bodies newtonian = initial;
+    simulate(cfg, newtonian);
+    Bodies bodies = initial;
+    simulate(cfg, bodies, body_data(oblate));
+
+    const Orientation start = orientation(initial.pos(1), initial.vel(1), mu, pole, x_axis);
+    const Orientation without = orientation(newtonian.pos(1) - newtonian.pos(0),
+            newtonian.vel(1) - newtonian.vel(0), mu, pole, x_axis);
+    const Orientation end = orientation(bodies.pos(1) - bodies.pos(0),
+            bodies.vel(1) - bodies.vel(0), mu, pole, x_axis);
+    const double p = AXIS * (1.0 - ECCENTRICITY * ECCENTRICITY);
+    const double rate = 2 * std::numbers::pi * ORBITS * J2 * (RADIUS / p) * (RADIUS / p);
+    const double expected_node = -1.5 * rate * std::cos(i);
+    const double expected_periapsis = 0.75 * rate * (5 * std::cos(i) * std::cos(i) - 1);
+    const double node_change = std::remainder(end.node - without.node, 2 * std::numbers::pi);
+    const double periapsis_change =
+            std::remainder(end.periapsis - without.periapsis, 2 * std::numbers::pi);
+    fmt::println("In {} orbits: node {:.6g} rad, expected {:.6g} (ratio {:.6f}); periapsis {:.6g} "
+            "rad, expected {:.6g} (ratio {:.6f}); inclination {:.3g} rad", ORBITS, node_change,
+            expected_node, node_change / expected_node, periapsis_change, expected_periapsis,
+            periapsis_change / expected_periapsis, end.inclination - start.inclination);
+    CHECK(all_finite(bodies));
+    CHECK_NEAR(node_change, expected_node, 0.01 * std::abs(expected_node));
+    CHECK_NEAR(periapsis_change, expected_periapsis, 0.01 * std::abs(expected_periapsis));
+    CHECK_NEAR(end.inclination, start.inclination, 1e-3 * i);
+
+    // Up to J8, against the gradient of their potential, outside the radius and at the poles
+    ExtraForces::Source source{.index = 0, .mass = MASS, .inv_mass = 1.0 / MASS, .mu = mu,
+            .floor_sq = RADIUS * RADIUS, .inv_floor = 1.0 / RADIUS, .relativistic = false,
+            .degree = 8, .radius = RADIUS, .pole = {pole.x, pole.y, pole.z},
+            .zonal = {0.0, 0.0, 1.1e-3, -2.5e-6, -1.6e-6, -2.3e-7, 5.4e-7, -3.5e-7, 2e-7}};
+    std::mt19937_64 rng(9);
+    std::vector<Vector> points = {1.5 * RADIUS * pole, -2.0 * RADIUS * pole};
+    for (int k = 0; k < 20; k++) {
+        points.push_back(RADIUS * (1.0 + 4.0 * std::uniform_real_distribution(0.0, 1.0)(rng))
+                         * isotropic(rng));
+    }
+    double max_gradient_error = 0.0;
+    for (const Vector& point : points) {
+        const ExtraForces::Vec a = ExtraForces::zonal<8>({point.x, point.y, point.z}, source);
+        Vector gradient;
+        const double h = 1e-5 * point.length();
+        for (const Vector& axis : {Vector(1.0, 0.0, 0.0), Vector(0.0, 1.0, 0.0),
+                     Vector(0.0, 0.0, 1.0)}) {
+            gradient += axis
+                        * (zonal_potential(point + h * axis, source)
+                                  - zonal_potential(point - h * axis, source))
+                        / (2 * h);
+        }
+        max_gradient_error = std::max(max_gradient_error,
+                (Vector(a.x, a.y, a.z) + gradient).length() / gradient.length());
+    }
+    fmt::println("Largest error of the harmonics' pulls against their potential's gradient: {:.3g}",
+            max_gradient_error);
+    CHECK(max_gradient_error < 1e-7);
+    // Terms beyond a source's degree add exact zeros, so it can be summed to its own degree
+    source.degree = 2;
+    std::fill(source.zonal + 3, std::end(source.zonal), 0.0);
+    for (const Vector& point : points) {
+        const ExtraForces::Vec a8 = ExtraForces::zonal<8>({point.x, point.y, point.z}, source);
+        const ExtraForces::Vec a2 = ExtraForces::zonal<2>({point.x, point.y, point.z}, source);
+        CHECK(a8.x == a2.x && a8.y == a2.y && a8.z == a2.z);
+    }
+    Bodies zero = initial;
+    simulate(cfg, zero, body_data({.radius_m = RADIUS, .relativistic = false,
+                                .zonal = {0.0, 0.0, 0.0}, .pole = pole}));
+    CHECK(zero.pos(1) == newtonian.pos(1) && zero.vel(1) == newtonian.vel(1));
+
+    // Inside the radius, at its center and on its surface in the same direction, one microsecond
+    // step from rest, with an odd harmonic too, which pulls along the pole at the equator
+    const Vector direction = (Vector(1.0, 2.0, 0.0).normalized() + pole).normalized();
+    const Bodies probes({"earth", "center", "inside", "surface"}, {MASS, 0.0, 0.0, 0.0},
+            {{}, {}, 0.5 * RADIUS * direction, RADIUS * direction}, std::vector<Vector>(4));
+    const Config::Simulation step_cfg = sim_config(simtype, 1e-6, 1);
+    Bodies newtonian_probes = probes;
+    simulate(step_cfg, newtonian_probes);
+    Bodies oblate_probes = probes;
+    simulate(step_cfg, oblate_probes, body_data({.radius_m = RADIUS, .relativistic = false,
+                                              .zonal = {J2, -2.5e-6, -1.6e-6}, .pole = pole}));
+    const auto zonal_acc = [&](uint64_t i) {
+        return (oblate_probes.vel(i) - newtonian_probes.vel(i)) / step_cfg.timestep;
+    };
+    CHECK(all_finite(oblate_probes));
+    CHECK(zonal_acc(1) == Vector());
+    CHECK((zonal_acc(2) - zonal_acc(3)).length() < 1e-9 * zonal_acc(3).length());
+    CHECK(zonal_acc(3).length() > 1e-3 * mu / (RADIUS * RADIUS));
+
+    // A ring in the equatorial plane, its particles moving around in it, with a moon
+    const auto ring = [&](const std::vector<double>& zonal) {
+        std::uniform_real_distribution<double> uniform(0.0, 1.0);
+        std::mt19937_64 ring_rng(10);
+        std::vector<std::string> id = {"planet", "moon"};
+        std::vector<double> mass = {MASS, 1e-2 * MASS};
+        std::vector<Vector> pos = {{}, {8.0 * RADIUS, 0.0, 0.0}};
+        std::vector<Vector> vel = {{}, {0.0, std::sqrt(mu / (8.0 * RADIUS)), 0.0}};
+        for (int k = 0; k < 200; k++) {
+            const double radius = RADIUS * (1.5 + 3.5 * uniform(ring_rng));
+            const double phi = 2 * std::numbers::pi * uniform(ring_rng);
+            id.push_back("particle-" + std::to_string(k));
+            mass.push_back(0.0);
+            pos.emplace_back(radius * std::cos(phi), radius * std::sin(phi), 0.0);
+            vel.push_back(std::sqrt(mu / radius) * Vector(-std::sin(phi), std::cos(phi), 0.0));
+        }
+        Bodies bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel));
+        simulate(sim_config(simtype, 0.01 * period / STEPS_PER_ORBIT, 1000), bodies,
+                body_data({.radius_m = RADIUS, .relativistic = false, .zonal = zonal,
+                        .pole = Vector(0.0, 0.0, 1.0)}));
+        uint64_t off_plane = 0;
+        for (uint64_t k = 0; k < bodies.n; k++) {
+            off_plane += bodies.pos(k).z != 0.0 || bodies.vel(k).z != 0.0;
+        }
+        return off_plane;
+    };
+    const uint64_t off_plane_even = ring({J2, 0.0, -1.6e-6, 0.0, 5.4e-7});
+    const uint64_t off_plane_odd = ring({J2, -2.5e-6});
+    fmt::println("Bodies of the ring off its plane: {} with J2, J4 and J6, {} with J2 and J3",
+            off_plane_even, off_plane_odd);
+    CHECK(off_plane_even == 0);
+    CHECK(off_plane_odd > 0);
+}
+
+// A relativistic star of 10 solar masses, an oblate planet 1e9 m away with three moons, and 1000
+// asteroids of 1e18 to 1e20 kg around the star, every 5th massless, on two threads at theta = 0:
+// the extra forces' reactions keep the total momentum to rounding (1e-15 to 3e-15 of the momenta)
+void test_reactions(SimType simtype) {
+    constexpr double STAR = 10 * SOLAR_MASS, PLANET = 2e27, RADIUS = 7e7;
+    std::mt19937_64 rng(11);
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    const Vector planet_at(1e9, 0.0, 0.0);
+    const Vector planet_vel(0.0, std::sqrt(G * STAR / 1e9), 0.0);
+    std::vector<std::string> id = {"star", "planet"};
+    std::vector<double> mass = {STAR, PLANET};
+    std::vector<Vector> pos = {{}, planet_at};
+    std::vector<Vector> vel = {{}, planet_vel};
+    for (int k = 0; k < 3; k++) {
+        const Vector offset = RADIUS * (2.0 + 3.0 * k) * isotropic(rng);
+        id.push_back("moon-" + std::to_string(k));
+        mass.push_back(1e23);
+        pos.push_back(planet_at + offset);
+        vel.push_back(planet_vel
+                      + std::sqrt(G * PLANET / offset.length())
+                                * offset.cross(isotropic(rng)).normalized());
+    }
+    for (int k = 0; k < 1000; k++) {
+        const Vector at = 1e9 * (0.3 + 3.0 * uniform(rng)) * isotropic(rng);
+        id.push_back("asteroid-" + std::to_string(k));
+        mass.push_back(k % 5 == 0 ? 0.0 : 1e18 * std::pow(100.0, uniform(rng)));
+        pos.push_back(at);
+        vel.push_back(std::sqrt(G * STAR / at.length()) * at.cross(isotropic(rng)).normalized());
+    }
+    const Bodies initial(std::move(id), std::move(mass), std::move(pos), std::move(vel));
+    const auto momentum = [](const Bodies& bodies) {
+        Vector total;
+        double scale = 0.0;  // the sum of the momenta's sizes
+        for (uint64_t k = 0; k < bodies.n; k++) {
+            total += bodies.mass(k) * bodies.vel(k);
+            scale += bodies.mass(k) * bodies.vel(k).length();
+        }
+        return std::pair(total, scale);
+    };
+    Config::Simulation cfg = sim_config(simtype, 20.0, 200);
+    cfg.theta = 0.0;
+    cfg.threads = 2;
+    Bodies bodies = initial;
+    simulate(cfg, bodies,
+            {{.index = 0, .data = {.radius_m = 3e4, .relativistic = true, .zonal = {},
+                                  .pole = std::nullopt}},
+                    {.index = 1, .data = {.radius_m = RADIUS, .relativistic = false,
+                                         .zonal = {1.5e-2, 1e-4, -6e-4},
+                                         .pole = Vector(0.1, 0.4, 1.0)}}});
+    const auto [before, scale] = momentum(initial);
+    const double change = (momentum(bodies).first - before).length() / scale;
+    fmt::println("Momentum change: {:.3g} of the momenta", change);
+    CHECK(all_finite(bodies));
+    CHECK(change < 1e-14);
+}
 }  // namespace
 
 
@@ -445,12 +773,14 @@ int main(int argc, const char* argv[]) {
     const std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
             {"agreement", test_agreement}, {"pause", test_pause},
             {"degenerate", test_degenerate}, {"planar", test_planar},
-            {"accuracy", test_accuracy}, {"moons", test_moons}, {"particles", test_particles}};
+            {"accuracy", test_accuracy}, {"moons", test_moons}, {"particles", test_particles},
+            {"relativity", test_relativity}, {"oblateness", test_oblateness},
+            {"reactions", test_reactions}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc == 3 ? argv[2] : "";
     if (argc != 3 || !tests.contains(argv[1]) || !algorithm.parse_simtype()) {
-        fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles "
-                "<algorithm>", argv[0]);
+        fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles|"
+                "relativity|oblateness|reactions <algorithm>", argv[0]);
         return 2;
     }
     try {

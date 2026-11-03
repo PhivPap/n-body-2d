@@ -3,12 +3,14 @@
 #include <exception>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "Body/Body.hpp"
 #include "BufferedMeanCalculator/BufferedMeanCalculator.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "RLCaller/RLCaller.hpp"
+#include "Simulation/ExtraForces.hpp"
 #include "StopWatch/StopWatch.hpp"
 
 class Simulation {
@@ -22,7 +24,9 @@ public:
         double simulated_elapsed_s = 0;
     };
 
-    Simulation(const Config::Simulation& sim_cfg, Bodies& bodies);
+    // `body_data`: the entries of the config's Bodies section, by body index
+    Simulation(const Config::Simulation& sim_cfg, Bodies& bodies,
+            const std::vector<Config::IndexedBodyData>& body_data);
     virtual ~Simulation();
     State get_state();
     Stats get_stats();
@@ -40,10 +44,22 @@ protected:
     const Config::Simulation& sim_cfg;
     Bodies& bodies;
     const double epsilon_squared;
+    // The relativistic and oblate bodies that have a mass: the others' extra forces are 0
+    const std::vector<ExtraForces::Source> extra_sources;
 
     static double compute_plummer_softening(const Bodies& bodies, const Config::Simulation& sim_cfg,
             double max_samples = Constants::Simulation::MAX_PAIRWISE_SOFTENING_COMPUTATIONS);
     static double distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b);
+    // Sets acc[first..last - 1] to the extra forces' accelerations of those bodies, from their
+    // positions and velocities in `bodies` before the step changes them, and reactions[s] to the
+    // acceleration that they give extra_sources[s] in return. The velocities may lag the positions
+    // (velocity_lag): the relativistic terms bring them to the positions' time.
+    void extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
+            sf::Vector3<double>* reactions) const;
+    // Adds to the sources' accelerations the reactions of `slices` slices of the bodies, one
+    // after the other in `reactions`, each as extra_accelerations() gave them
+    void add_extra_reactions(sf::Vector3<double>* acc, const sf::Vector3<double>* reactions,
+            uint32_t slices) const;
 
     // Updates the velocities by the accelerations at the current positions times `kick`, then the
     // positions by the velocities times `drift`. Runs on the simulation thread that run() starts

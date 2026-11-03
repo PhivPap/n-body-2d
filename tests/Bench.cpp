@@ -30,15 +30,16 @@ constexpr double CALIBRATION_S = 0.2;
 // are those before it, to rounding
 constexpr double MAX_DISPLACEMENT_FRACTION = 1e-24;
 
-std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bodies) {
+std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data) {
     switch (cfg.simtype) {
     case SimType::ALL_PAIRS:
-        return std::make_unique<AllPairsSim>(cfg, bodies);
+        return std::make_unique<AllPairsSim>(cfg, bodies, body_data);
     case SimType::BARNES_HUT:
-        return std::make_unique<BarnesHut>(cfg, bodies);
+        return std::make_unique<BarnesHut>(cfg, bodies, body_data);
     case SimType::BARNES_HUT_GPU:
 #ifdef NBODY_CUDA
-        return std::make_unique<BarnesHutCuda>(cfg, bodies);
+        return std::make_unique<BarnesHutCuda>(cfg, bodies, body_data);
 #endif
         break;
     }
@@ -47,10 +48,11 @@ std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bo
 
 // Runs `iterations` steps of `bodies` as the app does, and returns the seconds from run() until
 // the simulation finished
-double simulate(const Config::Simulation& cfg, Bodies& bodies, uint64_t iterations) {
+double simulate(const Config::Simulation& cfg, Bodies& bodies, uint64_t iterations,
+        const std::vector<Config::IndexedBodyData>& body_data) {
     Config::Simulation run_cfg = cfg;
     run_cfg.iterations = iterations;
-    const std::unique_ptr<Simulation> sim = create_sim(run_cfg, bodies);
+    const std::unique_ptr<Simulation> sim = create_sim(run_cfg, bodies, body_data);
     const auto start = std::chrono::steady_clock::now();
     sim->run();
     while (!sim->is_finished()) {
@@ -63,9 +65,10 @@ double simulate(const Config::Simulation& cfg, Bodies& bodies, uint64_t iteratio
 }
 
 // Steps per second of `iterations` steps from the initial state
-double steps_per_s(const Config::Simulation& cfg, const Bodies& initial, uint64_t iterations) {
+double steps_per_s(const Config::Simulation& cfg, const Bodies& initial, uint64_t iterations,
+        const std::vector<Config::IndexedBodyData>& body_data) {
     Bodies bodies = initial;
-    return iterations / simulate(cfg, bodies, iterations);
+    return iterations / simulate(cfg, bodies, iterations, body_data);
 }
 
 // Every body's acceleration (m/s^2), from one step of `timestep` from rest: the velocity over the
@@ -77,7 +80,7 @@ std::vector<Vector> step_from_rest(const Config::Simulation& cfg, const Bodies& 
     step_cfg.timestep = timestep;
     Bodies bodies = initial;
     std::fill_n(bodies.vel_data(), bodies.n, Vector());
-    simulate(step_cfg, bodies, 1);
+    simulate(step_cfg, bodies, 1, {});
     std::vector<Vector> acc(bodies.n);
     for (uint64_t i = 0; i < bodies.n; i++) {
         acc[i] = bodies.vel(i) / timestep;
@@ -132,13 +135,14 @@ json inputs(const std::string& mode, const std::string& csv, const Bodies& bodie
 }
 
 // Steps per second, after a warm-up: `repeat` runs of about `seconds`, each from the CSV's state
-json measure_speed(const Config::Simulation& cfg, const Bodies& initial, double seconds,
-        double warmup_s, uint32_t repeat) {
+json measure_speed(const Config::Simulation& cfg, const Bodies& initial,
+        const std::vector<Config::IndexedBodyData>& body_data, double seconds, double warmup_s,
+        uint32_t repeat) {
     uint64_t iterations = 1;
     double elapsed;
     while (true) {
         Bodies bodies = initial;
-        elapsed = simulate(cfg, bodies, iterations);
+        elapsed = simulate(cfg, bodies, iterations, body_data);
         if (elapsed >= CALIBRATION_S) {
             break;
         }
@@ -146,12 +150,13 @@ json measure_speed(const Config::Simulation& cfg, const Bodies& initial, double 
     }
     const double estimate = iterations / elapsed;
     if (warmup_s > 0.0) {
-        steps_per_s(cfg, initial, std::max<uint64_t>(1, std::llround(estimate * warmup_s)));
+        steps_per_s(cfg, initial, std::max<uint64_t>(1, std::llround(estimate * warmup_s)),
+                body_data);
     }
     const uint64_t run_iterations = std::max<uint64_t>(1, std::llround(estimate * seconds));
     std::vector<double> runs;
     for (uint32_t r = 0; r < repeat; r++) {
-        runs.push_back(steps_per_s(cfg, initial, run_iterations));
+        runs.push_back(steps_per_s(cfg, initial, run_iterations, body_data));
     }
     return {{"timestep_s", cfg.timestep}, {"steps", run_iterations}, {"steps_per_s", runs},
             {"best_steps_per_s", *std::max_element(runs.begin(), runs.end())}};
@@ -241,6 +246,8 @@ int main(int argc, const char* argv[]) {
             .scan<'g', double>();
     speed.add_argument("--warmup").help("warm-up (s)").default_value(1.0).scan<'g', double>();
     speed.add_argument("--repeat").help("runs").default_value(3u).scan<'u', uint32_t>();
+    speed.add_argument("--bodies").help("config whose Bodies section the simulation takes: "
+                                        "radii, relativity, zonal harmonics and poles");
     argparse::ArgumentParser accuracy("accuracy");
     accuracy.add_description("Relative force errors against exact sums: median, 99th percentile, "
                              "and the RMS error over the RMS acceleration");
@@ -279,8 +286,13 @@ int main(int argc, const char* argv[]) {
         const Bodies initial = IO::parse_csv(csv, false);
         json result;
         if (&args == &speed) {
+            const auto bodies_config = args.present("--bodies");
+            const std::vector<Config::IndexedBodyData> body_data = bodies_config
+                    ? Config::index_body_data(Config::read_body_data(*bodies_config), initial)
+                    : std::vector<Config::IndexedBodyData>();
             result = inputs("speed", csv, initial, cfg);
-            result.update(measure_speed(cfg, initial, args.get<double>("--seconds"),
+            result["bodies"] = bodies_config ? json(*bodies_config) : json();
+            result.update(measure_speed(cfg, initial, body_data, args.get<double>("--seconds"),
                     args.get<double>("--warmup"), args.get<uint32_t>("--repeat")));
         }
         else {

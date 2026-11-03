@@ -11,12 +11,17 @@
 // made from `bodies` whenever the simulation runs, and `bodies` is updated after every step.
 class AllPairsSim : public Simulation {
 public:
-    AllPairsSim(const Config::Simulation& sim_cfg, Bodies& bodies);
+    AllPairsSim(const Config::Simulation& sim_cfg, Bodies& bodies,
+            const std::vector<Config::IndexedBodyData>& body_data);
     ~AllPairsSim() override;
 
 private:
     std::vector<double> x, y, z, vel_x, vel_y, vel_z, mass;
+    // The extra forces' accelerations of the bodies and reactions on their sources, if any
+    std::vector<sf::Vector3<double>> extra_acc, extra_reactions;
 
     void on_run() override;
     void step(double kick, double drift) override;
+    // Kicks the velocities by the extra forces' accelerations
+    void kick_extra(double kick);
 };

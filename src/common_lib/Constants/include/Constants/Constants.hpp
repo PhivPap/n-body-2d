@@ -17,6 +17,7 @@ namespace Constants {
 namespace Simulation {
 
 constexpr double G = 6.67430e-11;  // (m^3 * kg^-1 * s^-2)
+constexpr double SPEED_OF_LIGHT = 299'792'458.0;  // (m/s)
 // The zonal harmonics of an oblate body: J2 to J_ZONAL_DEGREE_MAX, each below 1 in magnitude
 constexpr uint32_t ZONAL_DEGREE_MAX = 8;
 constexpr double ZONAL_COEFFICIENT_MAX = 1.0;

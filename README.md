@@ -369,6 +369,8 @@ about. For example `{"Sun": {"relativistic": true}, "Jupiter": {"radius_m": 7149
 | `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body. Needs `radius_m` and `pole` |
 | `pole`         | The body's north pole (spin axis) in the universe's frame, `[x, y, z]` of any length but 0 |
 
+`"Barnes-Hut GPU"` doesn't simulate relativistic or oblate bodies yet: such configs fail to load.
+
 ## Universe files
 
 A universe is a CSV file with a header line, then one body per line:
@@ -386,6 +388,13 @@ and the S-stars from Earth.
 
 ## Good to know
 
+- **Physics.** Bodies are point masses pulling each other by Newton's law, moved by a
+  kick-drift-kick leapfrog. The `Bodies` section can make a body relativistic, which adds the
+  first post-Newtonian term of general relativity to its pull on every lighter body (Mercury's
+  perihelion advances by 43 arcseconds a century from it), or oblate, which adds its zonal
+  harmonics about its pole, which stays fixed. The other bodies pull it back, so momentum is
+  conserved. Each such body costs a pass over all the bodies in every step: with the Sun and six
+  oblate planets the Solar System runs at about half its speed.
 - **One timestep for everything.** Every body moves with the same fixed timestep, so the fastest
   orbit limits how large it can be (a few hundred steps per orbit). That's why each scenario stays
   at one scale: a planet with moons inside a galaxy would need billions of steps per galactic

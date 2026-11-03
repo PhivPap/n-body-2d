@@ -33,9 +33,12 @@ void kick_pairs(uint64_t n, const double* __restrict__ x, const double* __restri
 }  // namespace
 
 
-AllPairsSim::AllPairsSim(const Config::Simulation& sim_cfg, Bodies& bodies)
-        : Simulation(sim_cfg, bodies), x(bodies.n), y(bodies.n), z(bodies.n), vel_x(bodies.n),
-          vel_y(bodies.n), vel_z(bodies.n), mass(bodies.n) {}
+AllPairsSim::AllPairsSim(const Config::Simulation& sim_cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data)
+        : Simulation(sim_cfg, bodies, body_data), x(bodies.n), y(bodies.n), z(bodies.n),
+          vel_x(bodies.n), vel_y(bodies.n), vel_z(bodies.n), mass(bodies.n),
+          extra_acc(extra_sources.empty() ? 0 : bodies.n),
+          extra_reactions(extra_sources.size()) {}
 
 AllPairsSim::~AllPairsSim() {
     if (get_state() == State::RUNNING) {
@@ -56,6 +59,9 @@ void AllPairsSim::on_run() {
 }
 
 void AllPairsSim::step(double kick, double drift) {
+    if (!extra_sources.empty()) {
+        kick_extra(kick);
+    }
     kick_pairs(bodies.n, x.data(), y.data(), z.data(), mass.data(), vel_x.data(), vel_y.data(),
             vel_z.data(), epsilon_squared, kick);
     for (uint64_t i = 0; i < bodies.n; i++) {
@@ -64,5 +70,17 @@ void AllPairsSim::step(double kick, double drift) {
         z[i] += vel_z[i] * drift;
         bodies.pos(i) = {x[i], y[i], z[i]};
         bodies.vel(i) = {vel_x[i], vel_y[i], vel_z[i]};
+    }
+}
+
+// The extra forces come from `bodies`, which holds the arrays' positions and velocities until the
+// step has kicked and drifted them
+void AllPairsSim::kick_extra(double kick) {
+    extra_accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
+    add_extra_reactions(extra_acc.data(), extra_reactions.data(), 1);
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        vel_x[i] += extra_acc[i].x * kick;
+        vel_y[i] += extra_acc[i].y * kick;
+        vel_z[i] += extra_acc[i].z * kick;
     }
 }

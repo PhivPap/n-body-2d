@@ -1,5 +1,6 @@
 #include "Simulation/Simulation.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <random>
 #include <stack>
@@ -9,11 +10,111 @@
 #include "Logger/Logger.hpp"
 
 
-Simulation::Simulation(const Config::Simulation& sim_cfg, Bodies& bodies)
+namespace {
+using ExtraForces::Source;
+using ExtraForces::Vec;
+
+Vec to_vec(const sf::Vector3<double>& v) {
+    return {v.x, v.y, v.z};
+}
+
+// The relativistic and oblate bodies of `body_data` that have a mass, each oblate one up to its
+// highest nonzero harmonic
+std::vector<Source> extra_force_sources(const std::vector<Config::IndexedBodyData>& body_data,
+        const Bodies& bodies, double epsilon_squared) {
+    std::vector<Source> sources;
+    for (const auto& [index, data] : body_data) {
+        uint32_t degree = 0;
+        for (size_t k = 0; k < data.zonal.size(); k++) {
+            degree = data.zonal[k] != 0.0 ? static_cast<uint32_t>(k) + 2 : degree;
+        }
+        const double mass = bodies.mass(index);
+        if (!(data.relativistic || degree > 0) || mass == 0.0) {
+            continue;
+        }
+        const double radius = data.radius_m.value_or(0.0);
+        const double floor_sq = std::max(radius * radius, epsilon_squared);
+        Source source{.index = index, .mass = mass, .inv_mass = 1.0 / mass,
+                .mu = Constants::Simulation::G * mass, .floor_sq = floor_sq,
+                .inv_floor = 1.0 / std::sqrt(floor_sq), .relativistic = data.relativistic,
+                .degree = degree, .radius = radius,
+                .pole = to_vec(data.pole.value_or(sf::Vector3<double>())), .zonal = {}};
+        std::copy_n(data.zonal.begin(), degree > 0 ? degree - 1 : 0, source.zonal + 2);
+        sources.push_back(source);
+    }
+    if (!sources.empty()) {
+        Log::info("Extra forces: {} relativistic and {} oblate bodies",
+                std::count_if(sources.begin(), sources.end(),
+                        [](const Source& source) { return source.relativistic; }),
+                std::count_if(sources.begin(), sources.end(),
+                        [](const Source& source) { return source.degree > 0; }));
+    }
+    return sources;
+}
+
+// Adds the 1PN pull of a relativistic source on the strictly lighter bodies first..last - 1 to
+// their accelerations, and returns their pull on it. The source is a copy, which the stores to the
+// accelerations can't alias: its fields stay in registers, and the loop vectorizes.
+Vec add_relativity(const Source source, const Bodies& bodies, uint64_t first, uint64_t last,
+        double lag, sf::Vector3<double>* acc) {
+    const sf::Vector3<double>* const pos = bodies.pos_data();
+    const sf::Vector3<double>* const vel = bodies.vel_data();
+    const double* const mass = bodies.mass_data();
+    const Vec at = to_vec(pos[source.index]), moving = to_vec(vel[source.index]);
+    double sum_x = 0.0, sum_y = 0.0, sum_z = 0.0;  // of m a
+    for (uint64_t i = first; i < last; i++) {
+        const Vec a = ExtraForces::relativity(to_vec(pos[i]) - at, to_vec(vel[i]) - moving, lag,
+                source.mu, source.mu + Constants::Simulation::G * mass[i], source.floor_sq);
+        const double lighter = mass[i] < source.mass ? 1.0 : 0.0;
+        acc[i] += sf::Vector3<double>(a.x, a.y, a.z) * lighter;
+        sum_x += mass[i] * lighter * a.x;
+        sum_y += mass[i] * lighter * a.y;
+        sum_z += mass[i] * lighter * a.z;
+    }
+    return -source.inv_mass * Vec{sum_x, sum_y, sum_z};
+}
+
+// Adds the pull of an oblate source's harmonics up to J_DEGREE on the bodies first..last - 1 to
+// their accelerations, and returns their pull on it. The source is a copy, as in add_relativity().
+template <uint32_t DEGREE>
+Vec add_zonal(const Source source, const Bodies& bodies, uint64_t first, uint64_t last,
+        sf::Vector3<double>* acc) {
+    const sf::Vector3<double>* const pos = bodies.pos_data();
+    const double* const mass = bodies.mass_data();
+    const Vec at = to_vec(pos[source.index]);
+    double sum_x = 0.0, sum_y = 0.0, sum_z = 0.0;  // of m a
+    for (uint64_t i = first; i < last; i++) {
+        const Vec a = ExtraForces::zonal<DEGREE>(to_vec(pos[i]) - at, source);
+        acc[i] += sf::Vector3<double>(a.x, a.y, a.z);
+        sum_x += mass[i] * a.x;
+        sum_y += mass[i] * a.y;
+        sum_z += mass[i] * a.z;
+    }
+    return -source.inv_mass * Vec{sum_x, sum_y, sum_z};
+}
+
+// add_zonal() for the source's degree: a loop of its own for each, with the recursion unrolled,
+// which vectorizes
+template <uint32_t DEGREE = Constants::Simulation::ZONAL_DEGREE_MAX>
+Vec add_zonal_to_degree(const Source& source, const Bodies& bodies, uint64_t first, uint64_t last,
+        sf::Vector3<double>* acc) {
+    if constexpr (DEGREE > 2) {
+        if (source.degree < DEGREE) {
+            return add_zonal_to_degree<DEGREE - 1>(source, bodies, first, last, acc);
+        }
+    }
+    return add_zonal<DEGREE>(source, bodies, first, last, acc);
+}
+}  // namespace
+
+
+Simulation::Simulation(const Config::Simulation& sim_cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data)
         : sim_cfg(sim_cfg), bodies(bodies),
           epsilon_squared(std::max(
                   std::pow(compute_plummer_softening(bodies, sim_cfg), 2),
                   Constants::Simulation::MIN_EPSILON_SQUARED)),
+          extra_sources(extra_force_sources(body_data, bodies, epsilon_squared)),
           requested_timestep(sim_cfg.timestep), timestep(sim_cfg.timestep) {}
 
 Simulation::~Simulation() {
@@ -169,6 +270,31 @@ double Simulation::compute_plummer_softening(const Bodies& bodies,
 double Simulation::distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b) {
     const sf::Vector3<double> diff = pos_a - pos_b;
     return std::sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
+}
+
+void Simulation::extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
+        sf::Vector3<double>* reactions) const {
+    std::fill(acc + first, acc + last, sf::Vector3<double>());
+    for (size_t s = 0; s < extra_sources.size(); s++) {
+        const Source& source = extra_sources[s];
+        Vec reaction{};
+        if (source.relativistic) {
+            reaction = reaction + add_relativity(source, bodies, first, last, velocity_lag, acc);
+        }
+        if (source.degree > 0) {
+            reaction = reaction + add_zonal_to_degree(source, bodies, first, last, acc);
+        }
+        reactions[s] = {reaction.x, reaction.y, reaction.z};
+    }
+}
+
+void Simulation::add_extra_reactions(sf::Vector3<double>* acc,
+        const sf::Vector3<double>* reactions, uint32_t slices) const {
+    for (uint32_t slice = 0; slice < slices; slice++) {
+        for (size_t s = 0; s < extra_sources.size(); s++) {
+            acc[extra_sources[s].index] += reactions[slice * extra_sources.size() + s];
+        }
+    }
 }
 
 void Simulation::update_stats() {
