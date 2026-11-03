@@ -7,7 +7,8 @@
 
 // The formulas are compiled for the host and, by nvcc, for the device too: everything here is
 // inline, in double precision, and uses only the C math functions that both have (sqrt, fmin,
-// fmax), unqualified as CUDA's are
+// fmax), unqualified as CUDA's are. Constant divisors are written as factors: nvcc keeps a double
+// division (fast math only changes floats), which costs the GPU 7 more fused multiply-adds.
 #ifdef __CUDACC__
 #define EXTRA_FORCES_HOST_DEVICE __host__ __device__
 #else
@@ -39,6 +40,15 @@ EXTRA_FORCES_HOST_DEVICE inline double dot(const Vec& a, const Vec& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
+// 1 / sqrt(x), on the device by CUDA's rsqrt (within an ulp), without the division
+EXTRA_FORCES_HOST_DEVICE inline double inv_sqrt(double x) {
+#ifdef __CUDA_ARCH__
+    return rsqrt(x);
+#else
+    return 1.0 / sqrt(x);
+#endif
+}
+
 // A body whose field is more than a point mass's: relativistic (its 1PN field acts on every
 // strictly lighter body), oblate (its zonal harmonics act on every other body), or both. A body
 // of mass m that gets an acceleration a from it pulls it back by -(m / mass) a.
@@ -68,12 +78,12 @@ struct Source {
 // e 0.8), about 1e-7 for Mercury.
 EXTRA_FORCES_HOST_DEVICE inline Vec relativity(const Vec& r, const Vec& lagged_v, double lag,
         double mu, double mu_pair, double floor_sq) {
-    constexpr double C_SQ = Constants::Simulation::SPEED_OF_LIGHT
-                            * Constants::Simulation::SPEED_OF_LIGHT;
-    const double inv_rho = 1.0 / sqrt(fmax(dot(r, r), floor_sq));
+    constexpr double C = Constants::Simulation::SPEED_OF_LIGHT;
+    constexpr double INV_C_SQ = 1.0 / (C * C);
+    const double inv_rho = inv_sqrt(fmax(dot(r, r), floor_sq));
     const double inv_rho_cubed = inv_rho * inv_rho * inv_rho;
     const Vec v = lagged_v - (lag * mu_pair * inv_rho_cubed) * r;
-    return (mu * inv_rho_cubed / C_SQ)
+    return (mu * inv_rho_cubed * INV_C_SQ)
            * ((4.0 * mu * inv_rho - dot(v, v)) * r + (4.0 * dot(r, v)) * v);
 }
 
@@ -91,7 +101,7 @@ EXTRA_FORCES_HOST_DEVICE inline Vec zonal(const Vec& r, const Source& source) {
     static_assert(DEGREE >= 2 && DEGREE <= Constants::Simulation::ZONAL_DEGREE_MAX);
     const double dist_sq = dot(r, r);
     // r_hat is 0 at the center
-    const double inv_dist = 1.0 / sqrt(fmax(dist_sq, Constants::Simulation::MIN_EPSILON_SQUARED));
+    const double inv_dist = inv_sqrt(fmax(dist_sq, Constants::Simulation::MIN_EPSILON_SQUARED));
     const double inv_rho = fmin(inv_dist, source.inv_floor);
     const Vec r_hat = inv_dist * r;
     const double s = dot(r_hat, source.pole);
@@ -102,7 +112,7 @@ EXTRA_FORCES_HOST_DEVICE inline Vec zonal(const Vec& r, const Source& source) {
     double along_pole = 0.0, along_r = 0.0;
     for (uint32_t n = 1; n < DEGREE; n++) {  // unrolled: DEGREE is a constant
         const double k = n;
-        const double p_next = ((2.0 * k + 1.0) * s * p - k * p_prev) / (k + 1.0);
+        const double p_next = ((2.0 * k + 1.0) * s * p - k * p_prev) * (1.0 / (k + 1.0));
         const double dp_next = dp_prev + (2.0 * k + 1.0) * p;
         q_n *= q;
         const double j = source.zonal[n + 1] * q_n;

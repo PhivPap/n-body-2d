@@ -11,8 +11,6 @@ BarnesHutCuda::BarnesHutCuda(const Config::Simulation& sim_cfg, Bodies& bodies,
     // The tree refers to bodies by 32-bit signed indices
     if (bodies.n > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
         throw std::runtime_error("Too many bodies for Barnes-Hut GPU");
-    if (!extra_sources.empty())
-        throw std::runtime_error("Barnes-Hut GPU doesn't simulate relativistic or oblate bodies");
     try {
         init_device_resources();
     }

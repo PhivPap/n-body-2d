@@ -57,14 +57,15 @@ another build type, e.g. `-DCMAKE_BUILD_TYPE=Debug`.
 ### Tests
 
 ```sh
-ctest --test-dir build --output-on-failure   # after building, ~10 s
+ctest --test-dir build --output-on-failure   # after building, ~20 s
 ```
 
 The tests check config parsing, CSV files, and the physics of every algorithm: an inclined circular
 orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match All Pairs and at
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, massless particles among planets, moons and asteroids feel all their pulls, and massless,
-coincident, collinear or coplanar bodies are handled. They also check the
+coincident, collinear or coplanar bodies are handled. Relativity and oblateness turn orbits at the
+rates theory gives, and their reactions conserve momentum. They also check the
 viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
 cursor in place), orbital elements (in 3D, and against the elements the generator gives the
 Solar System), orbits traced through perspective and orthographic views, named bodies and labels,
@@ -369,8 +370,6 @@ about. For example `{"Sun": {"relativistic": true}, "Jupiter": {"radius_m": 7149
 | `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body. Needs `radius_m` and `pole` |
 | `pole`         | The body's north pole (spin axis) in the universe's frame, `[x, y, z]` of any length but 0 |
 
-`"Barnes-Hut GPU"` doesn't simulate relativistic or oblate bodies yet: such configs fail to load.
-
 ## Universe files
 
 A universe is a CSV file with a header line, then one body per line:
@@ -393,8 +392,10 @@ and the S-stars from Earth.
   first post-Newtonian term of general relativity to its pull on every lighter body (Mercury's
   perihelion advances by 43 arcseconds a century from it), or oblate, which adds its zonal
   harmonics about its pole, which stays fixed. The other bodies pull it back, so momentum is
-  conserved. Each such body costs a pass over all the bodies in every step: with the Sun and six
-  oblate planets the Solar System runs at about half its speed.
+  conserved. Each such body costs a pass over all the bodies in every step, on every algorithm:
+  with the Sun and six oblate planets the Solar System runs at about half its speed, and on the
+  GPU, which computes these forces in double precision too, Saturn's harmonics slow its rings to
+  0.77x and a relativistic body among a million to 0.93x.
 - **One timestep for everything.** Every body moves with the same fixed timestep, so the fastest
   orbit limits how large it can be (a few hundred steps per orbit). That's why each scenario stays
   at one scale: a planet with moons inside a galaxy would need billions of steps per galactic

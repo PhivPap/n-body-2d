@@ -248,17 +248,8 @@ bool Config::validate() {
     const bool sim_cfg_ok = sim.validate();
     const bool graphics_cfg_ok = graphics.validate();
     bool body_data_ok = true;
-    std::string extra_force_ids;  // of the relativistic and oblate bodies
     for (auto& [id, data] : body_data) {
         body_data_ok &= data.validate(id);
-        if (data.relativistic || !data.zonal.empty()) {
-            extra_force_ids += fmt::format("{}`{}`", extra_force_ids.empty() ? "" : ", ", id);
-        }
-    }
-    if (sim.simtype == Simulation::SimType::BARNES_HUT_GPU && !extra_force_ids.empty()) {
-        body_data_ok = false;
-        Log::error("Config::Bodies: `{}` doesn't simulate relativistic or oblate bodies ({})",
-                sim.simtype_str, extra_force_ids);
     }
 
     Log::info("IO Configuration: {}", symbol(io_cfg_ok));

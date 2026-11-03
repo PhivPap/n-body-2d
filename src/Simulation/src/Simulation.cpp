@@ -272,6 +272,10 @@ double Simulation::distance(const sf::Vector3<double>& pos_a, const sf::Vector3<
     return std::sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
 }
 
+double Simulation::get_velocity_lag() const {
+    return velocity_lag;
+}
+
 void Simulation::extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
         sf::Vector3<double>* reactions) const {
     std::fill(acc + first, acc + last, sf::Vector3<double>());

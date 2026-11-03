@@ -145,6 +145,44 @@ Bodies moon_system(uint64_t seed, uint32_t particles = 0) {
     return Bodies(std::move(id), std::move(mass), std::move(pos), std::vector<Vector>(n));
 }
 
+// A relativistic star of 10 solar masses, an oblate planet 1e9 m away with three moons, and 1000
+// asteroids of 1e18 to 1e20 kg around the star, every 5th massless, with the Bodies section's
+// entries of the star and the planet: the 1PN term changes the asteroids' pulls by up to 1e-4, the
+// harmonics the moons' by up to 4e-3
+std::pair<Bodies, std::vector<Config::IndexedBodyData>> extra_force_system() {
+    constexpr double STAR = 10 * SOLAR_MASS, PLANET = 2e27, RADIUS = 7e7;
+    std::mt19937_64 rng(11);
+    std::uniform_real_distribution<double> uniform(0.0, 1.0);
+    const Vector planet_at(1e9, 0.0, 0.0);
+    const Vector planet_vel(0.0, std::sqrt(G * STAR / 1e9), 0.0);
+    std::vector<std::string> id = {"star", "planet"};
+    std::vector<double> mass = {STAR, PLANET};
+    std::vector<Vector> pos = {{}, planet_at};
+    std::vector<Vector> vel = {{}, planet_vel};
+    for (int k = 0; k < 3; k++) {
+        const Vector offset = RADIUS * (2.0 + 3.0 * k) * isotropic(rng);
+        id.push_back("moon-" + std::to_string(k));
+        mass.push_back(1e23);
+        pos.push_back(planet_at + offset);
+        vel.push_back(planet_vel
+                      + std::sqrt(G * PLANET / offset.length())
+                                * offset.cross(isotropic(rng)).normalized());
+    }
+    for (int k = 0; k < 1000; k++) {
+        const Vector at = 1e9 * (0.3 + 3.0 * uniform(rng)) * isotropic(rng);
+        id.push_back("asteroid-" + std::to_string(k));
+        mass.push_back(k % 5 == 0 ? 0.0 : 1e18 * std::pow(100.0, uniform(rng)));
+        pos.push_back(at);
+        vel.push_back(std::sqrt(G * STAR / at.length()) * at.cross(isotropic(rng)).normalized());
+    }
+    return {Bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel)),
+            {{.index = 0, .data = {.radius_m = 3e4, .relativistic = true, .zonal = {},
+                                  .pole = std::nullopt}},
+                    {.index = 1, .data = {.radius_m = RADIUS, .relativistic = false,
+                                         .zonal = {1.5e-2, 1e-4, -6e-4},
+                                         .pole = Vector(0.1, 0.4, 1.0)}}}};
+}
+
 bool all_finite(const Bodies& bodies) {
     for (uint64_t i = 0; i < bodies.n; i++) {
         if (!std::isfinite(bodies.pos(i).x) || !std::isfinite(bodies.pos(i).y)
@@ -220,28 +258,41 @@ void test_orbit(SimType simtype) {
     CHECK_NEAR(bodies.pos(0).x, distance, 1e-9 * distance);
 }
 
-// With theta = 0 the trees open every node, so they sum the same pulls as All Pairs
+// With theta = 0 the trees open every node, so they sum the same pulls as All Pairs, and the extra
+// forces are the same on every backend
 void test_agreement(SimType simtype) {
-    const Bodies initial = random_bodies(1000, 1);
-    Config::Simulation reference_cfg = sim_config(SimType::ALL_PAIRS, TIMESTEP, 20);
-    reference_cfg.theta = 0.0;
-    reference_cfg.softening_length_m = SOFTENING;
-    Bodies reference = initial;
-    simulate(reference_cfg, reference);
-    Config::Simulation cfg = reference_cfg;
-    cfg.simtype = simtype;
-    cfg.threads = 2;
-    Bodies bodies = initial;
-    simulate(cfg, bodies);
-
-    const double difference = relative_difference(initial, reference, bodies);
-    // The CPU tree only differs by rounding (1e-13). The GPU tree sums single precision forces,
-    // between positions relative to its groups' first bodies: it differs by 6e-7, while theta = 0.1
-    // already makes 1.6e-5.
-    const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-6 : 1e-9;
-    fmt::println("Difference to All Pairs: {:.3g} (tolerance {:g})", difference, tolerance);
-    CHECK(all_finite(bodies));
-    CHECK(difference < tolerance);
+    // Of a run from `initial` to All Pairs'
+    const auto difference = [simtype](const Bodies& initial, Config::Simulation reference_cfg,
+            const std::vector<Config::IndexedBodyData>& body_data) {
+        reference_cfg.theta = 0.0;
+        Bodies reference = initial;
+        simulate(reference_cfg, reference, body_data);
+        Config::Simulation cfg = reference_cfg;
+        cfg.simtype = simtype;
+        cfg.threads = 2;
+        Bodies bodies = initial;
+        simulate(cfg, bodies, body_data);
+        CHECK(all_finite(bodies));
+        return relative_difference(initial, reference, bodies);
+    };
+    Config::Simulation cfg = sim_config(SimType::ALL_PAIRS, TIMESTEP, 20);
+    cfg.softening_length_m = SOFTENING;
+    const double newtonian = difference(random_bodies(1000, 1), cfg, {});
+    const auto [system, body_data] = extra_force_system();
+    const double extra = difference(system, sim_config(SimType::ALL_PAIRS, 20.0, 200), body_data);
+    // The CPU tree only differs by rounding (1e-13, 7e-13 with extra forces). The GPU tree sums
+    // single precision forces, between positions relative to its groups' first bodies: it differs
+    // by 6e-7, while theta = 0.1 already makes 1.6e-5, and by 4.4e-6 with extra forces, 4.9e-6
+    // without them: the asteroids closest to the star go round it 4 times, at 45 steps an orbit,
+    // and fall behind or ahead. Without the extra forces it differs by 4e-3, with the 1PN term's
+    // velocities lagging by 7e-3, without the reactions by 3e-4, and with J2 alone by 1.8e-5.
+    const bool gpu = simtype == SimType::BARNES_HUT_GPU;
+    const double tolerance = gpu ? 1e-6 : 1e-9;
+    const double extra_tolerance = gpu ? 1e-5 : 1e-9;
+    fmt::println("Difference to All Pairs: {:.3g} (tolerance {:g}), {:.3g} with extra forces "
+            "(tolerance {:g})", newtonian, tolerance, extra, extra_tolerance);
+    CHECK(newtonian < tolerance);
+    CHECK(extra < extra_tolerance);
 }
 
 // Pausing brings the velocities in sync with half a kick and resuming starts with the other half,
@@ -458,8 +509,9 @@ Vector eccentricity_vector(const Vector& r, const Vector& v, double mu) {
 
 // A massless probe on an orbit of eccentricity 0.8 around a relativistic black hole of 4 million
 // solar masses, 1,000 AU across (S2's around Sagittarius A*), inclined by 30 degrees, at 4,000
-// steps an orbit from the apoapsis. Against the same Newtonian run, its periapsis precesses by
-// 6 pi mu / (c^2 a (1 - e^2)) an orbit (2.1e-3 rad; measured 4e-4 more), and it keeps its 1PN
+// steps an orbit from the apoapsis, both moving along at 3,700 km/s (the 1PN term takes the
+// probe's velocity relative to the hole). Against the same Newtonian run, its periapsis precesses
+// by 6 pi mu / (c^2 a (1 - e^2)) an orbit (2.1e-3 rad; measured 4e-4 more), and it keeps its 1PN
 // energy, v^2/2 - mu/r + (3/8 v^4 + 3/2 mu v^2 / r + 1/2 mu^2 / r^2) / c^2: in 20 orbits it changes
 // by 0.11 of its 1PN terms (a drift in proportion to the timestep and to mu / (c^2 a), left by
 // synchronizing the velocity by the Newtonian pull alone), while velocities half a step behind the
@@ -473,9 +525,11 @@ void test_relativity(SimType simtype) {
     const double period = 2 * std::numbers::pi * std::sqrt(AXIS * AXIS * AXIS / mu);
     const double apoapsis = AXIS * (1.0 + ECCENTRICITY);
     const double speed = std::sqrt(mu * (1.0 - ECCENTRICITY) / apoapsis);
+    const Vector along(2e6, -3e6, 1e6);  // m/s
     const Bodies initial({"hole", "probe"}, {MASS, 0.0}, {{0.0, 0.0, 0.0}, {apoapsis, 0.0, 0.0}},
-            {{0.0, 0.0, 0.0},
-                    {0.0, speed * std::cos(INCLINATION), speed * std::sin(INCLINATION)}});
+            {along,
+                    along + Vector(0.0, speed * std::cos(INCLINATION),
+                                    speed * std::sin(INCLINATION))});
     const Config::Simulation cfg =
             sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS);
     Bodies newtonian = initial;
@@ -508,8 +562,8 @@ void test_relativity(SimType simtype) {
     CHECK_NEAR(precession, expected, 0.01 * expected);
     CHECK(energy_change < 0.5);
     // The forces lie in the orbit's plane
-    CHECK_NEAR(r.cross(v).normalized().dot(initial.pos(1).cross(initial.vel(1)).normalized()), 1.0,
-            1e-12);
+    const auto [r_start, v_start] = relative(initial);
+    CHECK_NEAR(r.cross(v).normalized().dot(r_start.cross(v_start).normalized()), 1.0, 1e-12);
 
     // A binary of two relativistic stars of a solar mass is Newtonian
     const Bodies binary({"a", "b"}, {SOLAR_MASS, SOLAR_MASS}, {{-1e9, 0.0, 0.0}, {1e9, 0.0, 0.0}},
@@ -709,36 +763,15 @@ void test_oblateness(SimType simtype) {
     CHECK(off_plane_odd > 0);
 }
 
-// A relativistic star of 10 solar masses, an oblate planet 1e9 m away with three moons, and 1000
-// asteroids of 1e18 to 1e20 kg around the star, every 5th massless, on two threads at theta = 0:
-// the extra forces' reactions keep the total momentum to rounding (1e-15 to 3e-15 of the momenta)
+// The reactions of the extra forces keep the total momentum to rounding (1e-15 to 3e-15 of the
+// momenta on the CPU) in extra_force_system(), on two threads at theta = 0. The GPU's single
+// precision Newtonian pulls change it by 1.2e-7 there, so it is checked by the extra forces' kicks
+// alone too: one step of a microsecond from rest with them and one without differ by those kicks
+// only, the step moving no body far enough to change its Newtonian pulls. Their momentum is zero
+// to rounding, 2e-12 of their sizes, on every backend (on the GPU, reactions weighed by its single
+// precision masses made 6e-9).
 void test_reactions(SimType simtype) {
-    constexpr double STAR = 10 * SOLAR_MASS, PLANET = 2e27, RADIUS = 7e7;
-    std::mt19937_64 rng(11);
-    std::uniform_real_distribution<double> uniform(0.0, 1.0);
-    const Vector planet_at(1e9, 0.0, 0.0);
-    const Vector planet_vel(0.0, std::sqrt(G * STAR / 1e9), 0.0);
-    std::vector<std::string> id = {"star", "planet"};
-    std::vector<double> mass = {STAR, PLANET};
-    std::vector<Vector> pos = {{}, planet_at};
-    std::vector<Vector> vel = {{}, planet_vel};
-    for (int k = 0; k < 3; k++) {
-        const Vector offset = RADIUS * (2.0 + 3.0 * k) * isotropic(rng);
-        id.push_back("moon-" + std::to_string(k));
-        mass.push_back(1e23);
-        pos.push_back(planet_at + offset);
-        vel.push_back(planet_vel
-                      + std::sqrt(G * PLANET / offset.length())
-                                * offset.cross(isotropic(rng)).normalized());
-    }
-    for (int k = 0; k < 1000; k++) {
-        const Vector at = 1e9 * (0.3 + 3.0 * uniform(rng)) * isotropic(rng);
-        id.push_back("asteroid-" + std::to_string(k));
-        mass.push_back(k % 5 == 0 ? 0.0 : 1e18 * std::pow(100.0, uniform(rng)));
-        pos.push_back(at);
-        vel.push_back(std::sqrt(G * STAR / at.length()) * at.cross(isotropic(rng)).normalized());
-    }
-    const Bodies initial(std::move(id), std::move(mass), std::move(pos), std::move(vel));
+    const auto [initial, body_data] = extra_force_system();
     const auto momentum = [](const Bodies& bodies) {
         Vector total;
         double scale = 0.0;  // the sum of the momenta's sizes
@@ -752,17 +785,37 @@ void test_reactions(SimType simtype) {
     cfg.theta = 0.0;
     cfg.threads = 2;
     Bodies bodies = initial;
-    simulate(cfg, bodies,
-            {{.index = 0, .data = {.radius_m = 3e4, .relativistic = true, .zonal = {},
-                                  .pole = std::nullopt}},
-                    {.index = 1, .data = {.radius_m = RADIUS, .relativistic = false,
-                                         .zonal = {1.5e-2, 1e-4, -6e-4},
-                                         .pole = Vector(0.1, 0.4, 1.0)}}});
+    simulate(cfg, bodies, body_data);
     const auto [before, scale] = momentum(initial);
     const double change = (momentum(bodies).first - before).length() / scale;
-    fmt::println("Momentum change: {:.3g} of the momenta", change);
+
+    Bodies at_rest = initial;
+    for (uint64_t k = 0; k < at_rest.n; k++) {
+        at_rest.vel(k) = Vector();
+    }
+    Config::Simulation step_cfg = cfg;
+    step_cfg.timestep = 1e-6;
+    step_cfg.iterations = 1;
+    Bodies newtonian = at_rest;
+    simulate(step_cfg, newtonian);
+    Bodies extra = at_rest;
+    simulate(step_cfg, extra, body_data);
+    Vector kicks;
+    double kicks_scale = 0.0;
+    for (uint64_t k = 0; k < at_rest.n; k++) {
+        const Vector kick = at_rest.mass(k) * (extra.vel(k) - newtonian.vel(k));
+        kicks += kick;
+        kicks_scale += kick.length();
+    }
+    const double kicks_change = kicks.length() / kicks_scale;
+
+    // Without the reactions 2e-4 and 1
+    const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-6 : 1e-14;
+    fmt::println("Momentum change: {:.3g} of the momenta (tolerance {:g}); the extra forces' "
+            "kicks' momentum: {:.3g} of their sizes", change, tolerance, kicks_change);
     CHECK(all_finite(bodies));
-    CHECK(change < 1e-14);
+    CHECK(change < tolerance);
+    CHECK(kicks_change < 1e-10);
 }
 }  // namespace
 

@@ -197,13 +197,12 @@ void test_algorithm_case(const fs::path& dir) {
     CHECK(cfg.sim.simtype_str == "Barnes-Hut");
     CHECK(parse(dir, with("/Simulation/algorithm", "all pairs")).sim.simtype
             == SimType::ALL_PAIRS);
-    // Without relativistic and oblate bodies, which the GPU doesn't simulate yet
-    json gpu = with("/Simulation/algorithm", "BARNES-HUT GPU");
-    gpu["Bodies"] = json::object();
+    // With valid_config()'s relativistic and oblate bodies
 #ifdef NBODY_CUDA
-    CHECK(parse(dir, gpu).sim.simtype == SimType::BARNES_HUT_GPU);
+    CHECK(parse(dir, with("/Simulation/algorithm", "BARNES-HUT GPU")).sim.simtype
+            == SimType::BARNES_HUT_GPU);
 #else
-    CHECK_THROWS(parse(dir, gpu));
+    CHECK_THROWS(parse(dir, with("/Simulation/algorithm", "BARNES-HUT GPU")));
 #endif
 }
 
@@ -316,13 +315,6 @@ void test_invalid(const fs::path& dir) {
                  json::array({1.0, 2.0, 3.0, 4.0}), json("north")}) {
         CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/pole", pole)));
     }
-#ifdef NBODY_CUDA
-    // Not yet on the GPU: relativistic and oblate bodies, but radii and poles are
-    CHECK_THROWS(parse(dir, with("/Simulation/algorithm", "Barnes-Hut GPU")));
-    json gpu = with("/Simulation/algorithm", "Barnes-Hut GPU");
-    gpu["Bodies"] = json::parse(R"({"Sun": {"radius_m": 7e8, "pole": [0, 0, 1]}})");
-    CHECK(parse(dir, gpu).body_data.size() == 1);
-#endif
 }
 }  // namespace
 

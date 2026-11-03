@@ -50,6 +50,9 @@ protected:
     static double compute_plummer_softening(const Bodies& bodies, const Config::Simulation& sim_cfg,
             double max_samples = Constants::Simulation::MAX_PAIRWISE_SOFTENING_COMPUTATIONS);
     static double distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b);
+    // How far behind the positions in time the velocities that step() starts from are: half a step
+    // while the simulation runs, 0 after a synchronization
+    double get_velocity_lag() const;
     // Sets acc[first..last - 1] to the extra forces' accelerations of those bodies, from their
     // positions and velocities in `bodies` before the step changes them, and reactions[s] to the
     // acceleration that they give extra_sources[s] in return. The velocities may lag the positions

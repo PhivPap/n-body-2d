@@ -88,6 +88,9 @@ if(NBODY_CUDA)
     add_test(NAME accuracy-barnes-hut-gpu COMMAND test-simulation accuracy "Barnes-Hut GPU")
     add_test(NAME moons-barnes-hut-gpu COMMAND test-simulation moons "Barnes-Hut GPU")
     add_test(NAME particles-barnes-hut-gpu COMMAND test-simulation particles "Barnes-Hut GPU")
+    add_test(NAME relativity-barnes-hut-gpu COMMAND test-simulation relativity "Barnes-Hut GPU")
+    add_test(NAME oblateness-barnes-hut-gpu COMMAND test-simulation oblateness "Barnes-Hut GPU")
+    add_test(NAME reactions-barnes-hut-gpu COMMAND test-simulation reactions "Barnes-Hut GPU")
 endif()
 
 # bench speed|accuracy <csv> <algorithm> ...: steps per second and force errors, for measuring

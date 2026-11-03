@@ -28,15 +28,20 @@
 //                        the root cell of the octree
 //  2. compute_keys:      Hilbert key of every body within the root cell
 //  3. CUB radix sort of the keys, then reorder_bodies gathers the bodies into Hilbert order
-//  4. build_lower_nodes, build_upper_nodes: the compressed octree of the sorted bodies, from their
+//  4. reorder_sources, compute_extra_forces, add_extra_reactions: only with relativistic or oblate
+//                        bodies, which reorder_sources finds among the sorted bodies, every body's
+//                        acceleration by their extra forces, and theirs in return
+//  5. build_lower_nodes, build_upper_nodes: the compressed octree of the sorted bodies, from their
 //                        binary radix tree
-//  5. compute_forces:    every warp walks the tree for a group of 32 consecutive bodies, then
-//                        kicks and drifts them (leapfrog, see Simulation::simulate). A second pass
-//                        retries one by one the bodies of the rare groups that it was faster to
-//                        give up on, or that are too spread out for their closest bodies.
+//  6. compute_forces:    every warp walks the tree for a group of 32 consecutive bodies, then
+//                        kicks them, by their extra forces too, and drifts them (leapfrog, see
+//                        Simulation::simulate). A second pass retries one by one the bodies of the
+//                        rare groups that it was faster to give up on, or that are too spread out
+//                        for their closest bodies.
 //
 // Precision: bodies stay in double precision while the tree and the forces use single precision,
-// as consumer GPUs have a small fraction of their single precision throughput in double. Positions
+// as consumer GPUs have a small fraction of their single precision throughput in double (the extra
+// forces, a pass over the bodies for each of their few sources, are in double). Positions
 // are in units of the root cell as two-floats (hi + lo, ~48 bits), and a group's interactions are
 // taken relative to its first body, so a separation keeps single precision relative to the larger
 // of itself and the group's size wherever the group is in the root cell. Groups much wider than
@@ -287,6 +292,60 @@ __device__ __forceinline__ NodeChildren node_children(const int32_t (&child)[MAX
             make_int4(child[4], child[5], child[6], child[7])};
 }
 
+// The sum of `value` over the BLOCK_SIZE threads of the block, in thread 0, added in the same
+// order every time
+__device__ __forceinline__ double3 block_sum(double3 value,
+        double3 (&warp_sums)[BLOCK_SIZE / WARP_SIZE]) {
+    const auto plus = [](double a, double b) { return a + b; };
+    value.x = warp_reduce(value.x, plus);
+    value.y = warp_reduce(value.y, plus);
+    value.z = warp_reduce(value.z, plus);
+    if (threadIdx.x % WARP_SIZE == 0) {
+        warp_sums[threadIdx.x / WARP_SIZE] = value;
+    }
+    __syncthreads();
+    double3 sum = make_double3(0.0, 0.0, 0.0);
+    if (threadIdx.x == 0) {
+        for (const double3& warp_sum : warp_sums) {
+            sum.x += warp_sum.x;
+            sum.y += warp_sum.y;
+            sum.z += warp_sum.z;
+        }
+    }
+    __syncthreads();  // before warp_sums is written again
+    return sum;
+}
+
+// The first of `count` sources, sorted by index in the universe, whose index isn't below `index`
+__device__ __forceinline__ uint32_t first_source_from(const ExtraForces::Source* sources,
+        uint32_t count, uint64_t index) {
+    uint32_t first = 0;
+    while (count > 0) {
+        const uint32_t half = count / 2;
+        if (sources[first + half].index < index) {
+            first += half + 1;
+            count -= half + 1;
+        }
+        else {
+            count = half;
+        }
+    }
+    return first;
+}
+
+// The pull of an oblate source's harmonics up to its degree: zonal() with the recursion unrolled
+// for each degree
+template <uint32_t DEGREE = Constants::Simulation::ZONAL_DEGREE_MAX>
+__device__ __forceinline__ ExtraForces::Vec zonal_to_degree(const ExtraForces::Vec& r,
+        const ExtraForces::Source& source) {
+    if constexpr (DEGREE > 2) {
+        if (source.degree < DEGREE) {
+            return zonal_to_degree<DEGREE - 1>(r, source);
+        }
+    }
+    return ExtraForces::zonal<DEGREE>(r, source);
+}
+
 // Compensated (Kahan) float sum, as accurate as a double for the few terms it gets
 struct KahanSum {
     float sum = 0.0f;
@@ -413,6 +472,96 @@ __global__ void reorder_bodies(const uint32_t* __restrict__ order,
     if (i + 1 < n) {
         key_delta[i] = Device::key_delta(keys[i], keys[i + 1], i);
         merge_bound[i] = -1;
+    }
+}
+
+// With extra sources, after reorder_bodies: gathers the bodies' masses in kg into Hilbert order
+// too, and every body that is one of the `source_count` sources (sorted by index) gives it its
+// place among the sorted bodies. A kernel of its own: in reorder_bodies, even skipped, this made
+// that 0.002 ms slower at 100k bodies (1.3% of a step).
+__global__ void reorder_sources(const uint32_t* __restrict__ order,
+        const uint32_t* __restrict__ id, uint32_t n,
+        const ExtraForces::Source* __restrict__ sources, uint32_t source_count,
+        const double* __restrict__ mass_kg, double* mass_kg_out, int32_t* source_slot) {
+    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) {
+        return;
+    }
+    mass_kg_out[i] = mass_kg[order[i]];
+    const uint32_t index = id[i];
+    for (uint32_t s = Device::first_source_from(sources, source_count, index);
+            s < source_count && sources[s].index == index; s++) {
+        source_slot[s] = i;
+    }
+}
+
+// The extra forces' accelerations of the sorted bodies (Simulation/ExtraForces.hpp, as on the
+// CPU), from their positions and their velocities `lag` behind before the iteration changes them,
+// and each block's pull on every source, the sum of m a over its bodies, for add_extra_reactions
+__global__ void __launch_bounds__(BLOCK_SIZE)
+        compute_extra_forces(const ExtraForces::Source* __restrict__ sources,
+                const int32_t* __restrict__ source_slot, uint32_t source_count,
+                const double3* __restrict__ pos, const double3* __restrict__ vel,
+                const double* __restrict__ mass_kg, uint32_t n, double lag,
+                double3* __restrict__ extra_acc, double3* __restrict__ reaction_sums) {
+    __shared__ double3 warp_sums[BLOCK_SIZE / WARP_SIZE];
+    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    // Threads past the last body repeat it, and leave it out of the block's sums
+    const uint32_t body = min(i, n - 1);
+    const double3 p = pos[body];
+    const double3 v = vel[body];
+    const double m = mass_kg[body];
+    const double weight = i < n ? m : 0.0;
+    ExtraForces::Vec acc{0.0, 0.0, 0.0};
+    for (uint32_t s = 0; s < source_count; s++) {
+        const ExtraForces::Source& source = sources[s];
+        const int32_t slot = source_slot[s];
+        const double3 at = pos[slot];
+        const ExtraForces::Vec r{p.x - at.x, p.y - at.y, p.z - at.z};
+        ExtraForces::Vec a{0.0, 0.0, 0.0};
+        if (source.relativistic && m < source.mass) {
+            const double3 moving = vel[slot];
+            a = ExtraForces::relativity(r, {v.x - moving.x, v.y - moving.y, v.z - moving.z}, lag,
+                    source.mu, source.mu + Constants::Simulation::G * m, source.floor_sq);
+        }
+        if (source.degree > 0) {
+            a = a + Device::zonal_to_degree(r, source);
+        }
+        acc = acc + a;
+        const double3 pull = make_double3(weight * a.x, weight * a.y, weight * a.z);
+        const double3 block_pull = Device::block_sum(pull, warp_sums);
+        if (threadIdx.x == 0) {
+            reaction_sums[s * gridDim.x + blockIdx.x] = block_pull;
+        }
+    }
+    if (i < n) {
+        extra_acc[i] = make_double3(acc.x, acc.y, acc.z);
+    }
+}
+
+// Adds to every source's extra acceleration the reactions of the bodies, -(1 / mass) sum(m a),
+// one block per source, which adds the `blocks` sums of compute_extra_forces in the same order
+// every time
+__global__ void __launch_bounds__(BLOCK_SIZE)
+        add_extra_reactions(const ExtraForces::Source* __restrict__ sources,
+                const int32_t* __restrict__ source_slot,
+                const double3* __restrict__ reaction_sums, uint32_t blocks, double3* extra_acc) {
+    __shared__ double3 warp_sums[BLOCK_SIZE / WARP_SIZE];
+    const uint32_t s = blockIdx.x;
+    double3 pull = make_double3(0.0, 0.0, 0.0);
+    for (uint32_t block = threadIdx.x; block < blocks; block += BLOCK_SIZE) {
+        const double3 block_pull = reaction_sums[s * blocks + block];
+        pull.x += block_pull.x;
+        pull.y += block_pull.y;
+        pull.z += block_pull.z;
+    }
+    pull = Device::block_sum(pull, warp_sums);
+    if (threadIdx.x == 0) {
+        const double inv_mass = sources[s].inv_mass;
+        double3& acc = extra_acc[source_slot[s]];
+        acc.x -= inv_mass * pull.x;
+        acc.y -= inv_mass * pull.y;
+        acc.z -= inv_mass * pull.z;
     }
 }
 
@@ -732,16 +881,17 @@ __global__ void build_upper_nodes(uint32_t n, const uint8_t* __restrict__ key_de
 // nodes and bodies pull nothing and are skipped, so test particles cost a walk only through the
 // cells of the massive bodies. The lanes test 32 items of the traversal stack at once, the accepted
 // nodes and bodies are buffered in shared memory, and the whole warp evaluates the buffer once it
-// fills up. Finally every lane integrates its body, and stages it for the copy to the host if
-// pos_out is given.
+// fills up. Finally every lane integrates its body, kicked by its extra forces' acceleration too if
+// extra_acc is given, and stages it for the copy to the host if pos_out is given.
 __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
         compute_forces(const TreeNode* __restrict__ nodes,
                 const NodeChildren* __restrict__ children, const float4* __restrict__ body_hi,
                 const float4* __restrict__ body_lo, const Frame* __restrict__ frame,
                 const int32_t* __restrict__ root, const uint8_t* __restrict__ key_delta,
-                const uint32_t* __restrict__ id, uint32_t n, double kick, double drift,
-                bool retry_pass, Counters* counters, uint32_t* retry_bodies, int32_t* stacks,
-                double3* pos, double3* vel, double3* pos_out, double3* vel_out) {
+                const uint32_t* __restrict__ id, const double3* __restrict__ extra_acc,
+                uint32_t n, double kick, double drift, bool retry_pass, Counters* counters,
+                uint32_t* retry_bodies, int32_t* stacks, double3* pos, double3* vel,
+                double3* pos_out, double3* vel_out) {
     // Positions relative to the group's first body, and masses
     __shared__ float4 interaction_list[FORCE_WARPS][INTERACTION_CAPACITY];
     __shared__ int32_t shared_stacks[FORCE_WARPS][SHARED_STACK_CAPACITY];
@@ -960,6 +1110,12 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
             v.x += acc_x.value() * acc_kick;
             v.y += acc_y.value() * acc_kick;
             v.z += acc_z.value() * acc_kick;
+            if (extra_acc) {
+                const double3 extra = extra_acc[body];
+                v.x += extra.x * kick;
+                v.y += extra.y * kick;
+                v.z += extra.z * kick;
+            }
             x.x += v.x * drift;
             x.y += v.y * drift;
             x.z += v.z * drift;
@@ -1018,7 +1174,9 @@ __global__ void unsort_bodies(const double3* __restrict__ pos, const double3* __
 // Device memory: 465 bytes per body. The bodies take 160 (in Hilbert order, in the previous order
 // and staged for the copy back), the sort 24 (and CUB's temporary storage), two-float positions
 // 32, the tree 80 (nodes and their children), its build 165 (seeds, arrivals, prefix lengths and
-// merge bounds) and the retried bodies 4. The traversal stacks add 32 KB per resident warp.
+// merge bounds) and the retried bodies 4. The traversal stacks add 32 KB per resident warp. Extra
+// forces add 40 bytes per body (the masses in kg, in Hilbert order and in the previous order, and
+// the extra accelerations), and 24 per source and BLOCK_SIZE bodies (the reactions by block).
 void BarnesHutCuda::init_device_resources() {
     const auto alloc = [](auto*& ptr, size_t count) {
         CUDA_CHECK(cudaMalloc(&ptr, sizeof(*ptr) * std::max<size_t>(count, 1)));
@@ -1111,6 +1269,25 @@ void BarnesHutCuda::init_device_resources() {
     CUDA_CHECK(cudaMemcpy(mass_d, mass.data(), sizeof(float) * n, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(id_d, id.data(), sizeof(uint32_t) * n, cudaMemcpyHostToDevice));
 
+    if (!extra_sources.empty()) {
+        // By index, for reorder_sources to find them
+        std::vector<ExtraForces::Source> sources = extra_sources;
+        std::sort(sources.begin(), sources.end(),
+                [](const ExtraForces::Source& a, const ExtraForces::Source& b) {
+                    return a.index < b.index;
+                });
+        alloc(sources_d, sources.size());
+        alloc(source_slot_d, sources.size());
+        alloc(mass_kg_d, n);
+        alloc(mass_kg_alt_d, n);
+        alloc(extra_acc_d, n);
+        alloc(reaction_sums_d, sources.size() * ((n + BLOCK_SIZE - 1) / BLOCK_SIZE));
+        CUDA_CHECK(cudaMemcpy(sources_d, sources.data(),
+                sizeof(ExtraForces::Source) * sources.size(), cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(mass_kg_d, bodies.mass_data(), sizeof(double) * n,
+                cudaMemcpyHostToDevice));
+    }
+
     if (n == 0) {
         return;  // nothing to copy back
     }
@@ -1143,7 +1320,8 @@ void BarnesHutCuda::release_device_resources() {
                  mass_alt_d, id_alt_d, keys_d, keys_alt_d, order_d, order_alt_d, sort_temp_d,
                  body_hi_d, body_lo_d, key_delta_d, seeds_d, arrivals_d, merge_bound_d, nodes_d,
                  children_d, root_d, open_sq_by_level_d, frame_d, counters_d, retry_bodies_d,
-                 stacks_d, pos_out_d, vel_out_d}) {
+                 stacks_d, sources_d, source_slot_d, mass_kg_d, mass_kg_alt_d, extra_acc_d,
+                 reaction_sums_d, pos_out_d, vel_out_d}) {
         if (ptr) {
             check(cudaFree(ptr));
         }
@@ -1182,6 +1360,17 @@ void BarnesHutCuda::step(double kick, double drift) {
     std::swap(mass_d, mass_alt_d);
     std::swap(id_d, id_alt_d);
 
+    if (const uint32_t sources = static_cast<uint32_t>(extra_sources.size()); sources > 0) {
+        Kernel::reorder_sources<<<grid, BLOCK_SIZE, 0, stream>>>(order_alt_d, id_d, n, sources_d,
+                sources, mass_kg_d, mass_kg_alt_d, source_slot_d);
+        std::swap(mass_kg_d, mass_kg_alt_d);
+        Kernel::compute_extra_forces<<<grid, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d,
+                sources, pos_d, vel_d, mass_kg_d, n, get_velocity_lag(), extra_acc_d,
+                reaction_sums_d);
+        Kernel::add_extra_reactions<<<sources, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d,
+                reaction_sums_d, grid, extra_acc_d);
+    }
+
     if (n > 1) {
         Kernel::build_lower_nodes<<<grid, BLOCK_SIZE, 0, stream>>>(n, key_delta_d, body_hi_d,
                 body_lo_d, open_sq_by_level_d, counters_d, seeds_d, nodes_d, children_d, root_d);
@@ -1193,9 +1382,9 @@ void BarnesHutCuda::step(double kick, double drift) {
     const bool copy = cudaEventQuery(copy_done) == cudaSuccess;
     for (const bool retry_pass : {false, true}) {
         Kernel::compute_forces<<<force_blocks, FORCE_WARPS * WARP_SIZE, 0, stream>>>(nodes_d,
-                children_d, body_hi_d, body_lo_d, frame_d, root_d, key_delta_d, id_d, n, kick,
-                drift, retry_pass, counters_d, retry_bodies_d, stacks_d, pos_d, vel_d,
-                copy ? pos_out_d : nullptr, copy ? vel_out_d : nullptr);
+                children_d, body_hi_d, body_lo_d, frame_d, root_d, key_delta_d, id_d,
+                extra_acc_d, n, kick, drift, retry_pass, counters_d, retry_bodies_d, stacks_d,
+                pos_d, vel_d, copy ? pos_out_d : nullptr, copy ? vel_out_d : nullptr);
     }
     CUDA_CHECK(cudaGetLastError());
     if (copy) {

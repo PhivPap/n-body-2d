@@ -74,6 +74,17 @@ private:
     uint32_t* retry_bodies_d = nullptr;  // bodies of abandoned groups
     int32_t* stacks_d = nullptr;         // traversal stacks that outgrow shared memory
 
+    // The extra forces, only if there are extra sources: the sources by index in `bodies`, where
+    // they are among the sorted bodies (found by reorder_bodies every iteration), the sorted
+    // bodies' masses in kg (re-sorted with them), their extra accelerations, and the reactions on
+    // the sources by source and block of compute_extra_forces
+    ExtraForces::Source* sources_d = nullptr;
+    int32_t* source_slot_d = nullptr;
+    double* mass_kg_d = nullptr;
+    double* mass_kg_alt_d = nullptr;
+    double3* extra_acc_d = nullptr;
+    double3* reaction_sums_d = nullptr;
+
     // Bodies in their original order, staged for the copy back to `bodies`
     double3* pos_out_d = nullptr;
     double3* vel_out_d = nullptr;
