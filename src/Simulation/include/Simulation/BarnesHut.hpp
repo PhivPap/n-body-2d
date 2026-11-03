@@ -84,7 +84,7 @@ private:
 
     void on_run() override;
     void on_pause() override;
-    void step(double kick, double drift) override;
+    void step(double kick, double drift, double extra_kick) override;
     void worker_task(uint32_t thread);
     void parallel(const std::function<void(uint32_t)>& thread_task);
     void run_task(uint32_t thread);
@@ -93,5 +93,5 @@ private:
     int32_t build_top(uint32_t first, uint32_t last, uint32_t subtree_size);
     int32_t build_subtree(uint32_t first, uint32_t last, int32_t at);
     void sum_children(Node& node) const;
-    void walk_groups(uint32_t thread, double kick, double drift);
+    void walk_groups(uint32_t thread, double kick, double drift, double extra_kick);
 };

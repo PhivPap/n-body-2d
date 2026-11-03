@@ -55,10 +55,18 @@ protected:
     // How far behind the positions in time the velocities that step() starts from are: half a step
     // while the simulation runs, 0 after a synchronization
     double get_velocity_lag() const;
+    // How much further behind the positions the extra forces' share of those velocities is, when
+    // step() evaluates them: 0 if they kick every step
+    double get_extra_lag() const;
+    // Whether step() kicks by the extra forces' accelerations that it evaluated last rather than
+    // evaluating them: after a synchronization that evaluated them, at the same positions. They
+    // are those that the step would have had without the synchronization, while evaluating them
+    // again would take the synchronized velocities, so that the run would depend on its pauses.
+    bool extra_forces_known() const;
     // Sets acc[first..last - 1] to the extra forces' accelerations of those bodies, from their
     // positions and velocities in `bodies` before the step changes them, and reactions[s] to the
     // acceleration that they give extra_sources[s] in return. The velocities may lag the positions
-    // (velocity_lag): the relativistic terms bring them to the positions' time.
+    // (velocity_lag, extra_lag): the relativistic terms bring them to the positions' time.
     void extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
             sf::Vector3<double>* reactions) const;
     // Adds to the sources' accelerations the reactions of `slices` slices of the bodies, one
@@ -66,10 +74,13 @@ protected:
     void add_extra_reactions(sf::Vector3<double>* acc, const sf::Vector3<double>* reactions,
             uint32_t slices) const;
 
-    // Updates the velocities by the accelerations at the current positions times `kick`, then the
-    // positions by the velocities times `drift`. Runs on the simulation thread that run() starts
-    // and pause() joins: derived destructors must pause a running simulation.
-    virtual void step(double kick, double drift) = 0;
+    // Updates the velocities by the accelerations at the current positions times `kick` and, unless
+    // `extra_kick` is 0, by the extra forces' accelerations there times `extra_kick`, then the
+    // positions by the velocities times `drift`. The extra forces are evaluated only when
+    // `extra_kick` isn't 0, which it always is without extra sources, unless extra_forces_known().
+    // Runs on the simulation thread that run() starts and pause() joins: derived destructors must
+    // pause a running simulation.
+    virtual void step(double kick, double drift, double extra_kick) = 0;
     // Brings `bodies` up to date, on the simulation thread before it stops
     virtual void sync_bodies_to_host() {}
     // On the thread calling run() or pause(), before the simulation thread starts or after it
@@ -94,8 +105,19 @@ private:
     std::atomic<bool> stop{false};
     std::exception_ptr error;
     double velocity_lag = 0.0;  // the velocities are this much time behind the positions
+    double extra_lag = 0.0;     // see get_extra_lag()
+    // The extra forces every `extra_force_interval` steps: the block of steps since they were
+    // evaluated, its duration, the kick ahead of it given then, and the kick that the last
+    // synchronization added, which the next step takes back (see extra_kick())
+    uint32_t extra_steps = 0;
+    double extra_elapsed = 0.0;
+    double extra_opened = 0.0;
+    double extra_synchronized = 0.0;
+    bool extra_known = false;  // see extra_forces_known()
 
     void simulate();
+    double extra_kick(double kick);
+    double closing_extra_kick();
     void post_iteration();
     void update_stats();
 };

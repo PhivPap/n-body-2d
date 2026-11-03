@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <numbers>
@@ -31,11 +32,16 @@ constexpr double DISK_RADIUS = 1e13;  // m
 constexpr double SOFTENING = 1e11;    // m
 constexpr double TIMESTEP = 1e5;      // s
 
-// `iterations` steps of `timestep`, with theta = 0.5, no softening, one thread and every extra force
+// The extra forces are evaluated every so many steps: test-simulation's third argument, 1 by default
+uint32_t extra_force_interval = 1;
+
+// `iterations` steps of `timestep`, with theta = 0.5, no softening, one thread, and every extra
+// force at extra_force_interval
 Config::Simulation sim_config(SimType simtype, double timestep, uint64_t iterations) {
     return {.timestep = timestep, .iterations = iterations, .simtype_str = "", .simtype = simtype,
             .theta = 0.5, .softening_factor = std::nullopt, .softening_length_m = 0.0,
-            .threads = 1, .realism = {.relativity = true, .oblateness = true}};
+            .threads = 1, .realism = {.relativity = true, .oblateness = true,
+                                  .extra_force_interval = extra_force_interval}};
 }
 
 std::unique_ptr<Simulation> create_sim(const Config::Simulation& cfg, Bodies& bodies,
@@ -295,38 +301,59 @@ void test_agreement(SimType simtype) {
     CHECK(extra < extra_tolerance);
 }
 
+// Runs the simulation of `bodies` until it finished, pausing it every 200 microseconds and, if
+// `timesteps` are given, setting the next of them while it is paused. Returns the pauses that
+// interrupted the run.
+uint32_t simulate_paused(const Config::Simulation& cfg, Bodies& bodies,
+        const std::vector<Config::IndexedBodyData>& body_data,
+        const std::vector<double>& timesteps = {}) {
+    uint32_t pauses = 0;
+    const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies, body_data);
+    sim->run();
+    while (!sim->is_finished()) {
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+        sim->pause();
+        if (!sim->is_finished()) {
+            if (!timesteps.empty()) {
+                sim->set_timestep(timesteps[pauses % timesteps.size()]);
+            }
+            pauses++;
+        }
+        sim->run();
+    }
+    sim->pause();
+    sim->rethrow_error();
+    return pauses;
+}
+
 // Pausing brings the velocities in sync with half a kick and resuming starts with the other half,
-// so a run that is paused many times only differs from an uninterrupted one by rounding
+// so a run that is paused many times only differs from an uninterrupted one by rounding. So does a
+// run with extra forces (extra_force_system()), every few steps too: a pause kicks by them for the
+// part of their block that elapsed, which resuming takes back by the same accelerations, and the
+// block goes on. Evaluated again on resuming, from the synchronized velocities rather than those
+// that the 1PN term synchronizes by its source's pull alone, they made 6e-7 at every interval.
 void test_pause(SimType simtype) {
-    const Bodies initial = random_bodies(1000, 2);
+    const auto difference = [](const Bodies& initial, Config::Simulation cfg,
+            const std::vector<Config::IndexedBodyData>& body_data) {
+        cfg.threads = 2;
+        Bodies uninterrupted = initial;
+        simulate(cfg, uninterrupted, body_data);
+        Bodies bodies = initial;
+        const uint32_t pauses = simulate_paused(cfg, bodies, body_data);
+        CHECK(pauses >= 10);
+        CHECK(all_finite(bodies));
+        return std::pair(relative_difference(initial, uninterrupted, bodies), pauses);
+    };
     Config::Simulation cfg = sim_config(simtype, TIMESTEP, 300);
     cfg.softening_length_m = SOFTENING;
-    cfg.threads = 2;
-    Bodies uninterrupted = initial;
-    simulate(cfg, uninterrupted);
-
-    Bodies bodies = initial;
-    uint32_t pauses = 0;  // that interrupted the run
-    {
-        const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies, {});
-        sim->run();
-        while (!sim->is_finished()) {
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
-            sim->pause();
-            if (!sim->is_finished()) {
-                pauses++;
-            }
-            sim->run();
-        }
-        sim->pause();
-        sim->rethrow_error();
-    }
-
-    const double difference = relative_difference(initial, uninterrupted, bodies);
-    fmt::println("Difference after {} pauses: {:.3g}", pauses, difference);
-    CHECK(pauses >= 10);
-    CHECK(all_finite(bodies));
-    CHECK(difference < 1e-9);
+    const auto [newtonian, pauses] = difference(random_bodies(1000, 2), cfg, {});
+    const auto [system, body_data] = extra_force_system();
+    const auto [extra, extra_pauses] =
+            difference(system, sim_config(simtype, 20.0, 300), body_data);
+    fmt::println("Difference after {} pauses: {:.3g}; with extra forces every {} steps, after {} "
+            "pauses: {:.3g}", pauses, newtonian, extra_force_interval, extra_pauses, extra);
+    CHECK(newtonian < 1e-9);
+    CHECK(extra < 1e-9);
 }
 
 // The realism options decide what of the Bodies section acts: with both off a run is the same,
@@ -364,6 +391,66 @@ void test_realism(SimType simtype) {
     // Which they all differ from
     CHECK(!same(relativistic, newtonian) && !same(oblate, newtonian));
     CHECK(!same(both, relativistic) && !same(both, oblate));
+}
+
+// The extra forces' kicks add up to the time that elapsed, at any interval, after any number of
+// steps, pauses and timestep changes. Two massless probes at rest 8 and 32 gravitational radii from
+// a relativistic black hole, along x and y, feel its Newtonian pull and its 1PN term (half and an
+// eighth of that, outwards) all the time: from their velocities after the run, which move them by
+// 2e-12 of their distances, come the time of the Newtonian kicks, T, and of the extra ones, T_x.
+void test_cadence(SimType simtype) {
+    constexpr double MASS = 4e6 * SOLAR_MASS, TIMESTEP_S = 1e-8;
+    constexpr double C = Constants::Simulation::SPEED_OF_LIGHT;
+    const double mu = G * MASS;
+    const double r_a = 8 * mu / (C * C), r_b = 32 * mu / (C * C);
+    const Bodies initial({"hole", "a", "b"}, {MASS, 0.0, 0.0},
+            {{0.0, 0.0, 0.0}, {r_a, 0.0, 0.0}, {0.0, r_b, 0.0}}, std::vector<Vector>(3));
+    const std::vector<Config::IndexedBodyData> body_data = {
+            {.index = 0, .data = {.radius_m = std::nullopt, .relativistic = true, .zonal = {},
+                                 .pole = std::nullopt}}};
+    // The pulls at rest, outwards
+    const ExtraForces::Source source{.index = 0, .mass = MASS, .inv_mass = 1.0 / MASS, .mu = mu,
+            .floor_sq = Constants::Simulation::MIN_EPSILON_SQUARED, .inv_floor = 1e50,
+            .relativistic = true, .degree = 0, .radius = 0.0, .pole = {}, .zonal = {}};
+    const double newton_a = -mu / (r_a * r_a), newton_b = -mu / (r_b * r_b);
+    const double extra_a = ExtraForces::relativity({r_a, 0.0, 0.0}, {}, 0.0, source, 0.0, 0.0).x;
+    const double extra_b = ExtraForces::relativity({0.0, r_b, 0.0}, {}, 0.0, source, 0.0, 0.0).y;
+    // From u = newton T + extra T_x for both probes
+    const auto times = [&](const Bodies& bodies) {
+        const double u_a = bodies.vel(1).x, u_b = bodies.vel(2).y;
+        const double det = newton_a * extra_b - extra_a * newton_b;
+        return std::pair((u_a * extra_b - extra_a * u_b) / det,
+                (newton_a * u_b - u_a * newton_b) / det);
+    };
+    const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-6 : 1e-10;
+    Config::Simulation cfg = sim_config(simtype, TIMESTEP_S, 0);
+    double worst = 0.0;  // of |T_x / T - 1|
+    for (const uint32_t interval : {1u, 2u, 3u, 16u}) {
+        cfg.realism.extra_force_interval = interval;
+        for (const uint64_t steps : {1u, 2u, 7u, 16u, 17u, 40u}) {
+            cfg.iterations = steps;
+            Bodies bodies = initial;
+            simulate(cfg, bodies, body_data);
+            const auto [t, t_extra] = times(bodies);
+            CHECK_NEAR(t, steps * TIMESTEP_S, 10 * tolerance * steps * TIMESTEP_S);
+            CHECK_NEAR(t_extra / t, 1.0, tolerance);
+            worst = std::max(worst, std::abs(t_extra / t - 1.0));
+        }
+    }
+    // Paused at random steps, with timesteps of 1 and 1.7 times the first
+    cfg.iterations = simtype == SimType::BARNES_HUT_GPU ? 20'000 : 200'000;
+    uint32_t pauses = 0;
+    for (const uint32_t interval : {3u, 16u}) {
+        cfg.realism.extra_force_interval = interval;
+        Bodies bodies = initial;
+        pauses += simulate_paused(cfg, bodies, body_data, {1.7 * TIMESTEP_S, TIMESTEP_S});
+        const auto [t, t_extra] = times(bodies);
+        CHECK_NEAR(t_extra / t, 1.0, tolerance);
+        worst = std::max(worst, std::abs(t_extra / t - 1.0));
+    }
+    fmt::println("The extra kicks' time over the Newtonian kicks': within {:.3g} of 1 (tolerance "
+            "{:g}), {} pauses", worst, tolerance, pauses);
+    CHECK(pauses >= 20);
 }
 
 // No bodies or a single one, massless bodies, bodies in the same place, on a line or in a plane,
@@ -857,7 +944,8 @@ void test_reactions(SimType simtype) {
 }  // namespace
 
 
-// test-simulation <test> <algorithm>, e.g. test-simulation orbit "Barnes-Hut GPU"
+// test-simulation <test> <algorithm> [interval], e.g. test-simulation orbit "Barnes-Hut GPU": the
+// extra forces every `interval` steps, every step by default
 int main(int argc, const char* argv[]) {
     Log::verbosity = Log::Verbosity::WARNING;
     const std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
@@ -865,14 +953,17 @@ int main(int argc, const char* argv[]) {
             {"degenerate", test_degenerate}, {"planar", test_planar},
             {"accuracy", test_accuracy}, {"moons", test_moons}, {"particles", test_particles},
             {"relativity", test_relativity}, {"oblateness", test_oblateness},
-            {"reactions", test_reactions}, {"realism", test_realism}};
+            {"reactions", test_reactions}, {"realism", test_realism}, {"cadence", test_cadence}};
     Config::Simulation algorithm{};
-    algorithm.simtype_str = argc == 3 ? argv[2] : "";
-    if (argc != 3 || !tests.contains(argv[1]) || !algorithm.parse_simtype()) {
+    algorithm.simtype_str = argc >= 3 ? argv[2] : "";
+    const uint64_t interval = argc == 4 ? std::strtoull(argv[3], nullptr, 10) : 1;
+    if (argc < 3 || argc > 4 || !tests.contains(argv[1]) || !algorithm.parse_simtype()
+            || !(interval >= 1 && interval <= 1000)) {
         fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles|"
-                "relativity|oblateness|reactions|realism <algorithm>", argv[0]);
+                "relativity|oblateness|reactions|realism|cadence <algorithm> [interval]", argv[0]);
         return 2;
     }
+    extra_force_interval = static_cast<uint32_t>(interval);
     try {
         tests.at(argv[1])(algorithm.simtype);
     }

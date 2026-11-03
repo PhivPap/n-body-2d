@@ -21,7 +21,7 @@ private:
     std::vector<sf::Vector3<double>> extra_acc, extra_reactions;
 
     void on_run() override;
-    void step(double kick, double drift) override;
+    void step(double kick, double drift, double extra_kick) override;
     // Kicks the velocities by the extra forces' accelerations
     void kick_extra(double kick);
 };

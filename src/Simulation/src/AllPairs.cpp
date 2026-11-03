@@ -58,9 +58,9 @@ void AllPairsSim::on_run() {
     }
 }
 
-void AllPairsSim::step(double kick, double drift) {
-    if (!extra_sources.empty()) {
-        kick_extra(kick);
+void AllPairsSim::step(double kick, double drift, double extra_kick) {
+    if (extra_kick != 0.0) {
+        kick_extra(extra_kick);
     }
     kick_pairs(bodies.n, x.data(), y.data(), z.data(), mass.data(), vel_x.data(), vel_y.data(),
             vel_z.data(), epsilon_squared, kick);
@@ -76,8 +76,10 @@ void AllPairsSim::step(double kick, double drift) {
 // The extra forces come from `bodies`, which holds the arrays' positions and velocities until the
 // step has kicked and drifted them
 void AllPairsSim::kick_extra(double kick) {
-    extra_accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
-    add_extra_reactions(extra_acc.data(), extra_reactions.data(), 1);
+    if (!extra_forces_known()) {
+        extra_accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
+        add_extra_reactions(extra_acc.data(), extra_reactions.data(), 1);
+    }
     for (uint64_t i = 0; i < bodies.n; i++) {
         vel_x[i] += extra_acc[i].x * kick;
         vel_y[i] += extra_acc[i].y * kick;

@@ -73,7 +73,8 @@ Config::Config(const fs::path& path) {
                 .softening_length_m = optional_number("softening_length_m"),
                 .threads = j_sim.at("threads"),
                 .realism = {.relativity = j_realism.at("relativity"),
-                        .oblateness = j_realism.at("oblateness")}};
+                        .oblateness = j_realism.at("oblateness"),
+                        .extra_force_interval = j_realism.at("extra_force_interval")}};
 
         const auto j_graphics = json_cfg.at("Graphics");
         const auto j_camera = j_graphics.at("camera");
@@ -272,14 +273,20 @@ void Config::warn_about_idle_realism() const {
         return std::any_of(body_data.begin(), body_data.end(),
                 [&has](const auto& entry) { return has(entry.second); });
     };
-    if (realism.relativity && !any([](const BodyData& data) { return data.relativistic; })) {
+    const bool relativistic = any([](const BodyData& data) { return data.relativistic; });
+    const bool oblate = any([](const BodyData& data) {
+        return std::any_of(data.zonal.begin(), data.zonal.end(), [](double j) { return j != 0.0; });
+    });
+    if (realism.relativity && !relativistic) {
         Log::warning("Config::Simulation::realism::relativity is on, but no body is relativistic");
     }
-    if (realism.oblateness && !any([](const BodyData& data) {
-            return std::any_of(data.zonal.begin(), data.zonal.end(),
-                    [](double j) { return j != 0.0; });
-        })) {
+    if (realism.oblateness && !oblate) {
         Log::warning("Config::Simulation::realism::oblateness is on, but no body is oblate");
+    }
+    if (realism.extra_force_interval > 1 && !(realism.relativity && relativistic)
+            && !(realism.oblateness && oblate)) {
+        Log::warning("Config::Simulation::realism::extra_force_interval is {}, but no extra force "
+                     "acts", realism.extra_force_interval);
     }
 }
 
@@ -440,13 +447,14 @@ std::string Config::Simulation::to_string() const {
     softening_length_m:  {}
     threads:             {}
     relativity:          {}
-    oblateness:          {})";
+    oblateness:          {}
+    extra_force_interval {})";
     const auto optional_str = [](const std::optional<double>& x) {
         return x ? fmt::format("{}", *x) : "-";
     };
     return fmt::format(fmt_str, timestep, iterations, simtype_str, theta,
             optional_str(softening_factor), optional_str(softening_length_m), threads,
-            realism.relativity, realism.oblateness);
+            realism.relativity, realism.oblateness, realism.extra_force_interval);
 }
 
 bool Config::Simulation::validate() {
@@ -491,6 +499,11 @@ bool Config::Simulation::validate() {
         ok = false;
         Log::error("Config::Simulation::threads {} not within allowed range {}", threads,
                 THREADS_RANGE);
+    }
+    if (!in_range(realism.extra_force_interval, EXTRA_FORCE_INTERVAL_RANGE)) {
+        ok = false;
+        Log::error("Config::Simulation::realism::extra_force_interval {} not within allowed range "
+                   "{}", realism.extra_force_interval, EXTRA_FORCE_INTERVAL_RANGE);
     }
     return ok;
 }

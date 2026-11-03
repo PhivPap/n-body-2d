@@ -222,9 +222,10 @@ void add_simulation_arguments(argparse::ArgumentParser& parser) {
     parser.add_argument("softening_m").help("Plummer softening length (m)").scan<'g', double>();
 }
 
-// The realism options of a comma-separated list
-Config::Simulation::Realism realism_options(const std::string& list) {
-    Config::Simulation::Realism realism{.relativity = false, .oblateness = false};
+// The realism options of a comma-separated list, with the extra forces every `interval` steps
+Config::Simulation::Realism realism_options(const std::string& list, uint32_t interval) {
+    Config::Simulation::Realism realism{.relativity = false, .oblateness = false,
+            .extra_force_interval = interval};
     std::stringstream options(list);
     for (std::string option; std::getline(options, option, ',');) {
         if (option == "relativity") {
@@ -270,6 +271,8 @@ int main(int argc, const char* argv[]) {
     speed.add_argument("--realism").help("the realism options that act on the Bodies section's "
                                          "data, comma-separated: relativity, oblateness")
             .default_value(std::string());
+    speed.add_argument("--extra-force-interval").help("steps between the extra forces' evaluations")
+            .default_value(1u).scan<'u', uint32_t>();
     argparse::ArgumentParser accuracy("accuracy");
     accuracy.add_description("Relative force errors against exact sums: median, 99th percentile, "
                              "and the RMS error over the RMS acceleration");
@@ -297,10 +300,11 @@ int main(int argc, const char* argv[]) {
                 .simtype_str = args.get("algorithm"), .theta = args.get<double>("theta"),
                 .softening_factor = std::nullopt,
                 .softening_length_m = args.get<double>("softening_m"),
-                .threads = args.get<uint16_t>("--threads"), .realism = realism_options("")};
+                .threads = args.get<uint16_t>("--threads"), .realism = realism_options("", 1)};
         if (&args == &speed) {
             cfg.timestep = args.get<double>("timestep_s");
-            cfg.realism = realism_options(args.get("--realism"));
+            cfg.realism = realism_options(args.get("--realism"),
+                    args.get<uint32_t>("--extra-force-interval"));
         }
         if (!cfg.validate()) {
             return 1;
@@ -316,6 +320,7 @@ int main(int argc, const char* argv[]) {
             result = inputs("speed", csv, initial, cfg);
             result["bodies"] = bodies_config ? json(*bodies_config) : json();
             result["realism"] = args.get("--realism");
+            result["extra_force_interval"] = cfg.realism.extra_force_interval;
             result.update(measure_speed(cfg, initial, body_data, args.get<double>("--seconds"),
                     args.get<double>("--warmup"), args.get<uint32_t>("--repeat")));
         }

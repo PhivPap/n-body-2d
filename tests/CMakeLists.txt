@@ -53,8 +53,8 @@ target_link_libraries(test-named-bodies PRIVATE lib-graphics-named-bodies
         lib-logger)
 add_test(NAME named-bodies COMMAND test-named-bodies)
 
-# test-simulation <test> <algorithm> runs one physics test on one algorithm, linked like the
-# simulator (see the top-level CMakeLists.txt)
+# test-simulation <test> <algorithm> [interval] runs one physics test on one algorithm, linked like
+# the simulator (see the top-level CMakeLists.txt), with the extra forces every `interval` steps
 add_executable(test-simulation ${CMAKE_CURRENT_LIST_DIR}/SimulationTest.cpp)
 target_link_libraries(test-simulation PRIVATE lib-simulation lib-logger)
 target_link_options(test-simulation PRIVATE $<$<CXX_COMPILER_ID:GNU>:-mdaz-ftz>)
@@ -81,6 +81,14 @@ add_test(NAME reactions-all-pairs COMMAND test-simulation reactions "All Pairs")
 add_test(NAME reactions-barnes-hut COMMAND test-simulation reactions Barnes-Hut)
 add_test(NAME realism-all-pairs COMMAND test-simulation realism "All Pairs")
 add_test(NAME realism-barnes-hut COMMAND test-simulation realism Barnes-Hut)
+add_test(NAME cadence-all-pairs COMMAND test-simulation cadence "All Pairs")
+add_test(NAME cadence-barnes-hut COMMAND test-simulation cadence Barnes-Hut)
+add_test(NAME pause-every-16-all-pairs COMMAND test-simulation pause "All Pairs" 16)
+add_test(NAME pause-every-16-barnes-hut COMMAND test-simulation pause Barnes-Hut 16)
+add_test(NAME relativity-every-16-all-pairs COMMAND test-simulation relativity "All Pairs" 16)
+add_test(NAME relativity-every-16-barnes-hut COMMAND test-simulation relativity Barnes-Hut 16)
+add_test(NAME oblateness-every-16-all-pairs COMMAND test-simulation oblateness "All Pairs" 16)
+add_test(NAME oblateness-every-16-barnes-hut COMMAND test-simulation oblateness Barnes-Hut 16)
 if(NBODY_CUDA)
     add_test(NAME orbit-barnes-hut-gpu COMMAND test-simulation orbit "Barnes-Hut GPU")
     add_test(NAME agreement-barnes-hut-gpu COMMAND test-simulation agreement "Barnes-Hut GPU")
@@ -94,6 +102,18 @@ if(NBODY_CUDA)
     add_test(NAME oblateness-barnes-hut-gpu COMMAND test-simulation oblateness "Barnes-Hut GPU")
     add_test(NAME reactions-barnes-hut-gpu COMMAND test-simulation reactions "Barnes-Hut GPU")
     add_test(NAME realism-barnes-hut-gpu COMMAND test-simulation realism "Barnes-Hut GPU")
+    add_test(NAME cadence-barnes-hut-gpu COMMAND test-simulation cadence "Barnes-Hut GPU")
+    add_test(NAME pause-every-16-barnes-hut-gpu
+            COMMAND test-simulation pause "Barnes-Hut GPU" 16)
+    add_test(NAME relativity-every-16-barnes-hut-gpu
+            COMMAND test-simulation relativity "Barnes-Hut GPU" 16)
+    add_test(NAME oblateness-every-16-barnes-hut-gpu
+            COMMAND test-simulation oblateness "Barnes-Hut GPU" 16)
+    # Launch-bound tests that share the GPU by time slices take longer together than in turn (40 s
+    # against 23 s with -j8)
+    get_property(tests DIRECTORY PROPERTY TESTS)
+    list(FILTER tests INCLUDE REGEX "-barnes-hut-gpu$")
+    set_tests_properties(${tests} PROPERTIES RESOURCE_LOCK gpu)
 endif()
 
 # bench speed|accuracy <csv> <algorithm> ...: steps per second and force errors, for measuring

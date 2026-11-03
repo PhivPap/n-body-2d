@@ -21,6 +21,8 @@ constexpr double SPEED_OF_LIGHT = 299'792'458.0;  // (m/s)
 // The zonal harmonics of an oblate body: J2 to J_ZONAL_DEGREE_MAX, each below 1 in magnitude
 constexpr uint32_t ZONAL_DEGREE_MAX = 8;
 constexpr double ZONAL_COEFFICIENT_MAX = 1.0;
+// The extra forces (relativity, zonal harmonics) are evaluated every so many steps: 1 is every step
+constexpr Range<uint32_t> EXTRA_FORCE_INTERVAL_RANGE = {1, 1000};
 // [picosecond (s), billion years (s)]
 constexpr Range<double> TIMESTEP_RANGE = {1e-9, 31'556'952'000'000'000};
 constexpr Range<double> SOFTENING_FACTOR_RANGE = {0.0, 0.2};

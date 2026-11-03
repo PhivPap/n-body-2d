@@ -30,7 +30,7 @@ json valid_config() {
             "algorithm": "All Pairs",
             "softening_length_m": 1000,
             "threads": 4,
-            "realism": {"relativity": true, "oblateness": false}
+            "realism": {"relativity": true, "oblateness": false, "extra_force_interval": 8}
         },
         "Graphics": {
             "enabled": false,
@@ -105,6 +105,7 @@ void test_valid(const fs::path& dir) {
     CHECK(cfg.sim.softening_length_m == 1000.0);
     CHECK(cfg.sim.threads == 4);
     CHECK(cfg.sim.realism.relativity && !cfg.sim.realism.oblateness);
+    CHECK(cfg.sim.realism.extra_force_interval == 8);
     CHECK(!cfg.graphics.enabled);
     CHECK(cfg.graphics.resolution == sf::Vector2<uint16_t>(1600, 900));
     const Config::Graphics::Camera& camera = cfg.graphics.camera;
@@ -209,15 +210,19 @@ void test_algorithm_case(const fs::path& dir) {
 }
 
 // The realism options, each on or off whatever the Bodies section holds: options without data for
-// them are only warned about
+// them, or an interval without an extra force, are only warned about
 void test_realism(const fs::path& dir) {
-    json j = with("/Simulation/realism", {{"relativity", false}, {"oblateness", true}});
+    json j = with("/Simulation/realism",
+            {{"relativity", false}, {"oblateness", true}, {"extra_force_interval", 1}});
     const Config::Simulation::Realism realism = parse(dir, j).sim.realism;
-    CHECK(!realism.relativity && realism.oblateness);
+    CHECK(!realism.relativity && realism.oblateness && realism.extra_force_interval == 1);
     j["Bodies"] = json::object();
     CHECK(parse(dir, j).sim.realism.oblateness);
     j["Simulation"]["realism"]["relativity"] = true;
     CHECK(parse(dir, j).sim.realism.relativity);
+    j["Simulation"]["realism"] = {{"relativity", false}, {"oblateness", false},
+            {"extra_force_interval", 1000}};
+    CHECK(parse(dir, j).sim.realism.extra_force_interval == 1000);
     // Harmonics that are all 0 make no body oblate
     j = with("/Bodies/Jupiter/zonal", std::vector<double>{0.0, 0.0});
     j["Simulation"]["realism"]["oblateness"] = true;
@@ -276,11 +281,14 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 0.0)));
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 1e20)));
     CHECK_THROWS(parse(dir, without("/Simulation/realism")));
-    for (const char* key : {"relativity", "oblateness"}) {
+    for (const char* key : {"relativity", "oblateness", "extra_force_interval"}) {
         CHECK_THROWS(parse(dir, without(fmt::format("/Simulation/realism/{}", key).c_str())));
     }
     CHECK_THROWS(parse(dir, with("/Simulation/realism", true)));
     CHECK_THROWS(parse(dir, with("/Simulation/realism/relativity", "yes")));
+    for (const int interval : {0, 1001, -1}) {
+        CHECK_THROWS(parse(dir, with("/Simulation/realism/extra_force_interval", interval)));
+    }
     CHECK_THROWS(parse(dir, without("/Graphics/render")));
     CHECK_THROWS(parse(dir, without("/Graphics/show_legend_panel")));
     CHECK_THROWS(parse(dir, without("/Graphics/render/groups")));

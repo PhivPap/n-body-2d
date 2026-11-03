@@ -75,17 +75,26 @@ struct Source {
 // far smaller fraction. Velocities half a step behind would put energy into every orbit, a drift
 // in proportion to the timestep; synchronized, what is left of it, from leaving out the term's own
 // pull, is smaller in proportion to mu / (c^2 a): 5e-4 of it on an S2-like orbit (a 1000 AU,
-// e 0.8), about 1e-7 for Mercury.
+// e 0.8), about 1e-7 for Mercury. When the extra forces kick every few steps, their own kicks lag
+// by `extra_lag` more, which multiplies that drift by about the interval (S2-like orbits: 16 times
+// at 16 steps): the velocity is brought forward by the term's own pull over it too, with the
+// source's reaction, -(m / m_k) of it, from a first evaluation, which leaves the every-step drift.
 EXTRA_FORCES_HOST_DEVICE inline Vec relativity(const Vec& r, const Vec& lagged_v, double m,
-        const Source& source, double lag) {
+        const Source& source, double lag, double extra_lag) {
     constexpr double C = Constants::Simulation::SPEED_OF_LIGHT;
     constexpr double INV_C_SQ = 1.0 / (C * C);
     const double mu_pair = source.mu + Constants::Simulation::G * m;
     const double inv_rho = inv_sqrt(fmax(dot(r, r), source.floor_sq));
     const double inv_rho_cubed = inv_rho * inv_rho * inv_rho;
+    const auto term = [&](const Vec& v) {
+        return (source.mu * inv_rho_cubed * INV_C_SQ)
+               * ((4.0 * source.mu * inv_rho - dot(v, v)) * r + (4.0 * dot(r, v)) * v);
+    };
     const Vec v = lagged_v - (lag * mu_pair * inv_rho_cubed) * r;
-    return (source.mu * inv_rho_cubed * INV_C_SQ)
-           * ((4.0 * source.mu * inv_rho - dot(v, v)) * r + (4.0 * dot(r, v)) * v);
+    if (extra_lag == 0.0) {
+        return term(v);
+    }
+    return term(v + (extra_lag * (1.0 + m * source.inv_mass)) * term(v));
 }
 
 // The acceleration of a body at r from an oblate body's zonal harmonics up to J_DEGREE (DEGREE at
@@ -140,14 +149,13 @@ EXTRA_FORCES_HOST_DEVICE inline Vec zonal_to_degree(const Vec& r, const Source& 
 }
 
 // Everything that a source pulls a body of mass m with, at r from it and moving at v relative to
-// it (its velocity `lag` behind the positions, see relativity()): the sum of its terms, as the
-// GPU's pass evaluates them body by body. The host's pass evaluates them term by term, in loops
-// over the bodies that vectorize.
+// it (see relativity() for the lags): the sum of its terms, as the GPU's pass evaluates them body
+// by body. The host's pass evaluates them term by term, in loops over the bodies that vectorize.
 EXTRA_FORCES_HOST_DEVICE inline Vec pull(const Source& source, const Vec& r, const Vec& v,
-        double m, double lag) {
+        double m, double lag, double extra_lag) {
     Vec a{0.0, 0.0, 0.0};
     if (source.relativistic && m < source.mass) {
-        a = relativity(r, v, m, source, lag);
+        a = relativity(r, v, m, source, lag, extra_lag);
     }
     if (source.degree > 0) {
         a = a + zonal_to_degree(r, source);

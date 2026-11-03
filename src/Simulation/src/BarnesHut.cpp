@@ -222,7 +222,7 @@ void BarnesHut::run_task(uint32_t thread) {
     }
 }
 
-void BarnesHut::step(double kick, double drift) {
+void BarnesHut::step(double kick, double drift, double extra_kick) {
     if (bodies.n == 0) {
         return;  // no tree to build
     }
@@ -247,7 +247,7 @@ void BarnesHut::step(double kick, double drift) {
     root_z = 0.5 * (bounds.min_z + bounds.max_z - root_size);
 
     // Every thread computes the extra forces on a slice of the bodies, before any is kicked
-    if (!extra_sources.empty()) {
+    if (extra_kick != 0.0 && !extra_forces_known()) {
         sw_extra.resume();
         parallel([this](uint32_t thread) {
             extra_accelerations(bodies.n * thread / n_threads, bodies.n * (thread + 1) / n_threads,
@@ -267,7 +267,9 @@ void BarnesHut::step(double kick, double drift) {
 
     sw_walk.resume();
     next_item = 0;
-    parallel([this, kick, drift](uint32_t thread) { walk_groups(thread, kick, drift); });
+    parallel([this, kick, drift, extra_kick](uint32_t thread) {
+        walk_groups(thread, kick, drift, extra_kick);
+    });
     sw_walk.pause();
 
     // The threads collected the bounding box of the drifted bodies
@@ -462,13 +464,13 @@ void BarnesHut::sum_children(Node& node) const {
 // bounding box, else it is opened, and leaves add their bodies one by one (a body's pull on itself
 // is zero). Massless nodes and bodies pull nothing and are skipped, so test particles cost a walk
 // only through the cells of the massive bodies. Then every body of the group sums the accepted
-// nodes and bodies, and is kicked, by its extra forces too, and drifted.
-void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
+// nodes and bodies, and is kicked, by its extra forces too unless `extra_kick` is 0, and drifted.
+void BarnesHut::walk_groups(uint32_t thread, double kick, double drift, double extra_kick) {
     const uint32_t n = bodies.n;
     const uint32_t groups = (n + GROUP_SIZE - 1) / GROUP_SIZE;
     const double inv_root_sq = 1.0 / (root_size * root_size);
     const double acc_kick = Constants::Simulation::G * kick;
-    const sf::Vector3<double>* const extra = extra_acc.empty() ? nullptr : extra_acc.data();
+    const sf::Vector3<double>* const extra = extra_kick != 0.0 ? extra_acc.data() : nullptr;
     Interactions& list = interactions[thread];
     Bounds drifted{DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX, DBL_MAX, -DBL_MAX};
     int32_t stack[STACK_CAPACITY];
@@ -553,7 +555,7 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift) {
             sf::Vector3<double>& pos = bodies.pos(order[i]);
             vel += sf::Vector3<double>(acc_x, acc_y, acc_z) * acc_kick;
             if (extra) {
-                vel += extra[order[i]] * kick;
+                vel += extra[order[i]] * extra_kick;
             }
             pos += vel * drift;
             drifted = {std::min(drifted.min_x, pos.x), std::max(drifted.max_x, pos.x),

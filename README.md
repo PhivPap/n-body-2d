@@ -65,8 +65,9 @@ orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, massless particles among planets, moons and asteroids feel all their pulls, and massless,
 coincident, collinear or coplanar bodies are handled. Relativity and oblateness turn orbits at the
-rates theory gives, their reactions conserve momentum, and the realism options switch on exactly
-what they model. They also check the
+rates theory gives, every step or every 16 steps, their reactions conserve momentum, the realism
+options switch on exactly what they model, and evaluated every few steps, these forces kick for
+exactly the time that passed, through pauses and timestep changes. They also check the
 viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
 cursor in place), orbital elements (in 3D, and against the elements the generator gives the
 Solar System), orbits traced through perspective and orthographic views, named bodies and labels,
@@ -339,7 +340,7 @@ doesn't know are ignored.
 | `softening_length_m` | Plummer softening length in metres (0 for none)                             |
 | `softening_factor` | Or: the softening length as a fraction of the mean distance between bodies, from 0 (none) to 0.2 |
 | `threads`          | Threads for the CPU Barnes-Hut (1 to 256), at most one per 400 bodies          |
-| `realism`          | What of the `Bodies` section acts, all off for plain Newtonian point masses (which then cost nothing extra): `relativity` (the relativistic bodies' fields) and `oblateness` (the oblate bodies' zonal harmonics) |
+| `realism`          | What of the `Bodies` section acts, all off for plain Newtonian point masses (which then cost nothing extra): `relativity` (the relativistic bodies' fields), `oblateness` (the oblate bodies' zonal harmonics), and `extra_force_interval`, how many steps apart their forces are evaluated (1 to 1000, 1 for every step), each time kicking by as many steps' worth. A larger interval is faster and less accurate: the error grows as (interval × timestep / period)² for the tightest orbit these forces act on, and near half that period it is unstable |
 
 **`Graphics`**
 
@@ -395,10 +396,12 @@ and the S-stars from Earth.
   advances by 43 arcseconds a century from it), or oblate, which adds its zonal harmonics about its
   pole, which stays fixed. These act where the realism options `relativity` and `oblateness` are on,
   which no generated scenario does. The other bodies pull it back, so momentum is conserved. Each
-  such body costs a pass over all the bodies in every step, on every algorithm: with the Sun and six
-  oblate planets the Solar System runs at about half its speed, and on the GPU, which computes these
-  forces in double precision too, Saturn's harmonics slow its rings to 0.77x and a relativistic body
-  among a million to 0.93x.
+  such body costs a pass over all the bodies whenever these forces are evaluated, on every
+  algorithm: every step, the Solar System with the Sun and six oblate planets runs at about half its
+  speed, and on the GPU, which computes these forces in double precision too, Saturn's harmonics
+  slow its rings to 0.78x and a relativistic body among a million to 0.94x. Evaluated every 16 steps
+  (`extra_force_interval`), these run at 0.92x, 0.98x and 0.99x of their speed, and the Solar
+  System's planets land as close to JPL's after 50 years.
 - **One timestep for everything.** Every body moves with the same fixed timestep, so the fastest
   orbit limits how large it can be (a few hundred steps per orbit). That's why each scenario stays
   at one scale: a planet with moons inside a galaxy would need billions of steps per galactic

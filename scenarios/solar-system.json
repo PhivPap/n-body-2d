@@ -14,7 +14,8 @@
         "threads": 1,
         "realism": {
             "relativity": false,
-            "oblateness": false
+            "oblateness": false,
+            "extra_force_interval": 1
         }
     },
     "Graphics": {

@@ -32,6 +32,8 @@ public:
         struct Realism {
             bool relativity;  // the relativistic bodies' 1PN fields
             bool oblateness;  // the oblate bodies' zonal harmonics
+            // Their forces are evaluated every so many steps and kick by as many steps' worth
+            uint32_t extra_force_interval;
         };
 
         double timestep;

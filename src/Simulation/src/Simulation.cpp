@@ -4,6 +4,7 @@
 #include <cassert>
 #include <random>
 #include <stack>
+#include <utility>
 
 #include "Constants/Constants.hpp"
 #include "Logger/Distance.hpp"
@@ -55,9 +56,12 @@ std::vector<Source> extra_force_sources(const std::vector<Config::IndexedBodyDat
 
 // Adds the 1PN pull of a relativistic source on the strictly lighter bodies first..last - 1 to
 // their accelerations, and returns their pull on it. The source is a copy, which the stores to the
-// accelerations can't alias: its fields stay in registers, and the loop vectorizes.
+// accelerations can't alias: its fields stay in registers, and the loop vectorizes. EXTRA_LAG:
+// whether the extra forces' kicks lag further than `lag`, by `extra_lag`, which takes a second
+// evaluation of the term.
+template <bool EXTRA_LAG>
 Vec add_relativity(const Source source, const Bodies& bodies, uint64_t first, uint64_t last,
-        double lag, sf::Vector3<double>* acc) {
+        double lag, double extra_lag, sf::Vector3<double>* acc) {
     const sf::Vector3<double>* const pos = bodies.pos_data();
     const sf::Vector3<double>* const vel = bodies.vel_data();
     const double* const mass = bodies.mass_data();
@@ -65,7 +69,7 @@ Vec add_relativity(const Source source, const Bodies& bodies, uint64_t first, ui
     double sum_x = 0.0, sum_y = 0.0, sum_z = 0.0;  // of m a
     for (uint64_t i = first; i < last; i++) {
         const Vec a = ExtraForces::relativity(to_vec(pos[i]) - at, to_vec(vel[i]) - moving,
-                mass[i], source, lag);
+                mass[i], source, lag, EXTRA_LAG ? extra_lag : 0.0);
         const double lighter = mass[i] < source.mass ? 1.0 : 0.0;
         acc[i] += sf::Vector3<double>(a.x, a.y, a.z) * lighter;
         sum_x += mass[i] * lighter * a.x;
@@ -189,12 +193,16 @@ void Simulation::simulate() {
         // Leapfrog (kick, drift, kick), with each step's last half kick done with the next step's
         // first: the velocities lag the positions by half a step in between
         while (!stop && iteration < sim_cfg.iterations) {
-            step(velocity_lag + 0.5 * timestep, timestep);
+            const double kick = velocity_lag + 0.5 * timestep;
+            step(kick, timestep, extra_kick(kick));
+            extra_known = false;
             velocity_lag = 0.5 * timestep;
             post_iteration();
         }
         if (velocity_lag > 0.0) {
-            step(velocity_lag, 0.0);
+            const double extra = closing_extra_kick();
+            step(velocity_lag, 0.0, extra);
+            extra_known = extra != 0.0;
             velocity_lag = 0.0;
         }
         // `bodies` must hold the final state before the simulation is reported finished
@@ -208,6 +216,49 @@ void Simulation::simulate() {
         finished = true;
         Log::info("Simulation {}", error ? "stopped by an error" : "finished");
     }
+}
+
+// The extra forces' kick in the next step, whose Newtonian kick is `kick`: an impulse splitting.
+// They are evaluated at the start of every block of K = extra_force_interval steps, kick by half the
+// block's steps' worth then and by the rest at its end, fused with the next block's first half; at
+// K = 1 that is with every Newtonian kick. The block's kicks add up to its duration, whatever the
+// timesteps. A synchronization kicked by the part of the block that had elapsed, which the next
+// step takes back with the same accelerations (extra_forces_known()): the block goes on, and a
+// paused run only differs from an uninterrupted one by rounding.
+double Simulation::extra_kick(double kick) {
+    const uint32_t interval = sim_cfg.realism.extra_force_interval;
+    if (extra_sources.empty()) {
+        return 0.0;
+    }
+    if (interval == 1) {
+        return kick;
+    }
+    extra_lag = extra_elapsed - extra_opened - extra_synchronized - velocity_lag;
+    double extra = -std::exchange(extra_synchronized, 0.0);
+    if (extra_steps == 0) {
+        const double opening = 0.5 * interval * timestep;
+        extra += extra_elapsed - extra_opened + opening;
+        extra_opened = opening;
+        extra_elapsed = 0.0;
+    }
+    extra_steps = (extra_steps + 1) % interval;
+    extra_elapsed += timestep;
+    return extra;
+}
+
+// The extra forces' share of the closing half kick, which synchronizes the velocities with the
+// positions: the part of the block that elapsed, less the kick ahead of it (negative before the
+// block's middle)
+double Simulation::closing_extra_kick() {
+    if (extra_sources.empty()) {
+        return 0.0;
+    }
+    if (sim_cfg.realism.extra_force_interval == 1) {
+        return velocity_lag;
+    }
+    extra_lag = extra_elapsed - extra_opened - velocity_lag;
+    extra_synchronized = extra_elapsed - extra_opened;
+    return extra_synchronized;
 }
 
 void Simulation::post_iteration() {
@@ -277,6 +328,14 @@ double Simulation::get_velocity_lag() const {
     return velocity_lag;
 }
 
+double Simulation::get_extra_lag() const {
+    return extra_lag;
+}
+
+bool Simulation::extra_forces_known() const {
+    return extra_known;
+}
+
 // The terms of each source in turn, each in a loop over the bodies (ExtraForces::pull() sums them
 // body by body)
 void Simulation::extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
@@ -286,7 +345,11 @@ void Simulation::extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<
         const Source& source = extra_sources[s];
         Vec reaction{};
         if (source.relativistic) {
-            reaction = reaction + add_relativity(source, bodies, first, last, velocity_lag, acc);
+            reaction = reaction
+                       + (extra_lag == 0.0 ? add_relativity<false>(source, bodies, first, last,
+                                                     velocity_lag, extra_lag, acc)
+                                           : add_relativity<true>(source, bodies, first, last,
+                                                     velocity_lag, extra_lag, acc));
         }
         if (source.degree > 0) {
             reaction = reaction + add_zonal_to_degree(source, bodies, first, last, acc);

@@ -75,13 +75,12 @@ private:
     int32_t* stacks_d = nullptr;         // traversal stacks that outgrow shared memory
 
     // The extra forces, only if there are extra sources: the sources by index in `bodies`, where
-    // they are among the sorted bodies (found by reorder_bodies every iteration), the sorted
-    // bodies' masses in kg (re-sorted with them), their extra accelerations, and the reactions on
-    // the sources by source and block of compute_extra_forces
+    // they are among the sorted bodies (found by locate_sources whenever they are evaluated), the
+    // bodies' masses in kg in their original order, the sorted bodies' extra accelerations, and
+    // the reactions on the sources by source and block of compute_extra_forces
     ExtraForces::Source* sources_d = nullptr;
     int32_t* source_slot_d = nullptr;
     double* mass_kg_d = nullptr;
-    double* mass_kg_alt_d = nullptr;
     double3* extra_acc_d = nullptr;
     double3* reaction_sums_d = nullptr;
 
@@ -91,7 +90,7 @@ private:
 
     void init_device_resources();
     void release_device_resources();
-    void step(double kick, double drift) override;
+    void step(double kick, double drift, double extra_kick) override;
     void copy_bodies_to_host_async();
     void sync_bodies_to_host() override;
     void on_pause() override;
