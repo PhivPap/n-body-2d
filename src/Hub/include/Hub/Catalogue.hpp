@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -24,7 +25,13 @@ struct ScenarioInfo {
     // On the PC the generator's estimates are for, at the config's timestep
     std::optional<double> expected_steps_per_s{};
     std::optional<double> simulated_s_per_s{};
+    // When it starts, for a scenario with a real date: "epoch", "YYYY-MM-DDTHH:MM:SS" in TDB
+    std::optional<std::chrono::sys_seconds> epoch{};
 };
+
+// A date and time "YYYY-MM-DDTHH:MM:SS", of a year 1 to 9999 (TDB, uniform days); nullopt if it
+// isn't one
+std::optional<std::chrono::sys_seconds> parse_epoch(std::string_view text);
 
 // The Scenario block of a config: nullopt if it has none, or can't be read
 std::optional<ScenarioInfo> read_scenario_info(const fs::path& config_path);

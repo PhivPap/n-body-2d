@@ -29,7 +29,7 @@ std::string config(const std::string& csv, const std::string& scenario = "") {
 const std::string SCENARIO = R"({"name": "alpha", "description": "Two stars.",
         "bodies": 2, "timestep_max_s": 91.88, "timestep_limited_by": "Phobos around Mars",
         "expected_iterations_per_s": 1020000.0, "simulated_seconds_per_second": 1.24e7,
-        "tips": ["Press F.", "Zoom in."]})";
+        "tips": ["Press F.", "Zoom in."], "epoch": "1976-10-23T00:00:00"})";
 
 void test_catalogue() {
     const TempDir dir;
@@ -97,8 +97,8 @@ void test_scenario_info() {
     const TempDir dir;
     write(dir.path / "with.json", config("a.csv", SCENARIO));
     write(dir.path / "without.json", config("a.csv"));
-    write(dir.path / "unlimited.json",
-            config("a.csv", R"({"name": "u", "timestep_max_s": null, "tips": [1, "Tip"]})"));
+    write(dir.path / "unlimited.json", config("a.csv",
+            R"({"name": "u", "timestep_max_s": null, "tips": [1, "Tip"], "epoch": null})"));
     const auto info = Hub::read_scenario_info(dir.path / "with.json");
     CHECK(info.has_value());
     if (info) {
@@ -107,12 +107,29 @@ void test_scenario_info() {
         CHECK(info->bodies == 2u && info->timestep_max_s == 91.88);
         CHECK(info->timestep_limited_by == "Phobos around Mars");
         CHECK(info->expected_steps_per_s == 1020000.0 && info->simulated_s_per_s == 1.24e7);
+        using namespace std::chrono;
+        CHECK(info->epoch == sys_days(1976y / October / 23));
     }
     CHECK(!Hub::read_scenario_info(dir.path / "without.json"));
     CHECK(!Hub::read_scenario_info(dir.path / "missing.json"));
     const auto unlimited = Hub::read_scenario_info(dir.path / "unlimited.json");
-    CHECK(unlimited && !unlimited->timestep_max_s && !unlimited->bodies);
+    CHECK(unlimited && !unlimited->timestep_max_s && !unlimited->bodies && !unlimited->epoch);
     CHECK(unlimited && unlimited->tips == std::vector<std::string>({"Tip"}));
+}
+
+// Epochs: dates and times of years 1 to 9999, nothing else
+void test_epoch() {
+    using namespace std::chrono;
+    CHECK(Hub::parse_epoch("2000-01-01T12:00:00") == sys_days(2000y / January / 1) + 12h);
+    CHECK(Hub::parse_epoch("2010-01-01T00:00:00") == sys_days(2010y / January / 1));
+    CHECK(Hub::parse_epoch("2024-02-29T23:59:59") == sys_days(2024y / February / 29) + 86'399s);
+    CHECK(Hub::parse_epoch("0001-01-01T00:00:00") == sys_days(1y / January / 1));
+    for (const char* text : {"2023-02-29T00:00:00", "2000-13-01T00:00:00", "2000-00-10T00:00:00",
+                 "0000-01-01T00:00:00", "2000-01-01T24:00:00", "2000-01-01T12:60:00",
+                 "2000-01-01T12:00:60", "2000-01-01 12:00:00", "2000-01-01T12:00",
+                 "2000-1-01T12:00:00", "2000-01-01T12:00:00Z", "+200-01-01T12:00:00", ""}) {
+        CHECK(!Hub::parse_epoch(text));
+    }
 }
 
 // Polls `process` until it finished, for at most `timeout`
@@ -172,6 +189,7 @@ int main() {
     test_catalogue();
     test_generator_list();
     test_scenario_info();
+    test_epoch();
     test_subprocess();
     return Check::result();
 }

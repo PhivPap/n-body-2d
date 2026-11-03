@@ -41,6 +41,18 @@ json read_json(const fs::path& path) {
     return json::parse(file);
 }
 
+// The number of `digits` digits at `text[start]`, or -1
+int digits_at(std::string_view text, size_t start, size_t digits) {
+    int value = 0;
+    for (size_t i = start; i < start + digits; i++) {
+        if (i >= text.size() || text[i] < '0' || text[i] > '9') {
+            return -1;
+        }
+        value = 10 * value + (text[i] - '0');
+    }
+    return value;
+}
+
 std::optional<ScenarioInfo> scenario_info(const json& config) {
     const auto block = config.find("Scenario");
     if (block == config.end() || !block->is_object()) {
@@ -58,6 +70,9 @@ std::optional<ScenarioInfo> scenario_info(const json& config) {
                 info.tips.push_back(tip.get<std::string>());
             }
         }
+    }
+    if (const std::string epoch = text(*block, "epoch"); !epoch.empty()) {
+        info.epoch = parse_epoch(epoch);
     }
     if (const auto bodies = block->find("bodies");
             bodies != block->end() && bodies->is_number_unsigned()) {
@@ -103,6 +118,25 @@ std::optional<ScenarioInfo> read_scenario_info(const fs::path& config_path) {
     catch (const std::exception&) {
         return std::nullopt;
     }
+}
+
+std::optional<std::chrono::sys_seconds> parse_epoch(std::string_view text) {
+    using namespace std::chrono;
+    if (text.size() != 19 || text[4] != '-' || text[7] != '-' || text[10] != 'T'
+            || text[13] != ':' || text[16] != ':') {
+        return std::nullopt;
+    }
+    const int y = digits_at(text, 0, 4), mo = digits_at(text, 5, 2), d = digits_at(text, 8, 2);
+    const int h = digits_at(text, 11, 2), mi = digits_at(text, 14, 2), s = digits_at(text, 17, 2);
+    if (y < 1 || mo < 1 || d < 1 || h < 0 || h > 23 || mi < 0 || mi > 59 || s < 0 || s > 59) {
+        return std::nullopt;
+    }
+    const year_month_day date{year(y), month(static_cast<unsigned>(mo)),
+            day(static_cast<unsigned>(d))};
+    if (!date.ok()) {
+        return std::nullopt;
+    }
+    return sys_days(date) + hours(h) + minutes(mi) + seconds(s);
 }
 
 std::vector<GeneratorEntry> parse_generator_list(std::string_view list_json) {

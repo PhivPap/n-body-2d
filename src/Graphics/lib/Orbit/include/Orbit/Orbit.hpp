@@ -59,6 +59,10 @@ struct Elements {
 // and an orbit inclined less than 1e-12 rad from the x-y plane (or from its other side) is in it.
 std::optional<Elements> elements(Vec rel_pos, Vec rel_vel, double mu);
 
+// The inclination of an orbit with `angular_momentum` to the equator of a body spinning about the
+// unit vector `pole`: the angle from the pole to h, [0, pi] [rad]
+double equator_inclination(Vec angular_momentum, Vec pole);
+
 // How far from its focus trace() draws an orbit: its apoapsis, or how far out an open one goes
 double extent(const Elements& el);
 
@@ -131,14 +135,16 @@ std::optional<Attractor> find_attractor(const Target& target, std::span<const ui
         std::span<const int32_t> primaries, const double* mass, const Vec* pos, const Vec* vel,
         std::span<const uint8_t> excluded);
 
-// Whether a target with `angular_momentum` around `attractor` goes around the other way than the
-// attractor's primary goes around its own primary, its angular momentum more than a right angle
-// from the primary's, like Triton around Neptune. Around a primary without a primary, such as the
-// Sun, whether it goes around the other way than +z turns: inclined more than a right angle, like
-// Halley's comet.
+// Whether a target with `angular_momentum` around `attractor` goes around the other way. If the
+// attractor's primary has a pole (in `poles`, by rank in `named`: unit vectors, zero for none, or
+// empty for no poles), against the primary's spin: inclined more than a right angle to its
+// equator, like Triton around Neptune, while Uranus' moons go round with Uranus' spin. Otherwise
+// against the way the primary goes around its own primary, its angular momentum more than a right
+// angle from the primary's, and around a primary without a primary, such as the Sun, against the
+// way +z turns: inclined more than a right angle, like Halley's comet.
 bool retrograde(Vec angular_momentum, const Attractor& attractor,
         std::span<const uint32_t> named, std::span<const int32_t> primaries, const Vec* pos,
-        const Vec* vel);
+        const Vec* vel, std::span<const Vec> poles = {});
 
 // A body's orbit as the inspector shows it: the body with its satellites (find_satellites()), as
 // the generator builds systems, around their attractor. Their barycentre orbits smoothly, while a
@@ -147,14 +153,16 @@ struct BodyOrbit {
     Attractor attractor;
     Elements elements;
     bool retrograde;
-    uint32_t satellite_count;  // merged with the body
+    std::optional<double> equator_inclination;  // if the attractor's primary has a pole [rad]
+    uint32_t satellite_count;                   // merged with the body
 };
 
-// The orbit of body `index`, whose rank in `named` is `rank` if it is named; nullopt without an
-// attractor or elements
+// The orbit of body `index`, whose rank in `named` is `rank` if it is named, with the poles of the
+// named bodies that have one (`poles`, as retrograde() takes them); nullopt without an attractor
+// or elements
 std::optional<BodyOrbit> body_orbit(uint32_t index, std::optional<uint32_t> rank,
         std::span<const uint32_t> named, std::span<const int32_t> primaries, const double* mass,
-        const Vec* pos, const Vec* vel);
+        const Vec* pos, const Vec* vel, std::span<const Vec> poles = {});
 
 struct Segment {
     sf::Vector2f a, b;

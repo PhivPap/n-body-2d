@@ -17,9 +17,10 @@ static_assert(std::atomic<bool>::is_always_lock_free);
 std::atomic<bool> Controller::sigint_flag = false;
 
 Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, Ui::Context& ui,
-        Hub::ScenarioHub& hub, const std::filesystem::path& config_path)
+        Hub::ScenarioHub& hub, const std::filesystem::path& config_path,
+        std::optional<Hub::ScenarioInfo> scenario)
         : sim(sim), graphics(graphics), ui(ui), hub(hub), config_path(config_path),
-          intro_card(Hub::read_scenario_info(config_path)),
+          intro_card(std::move(scenario)),
           stats_update_rate_limiter(
                   std::chrono::duration<float>(1 / cfg.graphics.panel_update_hz)) {}
 

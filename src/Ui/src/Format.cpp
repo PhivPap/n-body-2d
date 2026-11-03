@@ -27,4 +27,24 @@ std::string si(double x) {
     }
     return fmt::format("{:.3g}{}", x, PREFIXES[prefix]);
 }
+
+std::string date(std::chrono::sys_seconds epoch, double seconds) {
+    using namespace std::chrono;
+    // Far beyond the years shown, and far below where whole seconds overflow
+    constexpr double SECONDS_MAX = 1e12;
+    if (!(std::abs(seconds) < SECONDS_MAX)) {
+        return "-";
+    }
+    const sys_seconds time =
+            epoch + std::chrono::seconds(static_cast<int64_t>(std::floor(seconds)));
+    const sys_days day = floor<days>(time);
+    const year_month_day ymd(day);
+    if (!(ymd.year() >= year(1) && ymd.year() <= year(9999))) {
+        return "-";
+    }
+    const hh_mm_ss clock(floor<minutes>(time - day));
+    return fmt::format("{:04}-{:02}-{:02} {:02}:{:02} TDB", static_cast<int>(ymd.year()),
+            static_cast<unsigned>(ymd.month()), static_cast<unsigned>(ymd.day()),
+            clock.hours().count(), clock.minutes().count());
+}
 }  // namespace Ui::Format

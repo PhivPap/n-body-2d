@@ -70,7 +70,10 @@ void orbit_rows(const InspectorDisplayedData::Orbit& o) {
         Ui::row("Excess speed", speed(*o.excess_speed_m_s));
     }
     Ui::row("Next Pe in", o.time_to_periapsis_s ? time(*o.time_to_periapsis_s) : "passed");
-    Ui::row("Inclination", angle(o.inclination_rad));
+    Ui::row("Inclination", o.equator_inclination_rad
+                                   ? fmt::format("{} (equator {})", angle(o.inclination_rad),
+                                             angle(*o.equator_inclination_rad))
+                                   : angle(o.inclination_rad));
     const double nan = std::numeric_limits<double>::quiet_NaN();
     Ui::row("Node / Arg. Pe", fmt::format("{} / {}", angle(o.ascending_node_rad.value_or(nan)),
                                       angle(o.argument_of_periapsis_rad.value_or(nan))));

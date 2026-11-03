@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "Check.hpp"
+#include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "InputOutput/InputOutput.hpp"
 #include "Logger/Logger.hpp"
@@ -856,6 +857,70 @@ void test_inclined_hierarchy() {
     CHECK(against && against->retrograde && std::abs(against->elements.inclination - PI) < 1e-9);
 }
 
+// A planet in the x-y plane tipped over by 98 degrees like Uranus, with moons in its equator,
+// against its spin and nearly over its poles: with the planet's pole their inclinations are to
+// its equator as they were placed, and those going round with its spin are prograde, although
+// they go round the other way than the planet goes round the Sun, which they are without it.
+// Bodies whose primary has no pole get no equator, and a star's pole gives its planets one.
+void test_poles() {
+    const double sun = 2e30, planet = 8.7e25, a = 2.9e12;
+    const Rotation equator = orientation(0.0, 98.0 * DEG, 0.0);  // to the planet's equator
+    const Vec pole = equator({0.0, 0.0, 1.0});
+    struct Moon {
+        double inclination, node, argument;  // to the planet's equator
+    };
+    const std::vector<Moon> moons = {{0.3 * DEG, 0.4, 1.0}, {157.0 * DEG, 2.0, 0.5},
+            {89.0 * DEG, 4.0, 2.5}};
+    std::vector<double> mass = {sun, planet};
+    std::vector<Vec> pos = {{}, {a, 0.0, 0.0}};
+    std::vector<Vec> vel = {{}, {0.0, std::sqrt(G * (sun + planet) / a), 0.0}};
+    for (const Moon& moon : moons) {
+        const Rotation in_equator = orientation(moon.node, moon.inclination, moon.argument);
+        const auto [moon_pos, moon_vel] = state_at(0.01, 2e8 * static_cast<double>(pos.size()),
+                1.0, {equator(in_equator.x), equator(in_equator.y), equator(in_equator.z)},
+                G * planet);
+        mass.push_back(1e15);  // too light to matter
+        pos.push_back(pos[1] + moon_pos);
+        vel.push_back(vel[1] + moon_vel);
+    }
+    const std::vector<uint32_t> named = {0, 1, 2, 3, 4};
+    const auto primaries = Orbit::find_primaries(named, mass.data(), pos.data());
+    CHECK(primaries == std::vector<int32_t>({-1, 0, 1, 1, 1}));
+    const auto orbit = [&](uint32_t i, std::span<const Vec> poles) {
+        return Orbit::body_orbit(i, i, named, primaries, mass.data(), pos.data(), vel.data(),
+                poles);
+    };
+    const auto equatorial = orbit(2, {});
+    CHECK(equatorial && equatorial->retrograde && !equatorial->equator_inclination);
+    const std::vector<Vec> poles = {{}, pole, {}, {}, {}};
+    for (uint32_t i = 0; i < moons.size(); i++) {
+        const auto moon = orbit(2 + i, poles);
+        CHECK(moon && moon->equator_inclination);
+        if (!moon || !moon->equator_inclination) {
+            continue;
+        }
+        CHECK_NEAR(*moon->equator_inclination, moons[i].inclination, 1e-9);
+        CHECK(moon->retrograde == (moons[i].inclination > PI / 2.0));
+        CHECK(Orbit::retrograde(moon->elements.angular_momentum, moon->attractor, named,
+                      primaries, pos.data(), vel.data(), poles)
+                == moon->retrograde);
+    }
+    // Around the Sun, which has no pole: against +z, and no equator
+    const auto planet_orbit = orbit(1, poles);
+    CHECK(planet_orbit && !planet_orbit->retrograde && !planet_orbit->equator_inclination);
+    // With the Sun's pole 7 degrees from +z
+    const std::vector<Vec> with_sun = {orientation(1.0, 7.0 * DEG, 0.0)({0.0, 0.0, 1.0}), pole, {},
+            {}, {}};
+    const auto tilted = orbit(1, with_sun);
+    CHECK(tilted && !tilted->retrograde && tilted->equator_inclination);
+    CHECK(tilted && tilted->equator_inclination
+            && std::abs(*tilted->equator_inclination - 7.0 * DEG) < 1e-9);
+    // Along, against and across the pole
+    CHECK(Orbit::equator_inclination({0.0, 0.0, 2.0}, {0.0, 0.0, 1.0}) == 0.0);
+    CHECK_NEAR(Orbit::equator_inclination({0.0, 0.0, -2.0}, {0.0, 0.0, 1.0}), PI, 1e-15);
+    CHECK_NEAR(Orbit::equator_inclination({3.0, 0.0, 0.0}, {0.0, 0.0, 1.0}), PI / 2.0, 1e-15);
+}
+
 // The orbit of the tracing tests: e = 0.5, q = 1e11 around the origin
 constexpr double MARGIN_PX = 2.0, TOLERANCE_PX = 0.5;
 
@@ -1355,7 +1420,7 @@ struct Golden {
 // bodies by distance include Uranus and its moons; Ceres' and Uranus' differ by a body too light
 // to count. The x-y plane is the ecliptic: the Moon is inclined to it by 5 degrees, Pluto by 17,
 // Uranus' and Pluto's moons by 98 and 113, and Triton and Halley go round the other way.
-void test_golden(const char* csv_path) {
+void test_golden(const char* csv_path, const char* config_path) {
     const Bodies bodies = IO::parse_csv(csv_path, false);
     const Vec* const pos = bodies.pos_data();
     const Vec* const vel = bodies.vel_data();
@@ -1530,11 +1595,53 @@ void test_golden(const char* csv_path) {
         const auto orbit = body_orbit(id);
         CHECK(orbit && orbit->retrograde == retrograde(id));
     }
+
+    // With the committed config's poles (the bodies' spin axes): inclinations to the primaries'
+    // equators, from the generator's Jacobi orbits, and the moons of Uranus and Pluto prograde
+    // with their planets' spins, while Triton goes round against Neptune's and Halley against the
+    // Sun's
+    std::vector<Vec> poles(named.size());
+    for (const auto& [id, data] : Config::read_body_data(config_path)) {
+        if (data.pole) {
+            poles[rank(id)] = *data.pole;
+        }
+    }
+    const auto with_poles = [&](const std::string& id) {
+        return Orbit::body_orbit(index(id), rank(id), named, primaries, bodies.mass_data(), pos,
+                vel, poles);
+    };
+    const std::vector<std::pair<std::string, double>> equator_inclinations = {
+            {"Earth", 7.25168106 * DEG}, {"Moon", 20.94230395 * DEG},
+            {"Phobos", 1.07523612 * DEG}, {"Deimos", 0.91981822 * DEG}, {"Io", 0.03751313 * DEG},
+            {"Callisto", 0.19907927 * DEG}, {"Titan", 0.36004745 * DEG},
+            {"Iapetus", 15.47233273 * DEG}, {"Miranda", 4.42776608 * DEG},
+            {"Ariel", 0.00272323 * DEG}, {"Triton", 157.33784919 * DEG},
+            {"Nereid", 28.83163000 * DEG}, {"Charon", 0.08413790 * DEG}, {"Nix", 0.09452810 * DEG},
+            {"Hydra", 0.27135630 * DEG}, {"Halley", 155.22323936 * DEG}};
+    for (const auto& [id, inclination] : equator_inclinations) {
+        const auto orbit = with_poles(id);
+        const bool ok = orbit && orbit->equator_inclination
+                        && std::abs(*orbit->equator_inclination - inclination)
+                                   <= (id == "Halley" ? 1e-4 : 1e-8);
+        CHECK(ok);
+        if (!ok && orbit && orbit->equator_inclination) {
+            fmt::println("  {}: {} deg to the equator", id, *orbit->equator_inclination / DEG);
+        }
+        CHECK(orbit && orbit->retrograde == (id == "Triton" || id == "Halley"));
+    }
+    for (const char* id : {"Umbriel", "Titania", "Oberon", "Venus", "Mercury", "Ceres"}) {
+        const auto orbit = with_poles(id);
+        CHECK(orbit && !orbit->retrograde);
+    }
+    // The Sun's pole gives the bodies around it an equator, and it orbits nothing
+    CHECK(with_poles("Venus") && with_poles("Venus")->equator_inclination);
+    CHECK(!with_poles("Sun"));
 }
 }  // namespace
 
 
-// test-orbit [solar-system.csv]: with the CSV, also checks the committed Solar System
+// test-orbit [solar-system.csv solar-system.json]: with them, also checks the committed Solar
+// System
 int main(int argc, const char* argv[]) {
     Log::verbosity = Log::Verbosity::WARNING;
     test_circular();
@@ -1558,6 +1665,7 @@ int main(int argc, const char* argv[]) {
     test_twin_moons();
     test_sphere_of_influence();
     test_inclined_hierarchy();
+    test_poles();
     test_trace_visible();
     test_trace_deep_zoom();
     test_trace_off_screen();
@@ -1571,8 +1679,8 @@ int main(int argc, const char* argv[]) {
     test_trace_close_to_eye();
     test_dashes_turning();
     test_dashes_chasing();
-    if (argc > 1) {
-        test_golden(argv[1]);
+    if (argc > 2) {
+        test_golden(argv[1], argv[2]);
     }
     return Check::result();
 }

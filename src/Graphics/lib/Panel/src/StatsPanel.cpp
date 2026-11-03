@@ -24,6 +24,9 @@ void StatsPanel::draw_contents() {
     Ui::row("FPS", fmt::format("{:.1f}", d.fps));
     Ui::row("Elapsed", time(d.elapsed_s));
     Ui::row("Sim. time", time(d.simulated_time_s));
+    if (d.epoch) {
+        Ui::row("Date", Ui::Format::date(*d.epoch, d.simulated_time_s));
+    }
     Ui::row("Sim. rate", std::isfinite(d.simulation_rate) ? time(d.simulation_rate) + "/s" : "-");
     Ui::end_rows();
 }

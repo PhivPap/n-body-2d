@@ -1,5 +1,8 @@
 #pragma once
 
+#include <chrono>
+#include <optional>
+
 #include "Panel.hpp"
 
 
@@ -11,6 +14,7 @@ struct StatsDisplayedData {
     double elapsed_s;
     double simulated_time_s;
     double simulation_rate;
+    std::optional<std::chrono::sys_seconds> epoch;  // the start's date (TDB), if it has one
 };
 
 class StatsPanel : public DataPanel<StatsDisplayedData> {

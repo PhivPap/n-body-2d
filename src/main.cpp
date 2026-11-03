@@ -50,11 +50,12 @@ std::unique_ptr<Simulation> create_sim(const Config::Simulation& sim_cfg, Bodies
     return nullptr;
 }
 
-// A scenario's run: its config, its bodies with their entries of the Bodies section, their
-// simulation and, with a window, their graphics. Destroyed in reverse: the simulation and the
-// graphics keep references to the config and bodies.
+// A scenario's run: its config with its Scenario block, its bodies with their entries of the
+// Bodies section, their simulation and, with a window, their graphics. Destroyed in reverse: the
+// simulation and the graphics keep references to the config and bodies.
 struct Session {
     const Config cfg;
+    const std::optional<Hub::ScenarioInfo> scenario;
     Bodies bodies;
     const std::vector<Config::IndexedBodyData> body_data;
     std::unique_ptr<Simulation> sim;
@@ -62,6 +63,7 @@ struct Session {
 
     explicit Session(const fs::path& config_path)
             : cfg(config_path),
+              scenario(Hub::read_scenario_info(config_path)),
               bodies(IO::parse_csv(cfg.io.universe_infile.string(), cfg.io.echo_bodies)),
               body_data(Config::index_body_data(cfg.body_data, bodies)),
               sim(create_sim(cfg.sim, bodies, body_data)) {}
@@ -108,7 +110,8 @@ int main(int argc, const char* argv[]) {
                     else {
                         window->setTitle(window_title(*config_path));
                     }
-                    session->graphics.emplace(session->cfg, session->bodies, *window);
+                    session->graphics.emplace(session->cfg, session->bodies, session->body_data,
+                            session->scenario ? session->scenario->epoch : std::nullopt, *window);
                 }
             }
             catch (const std::exception& e) {
@@ -132,7 +135,7 @@ int main(int argc, const char* argv[]) {
             config_path = std::nullopt;
             if (session->graphics) {
                 config_path = Controller(session->cfg, *session->sim, *session->graphics, *ui,
-                        hub, running).run();
+                        hub, running, session->scenario).run();
                 if (config_path) {
                     Controller::show_loading(*window, *ui, *config_path);
                 }

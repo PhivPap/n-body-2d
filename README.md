@@ -67,13 +67,13 @@ result, massless particles among planets, moons and asteroids feel all their pul
 coincident, collinear or coplanar bodies are handled. Relativity and oblateness turn orbits at the
 rates theory gives, every step or every 16 steps, their reactions conserve momentum, the realism
 options switch on exactly what they model, and evaluated every few steps, these forces kick for
-exactly the time that passed, through pauses and timestep changes. They also check the
-viewer's projections, its camera (turning, panning, and zooming that keeps the point under the
-cursor in place), orbital elements (in 3D, and against the elements the generator gives the
-Solar System), orbits traced through perspective and orthographic views, named bodies and labels,
-and the renderer: its colours, tone curve, grid and the trails it keeps in space when the camera
-moves, and its GPU passes and the grid as drawn, read back from the GPU (`renderer-gl`, skipped
-without a display).
+exactly the time that passed, through pauses and timestep changes. They also check the viewer's
+projections, its camera (turning, panning, and zooming that keeps the point under the cursor in
+place), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
+inclinations to its planets' equators), orbits traced through perspective and orthographic views,
+named bodies and labels, and the renderer: its colours, tone curve, grid and the trails it keeps in
+space when the camera moves, and its GPU passes and the grid as drawn, read back from the GPU
+(`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
 scenarios.
@@ -231,18 +231,20 @@ The 1024 heaviest named bodies are kept.
   Positions and velocities are 3D (x, y, z). The elements include the orbit's orientation against
   the x-y plane, the scenario's reference plane (the ecliptic for the Solar System): its
   inclination, the longitude of its ascending node and the argument of periapsis, measured from that
-  node, which orbits in the x-y plane don't have ("-"). The direction is prograde or retrograde:
-  against the attractor's own orbit, so Triton is retrograde around Neptune, and for orbits around a
-  body that orbits nothing, such as the Sun, against the x-y plane, so Halley's comet, inclined
-  162°, is retrograde too. The attractor is the body's primary: of the named bodies at least as
-  heavy, the one with the largest m/d³ (the Earth for the Moon, although the Sun pulls the Moon
-  harder, and for each of two equal stars the other), or what that one orbits if the body is outside
-  its sphere of influence, so Kepler-16b doesn't fall to its lighter sun as it passes it. It is
-  merged with the named bodies that orbit that primary inside the body's distance: Nix orbits Pluto
-  and Charon together, and Kepler-16b both of its suns. The body's satellites, the lighter named
-  bodies inside its sphere of influence, orbit along with it: Pluto's elements are those of the
-  barycentre of Pluto, Charon, Nix and Hydra, as the generator builds the system, since Charon makes
-  Pluto itself wobble.
+  node, which orbits in the x-y plane don't have ("-"). If the attractor's primary has a `pole` in
+  the `Bodies` section, the inclination to its equator follows ("Inclination 97.72° (equator 0.00°)"
+  for Ariel around Uranus), and the direction, prograde or retrograde, is against its spin: Uranus'
+  moons and Charon are prograde, Triton retrograde. Without one it is against the attractor's own
+  orbit, so Triton is retrograde around Neptune, and for orbits around a body that orbits nothing
+  against the x-y plane, so Halley's comet, inclined 162°, is retrograde too. The attractor is the
+  body's primary: of the named bodies at least as heavy, the one with the largest m/d³ (the Earth
+  for the Moon, although the Sun pulls the Moon harder, and for each of two equal stars the other),
+  or what that one orbits if the body is outside its sphere of influence, so Kepler-16b doesn't fall
+  to its lighter sun as it passes it. It is merged with the named bodies that orbit that primary
+  inside the body's distance: Nix orbits Pluto and Charon together, and Kepler-16b both of its suns.
+  The body's satellites, the lighter named bodies inside its sphere of influence, orbit along with
+  it: Pluto's elements are those of the barycentre of Pluto, Charon, Nix and Hydra, as the generator
+  builds the system, since Charon makes Pluto itself wobble.
 - The predicted orbit is the conic of those elements, with its periapsis and apoapsis, drawn in 3D
   as the view shows it: from above, an inclined orbit is foreshortened. Bodies selected together
   have none, since they may be far apart. `A` shows every named body's orbit in light gray (off at
@@ -377,7 +379,7 @@ Ids that match no body are warned about. For example `{"Sun": {"relativistic": t
 | `radius_m`     | Equatorial radius in metres, the reference radius of the zonal harmonics   |
 | `relativistic` | `true`: the body's field of general relativity, to first post-Newtonian order, acts on every lighter body (with `realism.relativity`) |
 | `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body (with `realism.oblateness`). Needs `radius_m` and `pole` |
-| `pole`         | The body's north pole (spin axis) in the universe's frame, `[x, y, z]` of any length but 0 |
+| `pole`         | The body's spin axis (by the right-hand rule) in the universe's frame, `[x, y, z]` of any length but 0: the zonal harmonics turn about it, and the inspector measures its satellites' inclinations from its equator |
 
 ## Universe files
 

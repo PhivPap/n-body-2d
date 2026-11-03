@@ -547,6 +547,10 @@ std::optional<Elements> elements(Vec rel_pos, Vec rel_vel, double mu) {
     return el;
 }
 
+double equator_inclination(Vec angular_momentum, Vec pole) {
+    return std::atan2(angular_momentum.cross(pole).length(), angular_momentum.dot(pole));
+}
+
 double extent(const Elements& el) {
     using namespace Constants::Graphics;
     return el.closed() ? el.apoapsis
@@ -711,7 +715,10 @@ std::optional<Attractor> find_attractor(const Target& target, std::span<const ui
 
 bool retrograde(Vec angular_momentum, const Attractor& attractor,
         std::span<const uint32_t> named, std::span<const int32_t> primaries, const Vec* pos,
-        const Vec* vel) {
+        const Vec* vel, std::span<const Vec> poles) {
+    if (!poles.empty() && poles[attractor.primary_rank] != Vec()) {
+        return angular_momentum.dot(poles[attractor.primary_rank]) < 0.0;
+    }
     const int32_t outer = primaries[attractor.primary_rank];
     if (outer < 0) {
         return angular_momentum.z < 0.0;
@@ -722,7 +729,8 @@ bool retrograde(Vec angular_momentum, const Attractor& attractor,
 
 std::optional<BodyOrbit> body_orbit(uint32_t index, std::optional<uint32_t> rank,
         std::span<const uint32_t> named, std::span<const int32_t> primaries, const double* mass,
-        const Vec* pos, const Vec* vel) {
+        const Vec* pos, const Vec* vel, std::span<const Vec> poles) {
+    assert(poles.empty() || poles.size() == named.size());
     std::vector<uint32_t> members{index};
     std::vector<uint8_t> excluded(named.size(), 0);
     if (rank) {
@@ -742,8 +750,14 @@ std::optional<BodyOrbit> body_orbit(uint32_t index, std::optional<uint32_t> rank
     if (!el) {
         return std::nullopt;
     }
+    const bool has_pole = !poles.empty() && poles[attractor->primary_rank] != Vec();
     return BodyOrbit{.attractor = *attractor, .elements = *el,
-            .retrograde = retrograde(el->angular_momentum, *attractor, named, primaries, pos, vel),
+            .retrograde = retrograde(el->angular_momentum, *attractor, named, primaries, pos, vel,
+                    poles),
+            .equator_inclination = has_pole ? std::optional(equator_inclination(
+                                                      el->angular_momentum,
+                                                      poles[attractor->primary_rank]))
+                                            : std::nullopt,
             .satellite_count = static_cast<uint32_t>(members.size() - 1)};
 }
 

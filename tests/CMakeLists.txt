@@ -10,13 +10,14 @@ add_executable(test-input-output ${CMAKE_CURRENT_LIST_DIR}/InputOutputTest.cpp)
 target_link_libraries(test-input-output PRIVATE lib-input-output lib-logger)
 add_test(NAME input-output COMMAND test-input-output)
 
-# test-orbit [solar-system.csv]: orbital elements, attractors and orbit tracing, and with the CSV
-# the elements the generator gave the committed Solar System
+# test-orbit [solar-system.csv solar-system.json]: orbital elements, attractors and orbit
+# tracing, and with the committed Solar System the elements the generator gave it, also to the
+# equators of its config's poles
 add_executable(test-orbit ${CMAKE_CURRENT_LIST_DIR}/OrbitTest.cpp)
 target_link_libraries(test-orbit PRIVATE lib-graphics-orbit lib-graphics-named-bodies
-        lib-input-output lib-constants lib-logger)
-add_test(NAME kepler
-        COMMAND test-orbit ${CMAKE_SOURCE_DIR}/scenarios/solar-system.csv)
+        lib-input-output lib-config lib-constants lib-logger)
+add_test(NAME kepler COMMAND test-orbit ${CMAKE_SOURCE_DIR}/scenarios/solar-system.csv
+        ${CMAKE_SOURCE_DIR}/scenarios/solar-system.json)
 
 # test-camera: projections from the world to the window, and the orbit camera
 add_executable(test-camera ${CMAKE_CURRENT_LIST_DIR}/CameraTest.cpp)

@@ -17,9 +17,11 @@ class Controller {
 public:
     static std::atomic<bool> sigint_flag;  // set by the SIGINT handler
     
-    // `config_path`: the scenario's, which the hub shows as running
+    // `config_path`: the scenario's, which the hub shows as running, and `scenario` its Scenario
+    // block, which the intro card shows
     Controller(const Config& cfg, Simulation& sim, Graphics& graphics, Ui::Context& ui,
-            Hub::ScenarioHub& hub, const std::filesystem::path& config_path);
+            Hub::ScenarioHub& hub, const std::filesystem::path& config_path,
+            std::optional<Hub::ScenarioInfo> scenario);
     // Runs the simulation in the window until it finishes, the window closes, Ctrl+C or another
     // scenario is picked in the hub (Esc), and returns the config to run next, if any
     std::optional<std::filesystem::path> run();

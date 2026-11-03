@@ -34,6 +34,8 @@ struct InspectorDisplayedData {
         std::optional<double> excess_speed_m_s;     // open orbits
         std::optional<double> time_to_periapsis_s;  // nullopt: moving away on an open orbit
         double inclination_rad;                     // to the x-y plane
+        // To the primary's equator, if the primary has a pole
+        std::optional<double> equator_inclination_rad;
         std::optional<double> ascending_node_rad;   // nullopt: in the x-y plane
         std::optional<double> argument_of_periapsis_rad;
         bool retrograde;

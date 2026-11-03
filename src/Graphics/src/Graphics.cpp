@@ -158,7 +158,9 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
 }
 }  // namespace
 
- Graphics::Graphics(const Config& cfg, const Bodies& bodies, sf::RenderWindow& window)
+ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
+        std::span<const Config::IndexedBodyData> body_data,
+        std::optional<std::chrono::sys_seconds> epoch, sf::RenderWindow& window)
         : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
           window(window),
@@ -247,12 +249,20 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
         data.elapsed_s = 0;
         data.simulated_time_s = 0;
         data.simulation_rate = std::numeric_limits<double>::quiet_NaN();
+        data.epoch = epoch;
     }
     update_inspector_panel();
     update_legend_panel();
 
     // No primaries until an orbit needs them (body_orbit())
     primaries.assign(named_bodies.indices().size(), -1);
+    named_poles.assign(named_bodies.indices().size(), {});
+    for (const Config::IndexedBodyData& entry : body_data) {
+        const auto rank = named_bodies.rank(static_cast<uint32_t>(entry.index));
+        if (entry.data.pole && rank) {
+            named_poles[*rank] = *entry.data.pole;
+        }
+    }
     update_tracked_bodies();
 }
 
@@ -352,7 +362,8 @@ void Graphics::update_primaries() {
 std::optional<Orbit::BodyOrbit> Graphics::body_orbit(uint32_t index) {
     primaries_update_rate_limiter.try_call(std::bind(&Graphics::update_primaries, this));
     return Orbit::body_orbit(index, named_bodies.rank(index), named_bodies.indices(), primaries,
-            bodies.mass_data(), body_positions_cache.data(), body_velocities_cache.data());
+            bodies.mass_data(), body_positions_cache.data(), body_velocities_cache.data(),
+            named_poles);
 }
 
 // How far from a body's centre the cursor is on it: bodies drawn bigger give it more room
@@ -667,6 +678,7 @@ void Graphics::update_inspector_panel() {
                                            ? std::optional(el.time_to_periapsis)
                                            : std::nullopt,
             .inclination_rad = el.inclination,
+            .equator_inclination_rad = selection_orbit->equator_inclination,
             .ascending_node_rad = el.ascending_node,
             .argument_of_periapsis_rad = el.argument_of_periapsis,
             .retrograde = selection_orbit->retrograde,

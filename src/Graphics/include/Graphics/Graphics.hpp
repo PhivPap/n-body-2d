@@ -1,6 +1,8 @@
 #pragma once
 
+#include <chrono>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "ActionLog/ActionLog.hpp"
@@ -42,8 +44,12 @@ public:
     // What dragging the grabbed view does to the camera
     enum class ViewDrag { TURN, PAN };
 
-    // Draws on `window`, which it applies the config's frame rate and vsync to
-    Graphics(const Config& cfg, const Bodies& bodies, sf::RenderWindow& window);
+    // Draws `bodies` on `window`, which it applies the config's frame rate and vsync to, with
+    // their entries of the Bodies section (`body_data`) and the date the simulation starts at,
+    // if it has one (`epoch`)
+    Graphics(const Config& cfg, const Bodies& bodies,
+            std::span<const Config::IndexedBodyData> body_data,
+            std::optional<std::chrono::sys_seconds> epoch, sf::RenderWindow& window);
     sf::RenderWindow& get_window();
     void resize_view(sf::Vector2f new_size);
     // A wheel step dollies towards the point under `position` (the event's) at the target's depth
@@ -152,6 +158,7 @@ private:
     // its last call, whose trails may take a last sample at the next frame
     std::vector<uint32_t> tracked_bodies, previously_tracked;
     std::vector<int32_t> primaries;  // per named body, see Orbit::find_primaries
+    std::vector<Orbit::Vec> named_poles;  // per named body, its pole or zero, see Orbit::body_orbit
     RLCaller primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
     std::optional<Orbit::BodyOrbit> selection_orbit{};
     uint64_t frame = 0;
