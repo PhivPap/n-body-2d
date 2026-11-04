@@ -1,4 +1,7 @@
 #include <fstream>
+#include <iterator>
+#include <map>
+#include <string>
 
 #include "Body/Body.hpp"
 #include "Check.hpp"
@@ -91,8 +94,10 @@ Config parse_text(const fs::path& dir, const std::string& text) {
     return Config(path);
 }
 
-Config parse(const fs::path& dir, const json& j) {
-    return parse_text(dir, j.dump(4));
+Config parse(const fs::path& dir, const json& j, const Config::RealismOverrides& realism = {}) {
+    const fs::path path = dir / "config.json";
+    std::ofstream(path) << j.dump(4);
+    return Config(path, realism);
 }
 
 void test_valid(const fs::path& dir) {
@@ -229,6 +234,61 @@ void test_realism(const fs::path& dir) {
     CHECK(parse(dir, j).body_data.at("Jupiter").zonal.size() == 2);
 }
 
+// A run's realism options instead of the config's, validated as the file's, the file unchanged
+void test_realism_overrides(const fs::path& dir) {
+    using Realism = Config::Simulation::Realism;
+    // The options' names are the config's keys
+    for (const auto& [name, on] : Realism::OPTIONS) {
+        json j = with("/Simulation/realism", {{"relativity", false}, {"oblateness", false},
+                {"extra_force_interval", 1}});
+        j["Simulation"]["realism"][std::string(name)] = true;
+        CHECK(parse(dir, j).sim.realism.*on);
+        CHECK(parse(dir, j).sim.realism.options_on() == name);
+        CHECK(Realism::option(name) && Realism::option(name)->on == on);
+    }
+    CHECK(!Realism::option("tides") && !Realism::option("") && !Realism::option("Relativity"));
+
+    // Each option and the interval alone, the others as the config has them
+    const Realism own = parse(dir, valid_config()).sim.realism;
+    CHECK(own.relativity && !own.oblateness && own.extra_force_interval == 8);
+    Realism realism = parse(dir, valid_config(), {.options = {{"oblateness", true}}}).sim.realism;
+    CHECK(realism.relativity && realism.oblateness && realism.extra_force_interval == 8);
+    CHECK(realism.options_on() == "relativity, oblateness");
+    realism = parse(dir, valid_config(), {.options = {{"relativity", false}}}).sim.realism;
+    CHECK(!realism.relativity && !realism.oblateness && realism.options_on() == "none");
+    realism = parse(dir, valid_config(), {.extra_force_interval = 1000}).sim.realism;
+    CHECK(realism.relativity && !realism.oblateness && realism.extra_force_interval == 1000);
+    const std::string file = valid_config().dump(4);
+    std::ifstream read(dir / "config.json");
+    CHECK(std::string(std::istreambuf_iterator<char>(read), {}) == file);
+
+    // The command line's lists: the options named on, every other off
+    using Overrides = Config::RealismOverrides;
+    const std::map<std::string, bool> none{{"oblateness", false}, {"relativity", false}};
+    CHECK(Overrides::options_from_list("none") == none);
+    CHECK(Overrides::options_from_list("") == none);
+    CHECK(Overrides::options_from_list(",") == none);
+    using Options = std::map<std::string, bool>;
+    CHECK((Overrides::options_from_list("oblateness")
+            == Options{{"oblateness", true}, {"relativity", false}}));
+    CHECK((Overrides::options_from_list(" relativity , oblateness")
+            == Options{{"oblateness", true}, {"relativity", true}}));
+    CHECK((Overrides::options_from_list("tides,relativity")
+            == Options{{"oblateness", false}, {"relativity", true}, {"tides", true}}));
+    realism = parse(dir, valid_config(), {.options = Overrides::options_from_list("oblateness"),
+            .extra_force_interval = 16}).sim.realism;
+    CHECK(!realism.relativity && realism.oblateness && realism.extra_force_interval == 16);
+    CHECK(Overrides().empty() && !Overrides({.extra_force_interval = 1}).empty());
+    CHECK(!Overrides({.options = none}).empty());
+
+    // Bench's parser
+    Realism bench{.relativity = true, .oblateness = true, .extra_force_interval = 4};
+    CHECK(bench.override_with({.options = Overrides::options_from_list("relativity")}));
+    CHECK(bench.relativity && !bench.oblateness && bench.extra_force_interval == 4);
+    CHECK(!bench.override_with({.options = Overrides::options_from_list("oblate")}));
+    CHECK(!bench.relativity && !bench.oblateness);  // the known ones still taken
+}
+
 void test_color_mode_case(const fs::path& dir) {
     const Config cfg = parse(dir, with("/Graphics/render/color_mode", "dOPPLER"));
     CHECK(cfg.graphics.color_mode == ColorMode::DOPPLER);
@@ -288,6 +348,17 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Simulation/realism/relativity", "yes")));
     for (const int interval : {0, 1001, -1}) {
         CHECK_THROWS(parse(dir, with("/Simulation/realism/extra_force_interval", interval)));
+    }
+    // Overrides as the file's options
+    CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tides", true}}}));
+    CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tides", false}}}));
+    CHECK_THROWS(parse(dir, valid_config(), {.options = {{"Relativity", true}}}));
+    CHECK_THROWS(parse(dir, valid_config(),
+            {.options = Config::RealismOverrides::options_from_list("relativity,tides")}));
+    CHECK_THROWS(parse(dir, valid_config(),
+            {.options = Config::RealismOverrides::options_from_list("none,relativity")}));
+    for (const uint32_t interval : {0u, 1001u}) {
+        CHECK_THROWS(parse(dir, valid_config(), {.extra_force_interval = interval}));
     }
     CHECK_THROWS(parse(dir, without("/Graphics/render")));
     CHECK_THROWS(parse(dir, without("/Graphics/show_legend_panel")));
@@ -363,6 +434,7 @@ int main() {
     test_paths(dir.path);
     test_algorithm_case(dir.path);
     test_realism(dir.path);
+    test_realism_overrides(dir.path);
     test_color_mode_case(dir.path);
     test_projection_case(dir.path);
     test_camera_limits(dir.path);

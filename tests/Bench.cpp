@@ -2,7 +2,6 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -222,21 +221,13 @@ void add_simulation_arguments(argparse::ArgumentParser& parser) {
     parser.add_argument("softening_m").help("Plummer softening length (m)").scan<'g', double>();
 }
 
-// The realism options of a comma-separated list, with the extra forces every `interval` steps
+// The realism options of a comma-separated list on, the others off, with the extra forces every
+// `interval` steps
 Config::Simulation::Realism realism_options(const std::string& list, uint32_t interval) {
     Config::Simulation::Realism realism{.relativity = false, .oblateness = false,
             .extra_force_interval = interval};
-    std::stringstream options(list);
-    for (std::string option; std::getline(options, option, ',');) {
-        if (option == "relativity") {
-            realism.relativity = true;
-        }
-        else if (option == "oblateness") {
-            realism.oblateness = true;
-        }
-        else {
-            throw std::runtime_error("Unknown realism option `" + option + "`");
-        }
+    if (!realism.override_with({.options = Config::RealismOverrides::options_from_list(list)})) {
+        throw std::runtime_error("Unknown realism options in `" + list + "`");
     }
     return realism;
 }

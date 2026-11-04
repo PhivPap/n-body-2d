@@ -226,6 +226,8 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
         data.softening_length_m = cfg.sim.softening_length_m;
         data.threads = cfg.sim.threads;
         data.show_threads = cfg.sim.simtype == Config::Simulation::SimType::BARNES_HUT;
+        data.realism = cfg.sim.realism.options_on();
+        data.extra_force_interval = cfg.sim.realism.extra_force_interval;
         data.fov_deg = graphics_cfg.camera.fov_deg;
         data.vsync = graphics_cfg.vsync_enabled;
         data.grid = show_grid;

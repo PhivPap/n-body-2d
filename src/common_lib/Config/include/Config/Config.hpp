@@ -1,9 +1,11 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "SFML/Graphics/Color.hpp"
@@ -17,6 +19,19 @@ class Bodies;
 
 class Config {
 public:
+    // Realism options that a run takes instead of its config's (the hub's choice, the command
+    // line's), validated as the config's own: the file stays as it is
+    struct RealismOverrides {
+        std::map<std::string, bool> options{};  // by name, each one of Simulation::Realism::OPTIONS
+        std::optional<uint32_t> extra_force_interval{};
+
+        // The command line's list: "relativity,oblateness" turns those options on and every other
+        // off, "none" (or nothing) turns them all off. Names that aren't options are kept, for
+        // the validation to refuse.
+        static std::map<std::string, bool> options_from_list(std::string_view list);
+        bool empty() const;
+    };
+
     struct IO {
         fs::path universe_infile;
         fs::path universe_outfile;
@@ -34,6 +49,21 @@ public:
             bool oblateness;  // the oblate bodies' zonal harmonics
             // Their forces are evaluated every so many steps and kick by as many steps' worth
             uint32_t extra_force_interval;
+
+            // An option, by the name that configs, the command line and the hub give it
+            struct Option {
+                std::string_view name;
+                bool Realism::* on;
+            };
+            static const std::array<Option, 2> OPTIONS;
+
+            // The option called `name`, or nullptr
+            static const Option* option(std::string_view name);
+            // Takes the overridden options and interval. Returns false, logging each, if a name is
+            // no option's (the others are taken).
+            bool override_with(const RealismOverrides& overrides);
+            // The options that are on: "relativity, oblateness", or "none"
+            std::string options_on() const;
         };
 
         double timestep;
@@ -127,6 +157,8 @@ public:
 
     Config() = delete;
     Config(const fs::path& path);
+    // The config at `path`, run with `realism`'s options instead of its own
+    Config(const fs::path& path, const RealismOverrides& realism);
     void print();
 
     // The Bodies section of the config at `path`, validated, without the rest of the config

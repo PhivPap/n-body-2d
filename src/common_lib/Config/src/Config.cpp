@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <ranges>
 #include <set>
 #include <system_error>
 
@@ -46,7 +47,9 @@ static std::map<std::string, Config::BodyData> parse_body_data(const json& j_bod
     return body_data;
 }
 
-Config::Config(const fs::path& path) {
+Config::Config(const fs::path& path) : Config(path, RealismOverrides{}) {}
+
+Config::Config(const fs::path& path, const RealismOverrides& realism) {
     const StopWatch sw;
     bool echo_config = false;
     try {
@@ -128,8 +131,16 @@ Config::Config(const fs::path& path) {
         throw std::runtime_error("Failed to parse config: `" + path.string() + "`");
     }
 
-    if (!validate()) {
+    // The run's realism options, validated with the rest
+    const bool realism_ok = sim.realism.override_with(realism);
+    if (!validate() || !realism_ok) {
         throw std::runtime_error("Failed to validate config: `" + path.string() + "`");
+    }
+    if (!realism.empty()) {
+        const uint32_t interval = sim.realism.extra_force_interval;
+        Log::info("Realism options of the run instead of the config's: {}, extra forces every {}",
+                sim.realism.options_on(),
+                interval == 1 ? "step" : fmt::format("{} steps", interval));
     }
 
     if (echo_config) {
@@ -434,6 +445,69 @@ bool Config::Simulation::parse_simtype() {
     }
 
     return ok;
+}
+
+const std::array<Config::Simulation::Realism::Option, 2> Config::Simulation::Realism::OPTIONS{{
+        {"relativity", &Realism::relativity}, {"oblateness", &Realism::oblateness}}};
+
+const Config::Simulation::Realism::Option* Config::Simulation::Realism::option(
+        std::string_view name) {
+    const auto it = std::ranges::find(OPTIONS, name, &Option::name);
+    return it != OPTIONS.end() ? &*it : nullptr;
+}
+
+bool Config::Simulation::Realism::override_with(const RealismOverrides& overrides) {
+    bool ok = true;
+    for (const auto& [name, on] : overrides.options) {
+        if (const Option* found = option(name)) {
+            this->*found->on = on;
+            continue;
+        }
+        ok = false;
+        std::string options;
+        for (const Option& known : OPTIONS) {
+            options += fmt::format("{}`{}`", options.empty() ? "" : ", ", known.name);
+        }
+        Log::error("Config::Simulation::realism: `{}` is not one of the realism options {}", name,
+                options);
+    }
+    if (overrides.extra_force_interval) {
+        extra_force_interval = *overrides.extra_force_interval;
+    }
+    return ok;
+}
+
+std::string Config::Simulation::Realism::options_on() const {
+    std::string on;
+    for (const auto& [name, member] : OPTIONS) {
+        if (this->*member) {
+            on += fmt::format("{}{}", on.empty() ? "" : ", ", name);
+        }
+    }
+    return on.empty() ? "none" : on;
+}
+
+std::map<std::string, bool> Config::RealismOverrides::options_from_list(std::string_view list) {
+    std::map<std::string, bool> options;
+    for (const Simulation::Realism::Option& option : Simulation::Realism::OPTIONS) {
+        options.emplace(option.name, false);
+    }
+    if (list == "none") {
+        return options;
+    }
+    for (const auto part : std::views::split(list, ',')) {
+        std::string_view name(part.begin(), part.end());
+        name.remove_prefix(std::min(name.find_first_not_of(' '), name.size()));
+        name.remove_suffix(name.size() - std::min(name.find_last_not_of(' ') + 1, name.size()));
+        if (!name.empty()) {
+            options[std::string(name)] = true;
+        }
+    }
+    return options;
+}
+
+bool Config::RealismOverrides::empty() const {
+    return options.empty() && !extra_force_interval;
 }
 
 std::string Config::Simulation::to_string() const {

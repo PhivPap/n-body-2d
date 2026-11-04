@@ -28,6 +28,10 @@ void ConfigPanel::draw_contents() {
     if (d.show_threads) {  // the CPU tree's
         Ui::row("Threads", fmt::format("{}", d.threads));
     }
+    Ui::row("Realism", d.realism);
+    if (d.extra_force_interval > 1) {
+        Ui::row("Extra forces", fmt::format("every {} steps", d.extra_force_interval));
+    }
     Ui::gap_row();
     Ui::row("Camera", d.projection);
     Ui::row("Distance", Log::Distance::from(d.camera_distance_m).to_string());

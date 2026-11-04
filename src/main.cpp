@@ -50,9 +50,9 @@ std::unique_ptr<Simulation> create_sim(const Config::Simulation& sim_cfg, Bodies
     return nullptr;
 }
 
-// A scenario's run: its config with its Scenario block, its bodies with their entries of the
-// Bodies section, their simulation and, with a window, their graphics. Destroyed in reverse: the
-// simulation and the graphics keep references to the config and bodies.
+// A scenario's run: its config, with the run's realism options, and its Scenario block, its bodies
+// with their entries of the Bodies section, their simulation and, with a window, their graphics.
+// Destroyed in reverse: the simulation and the graphics keep references to the config and bodies.
 struct Session {
     const Config cfg;
     const std::optional<Hub::ScenarioInfo> scenario;
@@ -61,8 +61,8 @@ struct Session {
     std::unique_ptr<Simulation> sim;
     std::optional<Graphics> graphics;
 
-    explicit Session(const fs::path& config_path)
-            : cfg(config_path),
+    Session(const fs::path& config_path, const Config::RealismOverrides& realism)
+            : cfg(config_path, realism),
               scenario(Hub::read_scenario_info(config_path)),
               bodies(IO::parse_csv(cfg.io.universe_infile.string(), cfg.io.echo_bodies)),
               body_data(Config::index_body_data(cfg.body_data, bodies)),
@@ -99,7 +99,10 @@ int main(int argc, const char* argv[]) {
         while (config_path) {
             std::optional<Session> session;
             try {
-                session.emplace(*config_path);
+                // The command line's realism options are its config's
+                session.emplace(*config_path, *config_path == clargs.config
+                                                      ? clargs.realism
+                                                      : Config::RealismOverrides{});
                 if (window || session->cfg.graphics.enabled) {
                     if (!window) {
                         window.emplace(

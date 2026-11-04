@@ -83,6 +83,7 @@ scenarios.
 ```sh
 ./build/n-body                                # the scenario hub
 ./build/n-body scenarios/solar-system.json    # a scenario
+./build/n-body scenarios/solar-system.json --realism relativity   # with general relativity
 ```
 
 Without a config, the window opens on the **scenario hub**, which lists the scenarios in
@@ -110,6 +111,9 @@ the mouse wheel.
   [universe files](#universe-files).
 - Paths in a config are relative to the config file, so you can start the simulator from any
   directory.
+- `--realism relativity,oblateness` (or `none`) and `--extra-force-interval 16` run the config
+  with these realism options (see Configuration) instead of its own, without changing the file.
+  The config panel (F2) shows the options a run has.
 - `--verbosity INFO` (or `WARNING`, `ERROR`) prints less; the default is `DEBUG`.
 
 ## Controls
@@ -313,11 +317,12 @@ the Whirlpool two grand-design arms, the colliding galaxies tidal tails that lea
 plane and the dwarf galaxy streams round its host, the star is shredded with half its debris bound
 to the black hole, and the toy universe grows a web while it expands to 3x its size as a closed
 Friedmann universe does, then falls back. `--realism relativity,oblateness` turns the realism
-options on in the configs it writes (`none` off; by default only `solar-system-1976` has them), and
-`--verify` then checks what they do too: S2's orbit turns by general relativity's 12 arcminutes an
-orbit, Mimas' node regresses as Saturn's zonal harmonics make it, moons keep their inclinations to
-their Laplace planes, and `solar-system-1976` lands within kilometres of JPL Horizons' planets
-after 50 years (about 4 minutes) and its moons after one.
+options on in the configs it writes (`none` off; by default only `solar-system-1976` has them;
+the simulator's own `--realism` turns them on for a run instead), and `--verify` then checks what
+they do too: S2's orbit turns by general relativity's 12 arcminutes an orbit, Mimas' node regresses
+as Saturn's zonal harmonics make it, moons keep their inclinations to their Laplace planes, and
+`solar-system-1976` lands within kilometres of JPL Horizons' planets after 50 years (about 4
+minutes) and its moons after one.
 
 Scenarios with more than 600 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
@@ -403,9 +408,10 @@ and the S-stars from Earth.
   post-Newtonian term of general relativity to its pull on every lighter body (Mercury's perihelion
   advances by 43 arcseconds a century from it), or oblate, which adds its zonal harmonics about its
   pole, which stays fixed. These act where the realism options `relativity` and `oblateness` are on,
-  which only `solar-system-1976` does of the generated scenarios: the Solar System has the Sun's
-  relativity and the harmonics of the Sun and the planets, `saturn-rings` Saturn's and `sgr-a-star`
-  the black hole's relativity, for the options to turn on (see Accuracy below). The other bodies
+  which only `solar-system-1976` does of the generated configs, and which `--realism` turns on for
+  a run: the Solar System has the Sun's relativity and the harmonics of the Sun and the planets,
+  `saturn-rings` Saturn's and `sgr-a-star` the black hole's relativity, for the options to turn on
+  (see Accuracy below). The other bodies
   pull it back, so momentum is conserved. Each
   such body costs a pass over all the bodies whenever these forces are evaluated, on every
   algorithm: every step, the Solar System with the Sun and six oblate planets runs at about half its
