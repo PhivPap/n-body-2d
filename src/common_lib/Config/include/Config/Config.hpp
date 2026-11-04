@@ -46,7 +46,13 @@ public:
         // every option off is the plain simulation, which pays nothing for them
         struct Realism {
             bool relativity;  // the relativistic bodies' 1PN fields
+            // With relativity: every body's 1PN field on every other, by the
+            // Einstein-Infeld-Hoffmann equations, instead of the relativistic bodies' on the
+            // lighter ones (All Pairs only)
+            bool all_pairs_relativity;
             bool oblateness;  // the oblate bodies' zonal harmonics
+            // A fourth-order integrator: each step three leapfrog steps (Yoshida's composition)
+            bool fourth_order;
             // Their forces are evaluated every so many steps and kick by as many steps' worth
             uint32_t extra_force_interval;
 
@@ -54,11 +60,18 @@ public:
             struct Option {
                 std::string_view name;
                 bool Realism::* on;
+                // The option that it refines, which must be on for it to act ("" for none)
+                std::string_view needs;
+                // An extra force, which the extra forces' interval applies to (the integrator
+                // isn't one)
+                bool extra_force;
             };
-            static const std::array<Option, 2> OPTIONS;
+            static const std::array<Option, 4> OPTIONS;
 
             // The option called `name`, or nullptr
             static const Option* option(std::string_view name);
+            // Whether `option` is on, and the option it refines too
+            bool acts(const Option& option) const;
             // Takes the overridden options and interval. Returns false, logging each, if a name is
             // no option's (the others are taken).
             bool override_with(const RealismOverrides& overrides);

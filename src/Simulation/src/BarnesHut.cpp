@@ -553,9 +553,16 @@ void BarnesHut::walk_groups(uint32_t thread, double kick, double drift, double e
             }
             sf::Vector3<double>& vel = bodies.vel(order[i]);
             sf::Vector3<double>& pos = bodies.pos(order[i]);
-            vel += sf::Vector3<double>(acc_x, acc_y, acc_z) * acc_kick;
             if (extra) {
-                vel += extra[order[i]] * extra_kick;
+                // Both kicks summed before the velocity takes them (see AllPairsSim), which
+                // fast math mustn't reassociate
+                const sf::Vector3<double>& e = extra[order[i]];
+                vel.x += __builtin_assoc_barrier(acc_x * acc_kick + e.x * extra_kick);
+                vel.y += __builtin_assoc_barrier(acc_y * acc_kick + e.y * extra_kick);
+                vel.z += __builtin_assoc_barrier(acc_z * acc_kick + e.z * extra_kick);
+            }
+            else {
+                vel += sf::Vector3<double>(acc_x, acc_y, acc_z) * acc_kick;
             }
             pos += vel * drift;
             drifted = {std::min(drifted.min_x, pos.x), std::max(drifted.max_x, pos.x),

@@ -14,7 +14,9 @@
         "threads": 1,
         "realism": {
             "relativity": false,
+            "all_pairs_relativity": false,
             "oblateness": false,
+            "fourth_order": false,
             "extra_force_interval": 1
         }
     },
@@ -204,13 +206,27 @@
                     "name": "relativity",
                     "label": "General relativity",
                     "speed": 0.87,
+                    "interval_speed": 0.8,
                     "effect": "From 1976: Mercury within 10 km of JPL after 50 years, not 12,900"
+                },
+                {
+                    "name": "all_pairs_relativity",
+                    "label": "All pairs (EIH)",
+                    "speed": 0.25,
+                    "interval_speed": 0.17,
+                    "effect": "From 1976: the Moon 38 km from JPL after 50 years, not 204"
                 },
                 {
                     "name": "oblateness",
                     "label": "Oblateness",
                     "speed": 0.46,
                     "effect": "From 1976: Io 190 km from JPL a year on, not 586,000 km"
+                },
+                {
+                    "name": "fourth_order",
+                    "label": "Fourth-order steps",
+                    "speed": 0.34,
+                    "effect": "3x the step, as fast: Phobos 12 km off a year at 92 s, not 1,056"
                 }
             ],
             "intervals": [
@@ -220,11 +236,11 @@
                 },
                 {
                     "interval": 4,
-                    "effect": "From 1976: Mercury 0.8 km from JPL after 50 years, 0.7 every step"
+                    "effect": "From 1976: Mercury 0.7 km from JPL after 50 years, as every step"
                 },
                 {
                     "interval": 16,
-                    "effect": "From 1976: Mercury 0.9 km from JPL after 50 years, 0.7 every step"
+                    "effect": "From 1976: Mercury 0.8 km from JPL after 50 years, 0.7 every step"
                 }
             ]
         }

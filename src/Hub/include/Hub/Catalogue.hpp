@@ -21,7 +21,12 @@ namespace fs = std::filesystem;
 struct RealismOffer {
     std::string option{};  // its name
     std::string label{};
-    double speed = 1.0;    // with it alone, against without it, every step, on the reference PC
+    // With it alone, against without it, every step, on the reference PC; an option that refines
+    // another (Option::needs): as much more of a step's time as it takes with that one
+    double speed = 1.0;
+    // The same when the extra forces are evaluated every few steps, which evaluates the 1PN terms
+    // twice (the speed if the block gives none)
+    double interval_speed = speed;
     std::string effect{};
     // Why setting it unlike the config may not do what it says: its bodies were built for the
     // config's options
@@ -55,7 +60,9 @@ struct ScenarioInfo {
 
 // A run's speed with the `realism` options against the plain simulation's, from the speeds that
 // `offers` give the options alone: their extra forces add their time to a step's, every
-// `extra_force_interval` steps. Options that aren't offered count as free.
+// `extra_force_interval` steps (at their interval speeds if above 1), and an integrator that
+// isn't an extra force multiplies a step's time by its force evaluations, the extra forces' too
+// every step. Options that aren't offered, or don't act, count as free.
 double realism_speed(std::span<const RealismOffer> offers,
         const Config::Simulation::Realism& realism);
 

@@ -30,7 +30,7 @@ void ConfigPanel::draw_contents() {
     }
     // Only while realism options are on: at 1600x900 the legend has room for no more rows
     if (!d.realism.empty()) {
-        Ui::row("Realism", d.realism);
+        Ui::list_rows("Realism", d.realism);
         if (d.extra_force_interval > 1) {
             Ui::row("Extra forces", fmt::format("every {} steps", d.extra_force_interval));
         }

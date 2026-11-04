@@ -37,8 +37,8 @@ AllPairsSim::AllPairsSim(const Config::Simulation& sim_cfg, Bodies& bodies,
         const std::vector<Config::IndexedBodyData>& body_data)
         : Simulation(sim_cfg, bodies, body_data), x(bodies.n), y(bodies.n), z(bodies.n),
           vel_x(bodies.n), vel_y(bodies.n), vel_z(bodies.n), mass(bodies.n),
-          extra_acc(extra_sources.empty() ? 0 : bodies.n),
-          extra_reactions(extra_sources.size()) {}
+          extra_acc(extra_forces ? bodies.n : 0), extra_reactions(extra_sources.size()),
+          dv_x(extra_acc.size()), dv_y(extra_acc.size()), dv_z(extra_acc.size()) {}
 
 AllPairsSim::~AllPairsSim() {
     if (get_state() == State::RUNNING) {
@@ -60,10 +60,12 @@ void AllPairsSim::on_run() {
 
 void AllPairsSim::step(double kick, double drift, double extra_kick) {
     if (extra_kick != 0.0) {
-        kick_extra(extra_kick);
+        kick_with_extra(kick, extra_kick);
     }
-    kick_pairs(bodies.n, x.data(), y.data(), z.data(), mass.data(), vel_x.data(), vel_y.data(),
-            vel_z.data(), epsilon_squared, kick);
+    else {
+        kick_pairs(bodies.n, x.data(), y.data(), z.data(), mass.data(), vel_x.data(),
+                vel_y.data(), vel_z.data(), epsilon_squared, kick);
+    }
     for (uint64_t i = 0; i < bodies.n; i++) {
         x[i] += vel_x[i] * drift;
         y[i] += vel_y[i] * drift;
@@ -74,15 +76,25 @@ void AllPairsSim::step(double kick, double drift, double extra_kick) {
 }
 
 // The extra forces come from `bodies`, which holds the arrays' positions and velocities until the
-// step has kicked and drifted them
-void AllPairsSim::kick_extra(double kick) {
+// step has kicked and drifted them. A velocity takes its whole change at once: on its own, an extra
+// kick of a few ulps of the velocity would be rounded by up to a tenth, the more so the more often
+// it kicks (the Sun's J2 on Mercury at 12 s steps, 5 ulps; the fourth-order integrator's middle
+// kicks, under 1), and the error, of a sign that the orbit's phase sets, adds up.
+void AllPairsSim::kick_with_extra(double kick, double extra_kick) {
     if (!extra_forces_known()) {
         extra_accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
         add_extra_reactions(extra_acc.data(), extra_reactions.data(), 1);
     }
     for (uint64_t i = 0; i < bodies.n; i++) {
-        vel_x[i] += extra_acc[i].x * kick;
-        vel_y[i] += extra_acc[i].y * kick;
-        vel_z[i] += extra_acc[i].z * kick;
+        dv_x[i] = extra_acc[i].x * extra_kick;
+        dv_y[i] = extra_acc[i].y * extra_kick;
+        dv_z[i] = extra_acc[i].z * extra_kick;
+    }
+    kick_pairs(bodies.n, x.data(), y.data(), z.data(), mass.data(), dv_x.data(), dv_y.data(),
+            dv_z.data(), epsilon_squared, kick);
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        vel_x[i] += dv_x[i];
+        vel_y[i] += dv_y[i];
+        vel_z[i] += dv_z[i];
     }
 }

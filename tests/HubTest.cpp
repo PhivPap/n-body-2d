@@ -82,11 +82,15 @@ void test_config_realism() {
     const TempDir dir;
     write(dir.path / "a.csv", "id,mass,x,y,vel_x,vel_y\n");
     const std::vector<std::pair<std::string, std::string>> configs = {
-            {"on", R"({"relativity": true, "oblateness": false, "extra_force_interval": 16})"},
-            {"off", R"({"relativity": false, "oblateness": false, "extra_force_interval": 1})"},
-            {"partial", R"({"relativity": true, "extra_force_interval": 1})"},
-            {"string", R"({"relativity": "yes", "oblateness": false, "extra_force_interval": 1})"},
-            {"zero", R"({"relativity": true, "oblateness": false, "extra_force_interval": 0})"},
+            {"on", R"({"relativity": true, "all_pairs_relativity": false, "oblateness": false,
+                    "fourth_order": true, "extra_force_interval": 16})"},
+            {"off", R"({"relativity": false, "all_pairs_relativity": false, "oblateness": false,
+                    "fourth_order": false, "extra_force_interval": 1})"},
+            {"partial", R"({"relativity": true, "oblateness": false, "extra_force_interval": 1})"},
+            {"string", R"({"relativity": "yes", "all_pairs_relativity": false,
+                    "oblateness": false, "fourth_order": false, "extra_force_interval": 1})"},
+            {"zero", R"({"relativity": true, "all_pairs_relativity": false, "oblateness": false,
+                    "fourth_order": false, "extra_force_interval": 0})"},
             {"none", ""}};
     for (const auto& [name, realism] : configs) {
         write(dir.path / (name + ".json"), config("a.csv", "", realism));
@@ -98,8 +102,10 @@ void test_config_realism() {
         return entry != entries.end() ? entry->realism : std::nullopt;
     };
     CHECK(realism("on") && realism("on")->relativity && !realism("on")->oblateness);
+    CHECK(realism("on") && realism("on")->fourth_order && !realism("on")->all_pairs_relativity);
     CHECK(realism("on") && realism("on")->extra_force_interval == 16);
     CHECK(realism("off") && !realism("off")->relativity && !realism("off")->oblateness);
+    CHECK(realism("off") && !realism("off")->fourth_order);
     CHECK(realism("off") && realism("off")->extra_force_interval == 1);
     for (const char* name : {"partial", "string", "zero", "none"}) {
         CHECK(!realism(name));
@@ -112,10 +118,10 @@ void test_scenario_realism() {
     write(dir.path / "offers.json", config("a.csv", R"({"name": "o", "realism": {
             "options": [
                 {"name": "relativity", "label": "General relativity", "speed": 0.87,
-                    "effect": "Mercury turns."},
+                    "interval_speed": 0.8, "effect": "Mercury turns."},
                 {"name": "tides", "label": "Tides", "speed": 0.5, "effect": "Unknown here."},
-                {"name": "oblateness", "speed": 0.46, "effect": "Moons precess.",
-                    "caveat": "Built without it."},
+                {"name": "oblateness", "speed": 0.46, "interval_speed": 0,
+                    "effect": "Moons precess.", "caveat": "Built without it."},
                 {"name": "relativity", "speed": 0.1, "effect": "Again."},
                 {"name": "oblateness", "speed": 0, "effect": "Free?"},
                 {"label": "No name", "speed": 0.5}, 7],
@@ -133,10 +139,12 @@ void test_scenario_realism() {
         const Hub::RealismOffer& relativity = info->realism[0];
         CHECK(relativity.option == "relativity" && relativity.label == "General relativity");
         CHECK(relativity.speed == 0.87 && relativity.effect == "Mercury turns.");
+        CHECK(relativity.interval_speed == 0.8);
         CHECK(relativity.caveat.empty());
         const Hub::RealismOffer& oblateness = info->realism[1];
         CHECK(oblateness.option == "oblateness" && oblateness.label == "oblateness");
         CHECK(oblateness.speed == 0.46 && oblateness.caveat == "Built without it.");
+        CHECK(oblateness.interval_speed == 0.46);  // its speed: none valid given
     }
     CHECK(info->intervals.size() == 3);
     if (info->intervals.size() == 3) {
@@ -153,14 +161,16 @@ void test_scenario_realism() {
     CHECK(without && without->realism.empty() && without->intervals.empty());
 }
 
-// The extra forces add their time to a step's, every interval steps
+// The extra forces add their time to a step's, every interval steps, and the integrator multiplies
+// it
 void test_realism_speed() {
     using Realism = Config::Simulation::Realism;
     const std::vector<Hub::RealismOffer> offers = {{.option = "relativity", .speed = 0.87},
             {.option = "oblateness", .speed = 0.46}};
     const auto speed = [&offers](bool relativity, bool oblateness, uint32_t interval) {
         return Hub::realism_speed(offers, Realism{.relativity = relativity,
-                .oblateness = oblateness, .extra_force_interval = interval});
+                .all_pairs_relativity = false, .oblateness = oblateness, .fourth_order = false,
+                .extra_force_interval = interval});
     };
     CHECK(speed(false, false, 1) == 1.0 && speed(false, false, 16) == 1.0);
     CHECK_NEAR(speed(true, false, 1), 0.87, 1e-15);
@@ -174,9 +184,52 @@ void test_realism_speed() {
     CHECK_NEAR(speed(true, true, 16), 0.92, 0.01);
     // An option that isn't offered counts as free
     CHECK(Hub::realism_speed({offers.begin(), 1}, Realism{.relativity = false,
-                  .oblateness = true, .extra_force_interval = 1}) == 1.0);
-    CHECK(Hub::realism_speed({}, Realism{.relativity = true, .oblateness = true,
+                  .all_pairs_relativity = false, .oblateness = true, .fourth_order = false,
                   .extra_force_interval = 1}) == 1.0);
+    CHECK(Hub::realism_speed({}, Realism{.relativity = true, .all_pairs_relativity = false,
+                  .oblateness = true, .fourth_order = false, .extra_force_interval = 1}) == 1.0);
+
+    // The fourth-order integrator multiplies a step's time by its force evaluations, the extra
+    // forces' too every step, and relativity between all pairs adds its time to relativity's, with
+    // which alone it acts
+    const std::vector<Hub::RealismOffer> more = {{.option = "relativity", .speed = 0.87},
+            {.option = "all_pairs_relativity", .speed = 0.25},
+            {.option = "oblateness", .speed = 0.46}, {.option = "fourth_order", .speed = 0.34}};
+    const auto with = [&more](bool relativity, bool all_pairs, bool oblateness, bool fourth,
+            uint32_t interval) {
+        return Hub::realism_speed(more, Realism{.relativity = relativity,
+                .all_pairs_relativity = all_pairs, .oblateness = oblateness,
+                .fourth_order = fourth, .extra_force_interval = interval});
+    };
+    CHECK_NEAR(with(false, false, false, true, 1), 0.34, 1e-15);
+    CHECK_NEAR(with(false, false, false, true, 16), 0.34, 1e-15);
+    CHECK_NEAR(with(false, false, true, true, 1), 0.34 * 0.46, 1e-15);
+    CHECK_NEAR(with(false, false, true, true, 16), 1.0 / (1.0 / 0.34 + (1.0 / 0.46 - 1.0) / 16),
+            1e-15);
+    CHECK(with(false, true, false, false, 1) == 1.0);
+    CHECK_NEAR(with(true, true, false, false, 1), 1.0 / (1.0 / 0.87 + 1.0 / 0.25 - 1.0), 1e-15);
+    CHECK_NEAR(with(true, true, true, true, 4),
+            1.0 / (1.0 / 0.34 + (1.0 / 0.87 + 1.0 / 0.25 + 1.0 / 0.46 - 3.0) / 4), 1e-15);
+
+    // Every few steps, the options' interval speeds (the 1PN terms evaluated twice): as measured
+    // (the app, the Solar System on All Pairs), relativity with all pairs every 4 and 16 steps
+    // 0.436 and 0.756, with oblateness 0.745 and 0.919
+    const std::vector<Hub::RealismOffer> measured = {
+            {.option = "relativity", .speed = 0.87, .interval_speed = 0.80},
+            {.option = "all_pairs_relativity", .speed = 0.25, .interval_speed = 0.17},
+            {.option = "oblateness", .speed = 0.46}};
+    const auto at = [&measured](bool all_pairs, bool oblateness, uint32_t interval) {
+        return Hub::realism_speed(measured, Realism{.relativity = true,
+                .all_pairs_relativity = all_pairs, .oblateness = oblateness,
+                .fourth_order = false, .extra_force_interval = interval});
+    };
+    CHECK(measured[2].interval_speed == 0.46);
+    CHECK_NEAR(at(true, false, 1), 1.0 / (1.0 / 0.87 + 1.0 / 0.25 - 1.0), 1e-15);
+    CHECK_NEAR(at(true, false, 4), 1.0 / (1.0 + (1.0 / 0.80 + 1.0 / 0.17 - 2.0) / 4), 1e-15);
+    CHECK_NEAR(at(true, false, 4), 0.436, 0.01);
+    CHECK_NEAR(at(true, false, 16), 0.756, 0.01);
+    CHECK_NEAR(at(false, true, 4), 0.745, 0.01);
+    CHECK_NEAR(at(false, true, 16), 0.919, 0.01);
 }
 
 void test_generator_list() {

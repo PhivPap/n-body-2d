@@ -166,6 +166,29 @@ void row(std::string_view label, std::string_view value) {
     text(value, fonts().mono, Constants::Ui::TEXT);
 }
 
+void list_rows(std::string_view label, std::span<const std::string> items) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    text(label, fonts().text, Constants::Ui::DIM_TEXT);
+    ImGui::TableNextColumn();
+    const float width = ImGui::GetContentRegionAvail().x;
+    std::string line;
+    for (size_t i = 0; i < items.size(); i++) {
+        const std::string next = line.empty() ? items[i] : line + ", " + items[i];
+        const bool last = i + 1 == items.size();
+        if (line.empty() || text_width(fonts().mono, last ? next : next + ",") <= width) {
+            line = next;
+            continue;
+        }
+        text(line + ",", fonts().mono, Constants::Ui::TEXT);
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TableNextColumn();
+        line = items[i];
+    }
+    text(line, fonts().mono, Constants::Ui::TEXT);
+}
+
 void flag_row(std::string_view label, bool on) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();

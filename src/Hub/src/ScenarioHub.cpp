@@ -98,10 +98,15 @@ Config::Simulation::Realism with_choice(Config::Simulation::Realism realism,
     return realism;
 }
 
-// `realism` with the option called `name` on and every other off
+// `realism` with the option called `name` and those it refines on, every other off
 Config::Simulation::Realism only(std::string_view name, Config::Simulation::Realism realism) {
-    for (const Config::Simulation::Realism::Option& option : Config::Simulation::Realism::OPTIONS) {
-        realism.*option.on = option.name == name;
+    using Realism = Config::Simulation::Realism;
+    for (const Realism::Option& option : Realism::OPTIONS) {
+        realism.*option.on = false;
+    }
+    for (const Realism::Option* option = Realism::option(name); option;
+            option = Realism::option(option->needs)) {
+        realism.*option->on = true;
     }
     return realism;
 }
@@ -634,7 +639,9 @@ void ScenarioHub::draw_realism(const Entry& entry) {
                 {.interval = own.extra_force_interval});
     }
     const bool any_force = std::ranges::any_of(Realism::OPTIONS,
-            [&chosen](const Realism::Option& option) { return chosen.*option.on; });
+            [&chosen](const Realism::Option& option) {
+                return option.extra_force && chosen.acts(option);
+            });
     const size_t rows = info.realism.size() + intervals.size();
 
     Ui::text("Realism", Ui::fonts().text, DIM_TEXT);
@@ -679,20 +686,33 @@ void ScenarioHub::draw_realism(const Entry& entry) {
             wrapped(effect, DIM_TEXT);
         }
     };
-    std::vector<std::string> labels;
+    // An option's label, as offered
+    const auto label_of = [&info](std::string_view name) {
+        const auto offer = std::ranges::find(info.realism, name, &RealismOffer::option);
+        return offer != info.realism.end() ? offer->label : std::string(name);
+    };
+    std::vector<std::string> labels;  // of the extra forces that the interval needs
     for (const RealismOffer& offer : info.realism) {
-        bool Realism::*const member = Realism::option(offer.option)->on;
-        bool on = chosen.*member != key_cell();  // toggled by its key
+        const Realism::Option& option = *Realism::option(offer.option);
+        // An option that refines another acts only with it
+        const bool available =
+                option.needs.empty() || chosen.acts(*Realism::option(option.needs));
+        bool on = chosen.*option.on != (key_cell() && available);  // toggled by its key
+        ImGui::BeginDisabled(!available);
         ImGui::Checkbox(offer.label.c_str(), &on);
-        if (on != chosen.*member) {
+        ImGui::EndDisabled();
+        if (on != chosen.*option.on) {
             choice.options[offer.option] = on;
             changed = true;
         }
-        cost_and_effect(realism_speed(info.realism, only(offer.option, chosen)), offer.effect);
-        if (on != own.*member && !offer.caveat.empty()) {
+        cost_and_effect(realism_speed(info.realism, only(offer.option, chosen)),
+                available ? offer.effect : fmt::format("Needs {} on", label_of(option.needs)));
+        if (on != own.*option.on && !offer.caveat.empty()) {
             wrapped(offer.caveat, ERROR_TEXT);
         }
-        labels.push_back(offer.label);
+        if (option.extra_force && option.needs.empty()) {
+            labels.push_back(offer.label);
+        }
     }
     if (!intervals.empty()) {
         ImGui::TableNextRow();

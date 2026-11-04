@@ -57,7 +57,7 @@ another build type, e.g. `-DCMAKE_BUILD_TYPE=Debug`.
 ### Tests
 
 ```sh
-ctest --test-dir build --output-on-failure   # after building, ~35 s (-j8: 25 s)
+ctest --test-dir build --output-on-failure   # after building, ~50 s (-j8: 30 s)
 ```
 
 The tests check config parsing, CSV files, and the physics of every algorithm: an inclined circular
@@ -67,7 +67,11 @@ result, massless particles among planets, moons and asteroids feel all their pul
 coincident, collinear or coplanar bodies are handled. Relativity and oblateness turn orbits at the
 rates theory gives, every step or every 16 steps, their reactions conserve momentum, the realism
 options switch on exactly what they model, and evaluated every few steps, these forces kick for
-exactly the time that passed, through pauses and timestep changes. They also check the viewer's
+exactly the time that passed, through pauses and timestep changes. Relativity between all pairs
+makes two equal masses precess as theory says and keeps the relativistic energy, momentum and
+angular momentum of three black holes, and the fourth-order integrator's error falls 16-fold when
+the timestep halves, it runs back to where it started with the velocities reversed, and pausing
+doesn't change its results either. They also check the viewer's
 projections, its camera (turning, panning, and zooming that keeps the point under the cursor in
 place), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views,
@@ -98,14 +102,16 @@ scenario starts, a card shows its description and tips for 10 seconds; any key o
 it.
 
 Scenarios that more physics changes measurably (the two Solar Systems, `sgr-a-star` and
-`saturn-rings`) show their **realism options** in a box above Run: general relativity and the
-bodies' oblateness, each with its cost (×0.87 runs at 0.87 times the speed without it, on the
-reference PC) and its effect in that scenario, and how often their forces are evaluated (every
-step, or every 4 or 16 steps: faster, and in these scenarios as accurate), each with the speed it
-gives the options chosen and its effect. Click them, or press Ctrl and a row's number, even while
-typing a search; the speed line below shows what they make together. Run and Restart use them
-instead of the config's options, without changing the file, and the hub keeps them for each
-scenario until you quit (`--realism` below sets them for the command line's config).
+`saturn-rings`) show their **realism options** in a box above Run: general relativity, between all
+pairs of bodies too (in the Solar Systems), the bodies' oblateness and a fourth-order integrator,
+each with its cost (×0.87 runs at 0.87 times the speed without it, on the reference PC) and its
+effect in that scenario, and how often the extra forces are evaluated (every step, or every 4 or 16
+steps: faster, and in these scenarios as accurate), each with the speed it gives the options chosen
+and its effect. Relativity between all pairs needs general relativity on. Click them, or press Ctrl
+and a row's number, even while typing a search; the speed line below shows what they make together.
+Run and Restart use them instead of the config's options, without changing the file, and the hub
+keeps them for each scenario until you quit (`--realism` below sets them for the command line's
+config).
 
 The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
 moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
@@ -121,8 +127,9 @@ the mouse wheel.
   [universe files](#universe-files).
 - Paths in a config are relative to the config file, so you can start the simulator from any
   directory.
-- `--realism relativity,oblateness` (or `none`) and `--extra-force-interval 16` run the config
-  with these realism options (see Configuration) instead of its own, without changing the file.
+- `--realism relativity,oblateness` (or `none`; also `all_pairs_relativity` and `fourth_order`)
+  and `--extra-force-interval 16` run the config with these realism options (see Configuration)
+  instead of its own, without changing the file.
   The config panel (F2) shows the options a run has.
 - `--verbosity INFO` (or `WARNING`, `ERROR`) prints less; the default is `DEBUG`.
 
@@ -363,7 +370,7 @@ doesn't know are ignored.
 | `softening_length_m` | Plummer softening length in metres (0 for none)                             |
 | `softening_factor` | Or: the softening length as a fraction of the mean distance between bodies, from 0 (none) to 0.2 |
 | `threads`          | Threads for the CPU Barnes-Hut (1 to 256), at most one per 400 bodies          |
-| `realism`          | What of the `Bodies` section acts, all off for plain Newtonian point masses (which then cost nothing extra): `relativity` (the relativistic bodies' fields), `oblateness` (the oblate bodies' zonal harmonics), and `extra_force_interval`, how many steps apart their forces are evaluated (1 to 1000, 1 for every step), each time kicking by as many steps' worth. A larger interval is faster and less accurate: the error grows as (interval × timestep / period)² for the tightest orbit these forces act on, and near half that period it is unstable |
+| `realism`          | What the simulation models beyond Newton's point masses and leapfrog, all off for the plain simulation (which then costs nothing extra): `relativity` (the relativistic bodies' fields), `all_pairs_relativity` (with `relativity`: every body's field on every other, the Einstein-Infeld-Hoffmann equations, instead of the relativistic bodies' alone; `"All Pairs"` only), `oblateness` (the oblate bodies' zonal harmonics), `fourth_order` (a fourth-order integrator: three leapfrog steps a step, three times the cost, far more accurate per step), and `extra_force_interval`, how many steps apart the extra forces are evaluated (1 to 1000, 1 for every step and, with `fourth_order`, each of its three), each time kicking by as many steps' worth. A larger interval is faster and less accurate: the error grows as (interval × timestep / period)² for the tightest orbit these forces act on, and near half that period it is unstable |
 
 **`Graphics`**
 
@@ -419,16 +426,20 @@ and the S-stars from Earth.
   advances by 43 arcseconds a century from it), or oblate, which adds its zonal harmonics about its
   pole, which stays fixed. These act where the realism options `relativity` and `oblateness` are on,
   which only `solar-system-1976` does of the generated configs, and which the hub or `--realism`
-  turns on for a run: the Solar System has the Sun's relativity and the harmonics of the Sun and
-  the planets, `saturn-rings` Saturn's and `sgr-a-star` the black hole's relativity, for the
-  options to turn on (see Accuracy below). The other bodies
-  pull it back, so momentum is conserved. Each
-  such body costs a pass over all the bodies whenever these forces are evaluated, on every
-  algorithm: every step, the Solar System with the Sun and six oblate planets runs at about half its
-  speed, and on the GPU, which computes these forces in double precision too, Saturn's harmonics
-  slow its rings to 0.78x and a relativistic body among a million to 0.94x. Evaluated every 16 steps
+  turns on for a run: the Solar System has the Sun's relativity and the harmonics of the Sun and the
+  planets, `saturn-rings` Saturn's and `sgr-a-star` the black hole's relativity, for the options to
+  turn on (see Accuracy below). The other bodies pull it back, so momentum is conserved. Each such
+  body costs a pass over all the bodies whenever these forces are evaluated, on every algorithm:
+  every step, the Solar System with the Sun and six oblate planets runs at about half its speed, and
+  on the GPU, which computes these forces in double precision too, Saturn's harmonics slow its rings
+  to 0.78x and a relativistic body among a million to 0.94x. Evaluated every 16 steps
   (`extra_force_interval`), these run at 0.92x, 0.98x and 0.99x of their speed, and the Solar
-  System's planets land as close to JPL's after 50 years.
+  System's planets land as close to JPL's after 50 years. Two more realism options change the
+  algorithms: `all_pairs_relativity` (with `relativity`, on All Pairs) makes every body
+  relativistic, by the Einstein-Infeld-Hoffmann equations, about three Newtonian steps' work at 44
+  bodies, and `fourth_order` makes each step three leapfrog steps (Yoshida's fourth-order
+  integrator), three times the cost, which pays for itself where the fastest orbits limit the
+  timestep: at three times the step it is as fast and far more accurate.
 - **One timestep for everything.** Every body moves with the same fixed timestep, so the fastest
   orbit limits how large it can be (a few hundred steps per orbit). That's why each scenario stays
   at one scale: a planet with moons inside a galaxy would need billions of steps per galactic
@@ -451,43 +462,58 @@ and Saturn's to J6 (Juno, Cassini) and Uranus' and Neptune's J2 and J4. Then it 
 where JPL's ephemeris (DE441 and the satellite ephemerides) puts the bodies. The scenario
 generator's `--verify` checks these numbers against limits a few times larger:
 
-| After 50 years (km from JPL) | Newtonian | With relativity and oblateness |
-| ---------------------------- | --------: | -----------------------------: |
-| Mercury (from the Sun)       |    12,925 |                            0.7 |
-| Venus                        |     4,404 |                            1.6 |
-| Earth                        |     2,873 |                            1.7 |
-| Mars                         |     1,267 |                             15 |
-| Jupiter                      |       101 |                             13 |
-| Saturn                       |       223 |                             30 |
-| Uranus                       |        30 |                            7.4 |
-| Neptune                      |       161 |                            131 |
-| Pluto                        |       188 |                            190 |
-| Moon (from the Earth)        |     1,089 |                            205 |
+| After 50 years (km from JPL) | Newtonian | With relativity and oblateness | All four options |
+| ---------------------------- | --------: | -----------------------------: | ---------------: |
+| Mercury (from the Sun)       |    12,925 |                            0.7 |              0.2 |
+| Venus                        |     4,404 |                            1.8 |              0.5 |
+| Earth                        |     2,873 |                            1.5 |              1.6 |
+| Mars                         |     1,267 |                             15 |               14 |
+| Jupiter                      |       101 |                            6.1 |              5.8 |
+| Saturn                       |       223 |                            2.1 |              2.6 |
+| Uranus                       |        30 |                             69 |               69 |
+| Neptune                      |       161 |                            216 |              216 |
+| Pluto                        |       188 |                            188 |              182 |
+| Moon (from the Earth)        |     1,089 |                            204 |               36 |
 
 After one year the Moon is 3.9 km from JPL's, the Galilean moons 8.6-188 km, Titan 8.1, Mimas
 300, Miranda 43, Triton 16 and Charon 22. Without the planets' oblateness their nodes and
 periapses don't turn: Io is then 586,000 km off and Mimas 35,000.
 
+The last column adds the two other realism options, which the hub offers for this scenario:
+
+- **Relativity between all pairs** gives every body's relativistic field and the Sun's on the
+  planets' motion around each other (the Einstein-Infeld-Hoffmann equations, which JPL
+  integrates): the Moon ends 36 km from JPL's instead of 204, and is 0.85 km off after a year
+  instead of 3.9; Venus 0.5 km instead of 1.8. It costs about three Newtonian steps' work a
+  step (×0.25 with relativity). Ganymede and Callisto come within 0.2 and 2.5 km after a year (8.6
+  and 9.3 without), while Io, Europa, Titan and Iapetus move 2-20 km away: JPL's satellite
+  ephemerides fit models of their own.
+- **The fourth-order integrator** removes the timestep's error, which at 12-second leapfrog steps
+  is Phobos' 174 km after a year, Mimas' 126 and Io's 42 (the leapfrog at 6 s still makes 43, 32
+  and 11): Mimas is then 174 km from JPL instead of 300, Io 146 instead of 188 and Enceladus 45
+  instead of 99. After 50 years Mercury converges to about 1.6 km from JPL without the relativity
+  between all pairs, 0.2 km with it: the leapfrog's own 2 km at 12 s had partly hidden the rest.
+  At three times the timestep it runs as fast and is still far more accurate: in `solar-system`
+  at its 92 s speed limit, the leapfrog leaves Phobos 9,100 km off after a year, the fourth order
+  12 km, and the leapfrog at a third of the step, as fast, 1,056 km.
+
 What is left:
 
 - **Phobos** is 5,750 km (35 degrees) off after a year, and Deimos 840 km. They need Mars'
-  tesseral harmonics (its gravity isn't symmetric about its axis), the tides that bring Phobos
-  in, and a smaller step.
+  tesseral harmonics (its gravity isn't symmetric about its axis) and the tides that bring Phobos
+  in.
 - **Tides and moving poles.** There are no tides, and the poles are fixed: the planets' spins
   don't take up the torques of their harmonics, and they don't precess.
 - **Higher harmonics.** The zonal harmonics stop at J6, and there are no tesseral ones.
-- **Relativity.** Only the Sun's field is relativistic: there are no terms between the planets
-  or for the Sun's own motion.
 - **Asteroids.** JPL integrates hundreds of asteroids that the scenario leaves out, which pull on
-  Mars most of the planets: a candidate, not tested, for its remaining 15 km.
-- **Arithmetic noise.** The outer planets' errors are mostly this. It moves their moons' phases,
-  which move each planet round its system's barycentre, and two implementations of the same
-  physics differed by 16-109 km there. Titania's 1,940 km after a year is also the research
-  reference integrator's.
+  Mars most of the planets: a candidate, not tested, for its remaining 14 km.
+- **Arithmetic noise.** Pluto's error is mostly this: its moons' phases move it round its
+  system's barycentre. Titania's 1,940 km after a year is also the research reference
+  integrator's.
 
-Halving the step to 6 s changes Mercury by about 2 km. The extra forces cost: the Solar System
-runs at 0.43x its Newtonian speed with both options, 0.87x with relativity alone (bench, All
-Pairs).
+The extra forces cost: the Solar System runs at 0.43x its Newtonian speed with relativity and
+oblateness, 0.87x with relativity alone, 0.19x with relativity between all pairs too, and 0.064x
+with all four options (bench, All Pairs).
 
 ## License
 

@@ -1,8 +1,10 @@
 #include "Simulation/Simulation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <random>
+#include <span>
 #include <stack>
 #include <utility>
 
@@ -19,13 +21,22 @@ Vec to_vec(const sf::Vector3<double>& v) {
     return {v.x, v.y, v.z};
 }
 
+// The fourth-order integrator's sub-steps, as fractions of the step: Yoshida's (1990) symmetric
+// composition of three leapfrog steps, w1 = 1 / (2 - 2^(1/3)), w0 = 1 - 2 w1, w1 (the middle one
+// goes back in time, by 1.7 steps)
+constexpr double YOSHIDA_W1 = 1.0 / (2.0 - 1.25992104989487316477);
+constexpr std::array<double, 3> FOURTH_ORDER{YOSHIDA_W1, 1.0 - 2.0 * YOSHIDA_W1, YOSHIDA_W1};
+constexpr std::array<double, 1> LEAPFROG{1.0};
+
 // The bodies of `body_data` that have a mass and an extra force that `realism` models: relativistic
-// ones with relativity, oblate ones up to their highest nonzero harmonic with oblateness
+// ones with relativity, unless it acts between all pairs, oblate ones up to their highest nonzero
+// harmonic with oblateness
 std::vector<Source> extra_force_sources(const std::vector<Config::IndexedBodyData>& body_data,
         const Bodies& bodies, double epsilon_squared, const Config::Simulation::Realism& realism) {
     std::vector<Source> sources;
     for (const auto& [index, data] : body_data) {
-        const bool relativistic = realism.relativity && data.relativistic;
+        const bool relativistic =
+                realism.relativity && !realism.all_pairs_relativity && data.relativistic;
         uint32_t degree = 0;
         for (size_t k = 0; realism.oblateness && k < data.zonal.size(); k++) {
             degree = data.zonal[k] != 0.0 ? static_cast<uint32_t>(k) + 2 : degree;
@@ -98,6 +109,57 @@ Vec add_zonal(const Source source, const Bodies& bodies, uint64_t first, uint64_
     return -source.inv_mass * Vec{sum_x, sum_y, sum_z};
 }
 
+// Whether relativity acts between all pairs: with the option on, and a body with a mass to pull the
+// others. Throws std::runtime_error if the algorithm isn't All Pairs, which the configs' validation
+// refuses: the trees evaluate the extra forces by slices of the bodies.
+bool acts_between_all_pairs(const Config::Simulation& sim_cfg, const Bodies& bodies) {
+    const Config::Simulation::Realism& realism = sim_cfg.realism;
+    if (!(realism.relativity && realism.all_pairs_relativity)
+            || std::none_of(bodies.mass_data(), bodies.mass_data() + bodies.n,
+                    [](double mass) { return mass > 0.0; })) {
+        return false;
+    }
+    if (sim_cfg.simtype != Config::Simulation::SimType::ALL_PAIRS) {
+        throw std::runtime_error("Relativity between all pairs needs the All Pairs algorithm");
+    }
+    Log::info("Extra forces: relativity between all pairs (the EIH equations)");
+    return true;
+}
+
+// Adds the 1PN accelerations of the EIH equations to acc, from the positions in `bodies` and the
+// velocities, which lag them by `lag` and are brought to their time by the Newtonian accelerations:
+// every body's pulls, not only one pair's as in ExtraForces::relativity(). When the extra forces
+// kick every few steps, their share of the velocities lags by `extra_lag` more, which a first
+// evaluation brings forward as there.
+void add_all_pairs_relativity(Eih::Arrays& b, const Bodies& bodies, double floor_sq, double lag,
+        double extra_lag, sf::Vector3<double>* acc) {
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        b.x[i] = bodies.pos(i).x;
+        b.y[i] = bodies.pos(i).y;
+        b.z[i] = bodies.pos(i).z;
+        b.mu[i] = Constants::Simulation::G * bodies.mass(i);
+    }
+    Eih::newtonian(b, floor_sq);
+    // Brought forward by the Newtonian accelerations, and by `extra` times the 1PN ones
+    const auto set_velocities = [&b, &bodies, lag](double extra) {
+        for (uint64_t i = 0; i < bodies.n; i++) {
+            b.vx[i] = bodies.vel(i).x + lag * b.ax[i] + extra * b.out_x[i];
+            b.vy[i] = bodies.vel(i).y + lag * b.ay[i] + extra * b.out_y[i];
+            b.vz[i] = bodies.vel(i).z + lag * b.az[i] + extra * b.out_z[i];
+            b.v_sq[i] = b.vx[i] * b.vx[i] + b.vy[i] * b.vy[i] + b.vz[i] * b.vz[i];
+        }
+    };
+    set_velocities(0.0);
+    Eih::post_newtonian(b, floor_sq);
+    if (extra_lag != 0.0) {
+        set_velocities(extra_lag);
+        Eih::post_newtonian(b, floor_sq);
+    }
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        acc[i] += {b.out_x[i], b.out_y[i], b.out_z[i]};
+    }
+}
+
 // add_zonal() for the source's degree: a loop of its own for each, with the recursion unrolled,
 // which vectorizes
 template <uint32_t DEGREE = Constants::Simulation::ZONAL_DEGREE_MAX>
@@ -120,7 +182,10 @@ Simulation::Simulation(const Config::Simulation& sim_cfg, Bodies& bodies,
                   std::pow(compute_plummer_softening(bodies, sim_cfg), 2),
                   Constants::Simulation::MIN_EPSILON_SQUARED)),
           extra_sources(extra_force_sources(body_data, bodies, epsilon_squared, sim_cfg.realism)),
-          requested_timestep(sim_cfg.timestep), timestep(sim_cfg.timestep) {}
+          all_pairs_relativity(acts_between_all_pairs(sim_cfg, bodies)),
+          extra_forces(!extra_sources.empty() || all_pairs_relativity),
+          requested_timestep(sim_cfg.timestep), timestep(sim_cfg.timestep),
+          all_pairs(all_pairs_relativity ? bodies.n : 0) {}
 
 Simulation::~Simulation() {
     assert(!sim_thread.joinable());  // derived destructors pause a running simulation
@@ -189,14 +254,20 @@ void Simulation::rethrow_error() const {
 
 void Simulation::simulate() {
     timestep = requested_timestep.load(std::memory_order::relaxed);
+    const std::span<const double> sub_steps =
+            sim_cfg.realism.fourth_order ? std::span<const double>(FOURTH_ORDER) : LEAPFROG;
     try {
         // Leapfrog (kick, drift, kick), with each step's last half kick done with the next step's
-        // first: the velocities lag the positions by half a step in between
+        // first: the velocities lag the positions by half a step in between. The fourth-order
+        // integrator's steps are leapfrog steps of their sub-steps' durations, fused alike.
         while (!stop && iteration < sim_cfg.iterations) {
-            const double kick = velocity_lag + 0.5 * timestep;
-            step(kick, timestep, extra_kick(kick));
-            extra_known = false;
-            velocity_lag = 0.5 * timestep;
+            for (size_t k = 0; k < sub_steps.size(); k++) {
+                const double drift = sub_steps[k] * timestep;
+                const double kick = velocity_lag + 0.5 * drift;
+                step(kick, drift, extra_kick(kick, k == 0));
+                extra_known = false;
+                velocity_lag = 0.5 * drift;
+            }
             post_iteration();
         }
         if (velocity_lag > 0.0) {
@@ -218,20 +289,24 @@ void Simulation::simulate() {
     }
 }
 
-// The extra forces' kick in the next step, whose Newtonian kick is `kick`: an impulse splitting.
-// They are evaluated at the start of every block of K = extra_force_interval steps, kick by half the
-// block's steps' worth then and by the rest at its end, fused with the next block's first half; at
-// K = 1 that is with every Newtonian kick. The block's kicks add up to its duration, whatever the
+// The extra forces' kick in the next (sub-)step, whose Newtonian kick is `kick`, starting a step if
+// `step_start`: an impulse splitting. They are evaluated at the start of every block of
+// K = extra_force_interval steps, kick by half the block's steps' worth then and by the rest at its
+// end, fused with the next block's first half; at K = 1 that is with every Newtonian kick, the
+// fourth-order integrator's sub-steps' too. The block's kicks add up to its duration, whatever the
 // timesteps. A synchronization kicked by the part of the block that had elapsed, which the next
 // step takes back with the same accelerations (extra_forces_known()): the block goes on, and a
 // paused run only differs from an uninterrupted one by rounding.
-double Simulation::extra_kick(double kick) {
+double Simulation::extra_kick(double kick, bool step_start) {
     const uint32_t interval = sim_cfg.realism.extra_force_interval;
-    if (extra_sources.empty()) {
+    if (!extra_forces) {
         return 0.0;
     }
     if (interval == 1) {
         return kick;
+    }
+    if (!step_start) {
+        return 0.0;
     }
     extra_lag = extra_elapsed - extra_opened - extra_synchronized - velocity_lag;
     double extra = -std::exchange(extra_synchronized, 0.0);
@@ -250,7 +325,7 @@ double Simulation::extra_kick(double kick) {
 // positions: the part of the block that elapsed, less the kick ahead of it (negative before the
 // block's middle)
 double Simulation::closing_extra_kick() {
-    if (extra_sources.empty()) {
+    if (!extra_forces) {
         return 0.0;
     }
     if (sim_cfg.realism.extra_force_interval == 1) {
@@ -336,11 +411,15 @@ bool Simulation::extra_forces_known() const {
     return extra_known;
 }
 
-// The terms of each source in turn, each in a loop over the bodies (ExtraForces::pull() sums them
-// body by body)
+// The terms between all pairs, then those of each source in turn, each in a loop over the bodies
+// (ExtraForces::pull() sums a source's body by body)
 void Simulation::extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
         sf::Vector3<double>* reactions) const {
     std::fill(acc + first, acc + last, sf::Vector3<double>());
+    if (all_pairs_relativity) {
+        assert(first == 0 && last == bodies.n);
+        add_all_pairs_relativity(all_pairs, bodies, epsilon_squared, velocity_lag, extra_lag, acc);
+    }
     for (size_t s = 0; s < extra_sources.size(); s++) {
         const Source& source = extra_sources[s];
         Vec reaction{};

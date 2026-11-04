@@ -224,8 +224,8 @@ void add_simulation_arguments(argparse::ArgumentParser& parser) {
 // The realism options of a comma-separated list on, the others off, with the extra forces every
 // `interval` steps
 Config::Simulation::Realism realism_options(const std::string& list, uint32_t interval) {
-    Config::Simulation::Realism realism{.relativity = false, .oblateness = false,
-            .extra_force_interval = interval};
+    Config::Simulation::Realism realism{.relativity = false, .all_pairs_relativity = false,
+            .oblateness = false, .fourth_order = false, .extra_force_interval = interval};
     if (!realism.override_with({.options = Config::RealismOverrides::options_from_list(list)})) {
         throw std::runtime_error("Unknown realism options in `" + list + "`");
     }
@@ -259,8 +259,11 @@ int main(int argc, const char* argv[]) {
     speed.add_argument("--repeat").help("runs").default_value(3u).scan<'u', uint32_t>();
     speed.add_argument("--bodies").help("config whose Bodies section the simulation takes: "
                                         "radii, relativity, zonal harmonics and poles");
-    speed.add_argument("--realism").help("the realism options that act on the Bodies section's "
-                                         "data, comma-separated: relativity, oblateness")
+    std::string options;
+    for (const Config::Simulation::Realism::Option& option : Config::Simulation::Realism::OPTIONS) {
+        options += fmt::format("{}{}", options.empty() ? "" : ", ", option.name);
+    }
+    speed.add_argument("--realism").help("the realism options, comma-separated: " + options)
             .default_value(std::string());
     speed.add_argument("--extra-force-interval").help("steps between the extra forces' evaluations")
             .default_value(1u).scan<'u', uint32_t>();

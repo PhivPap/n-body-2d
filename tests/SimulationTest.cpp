@@ -34,13 +34,16 @@ constexpr double TIMESTEP = 1e5;      // s
 
 // The extra forces are evaluated every so many steps: test-simulation's third argument, 1 by default
 uint32_t extra_force_interval = 1;
+// With the fourth-order integrator: a fourth argument of 4
+bool fourth_order = false;
 
-// `iterations` steps of `timestep`, with theta = 0.5, no softening, one thread, and every extra
-// force at extra_force_interval
+// `iterations` steps of `timestep`, with theta = 0.5, no softening, one thread, every extra force
+// but relativity between all pairs at extra_force_interval, and the integrator of fourth_order
 Config::Simulation sim_config(SimType simtype, double timestep, uint64_t iterations) {
     return {.timestep = timestep, .iterations = iterations, .simtype_str = "", .simtype = simtype,
             .theta = 0.5, .softening_factor = std::nullopt, .softening_length_m = 0.0,
-            .threads = 1, .realism = {.relativity = true, .oblateness = true,
+            .threads = 1, .realism = {.relativity = true, .all_pairs_relativity = false,
+                                  .oblateness = true, .fourth_order = fourth_order,
                                   .extra_force_interval = extra_force_interval}};
 }
 
@@ -689,7 +692,8 @@ void test_relativity(SimType simtype) {
     const auto [r_start, v_start] = relative(initial);
     CHECK_NEAR(r.cross(v).normalized().dot(r_start.cross(v_start).normalized()), 1.0, 1e-12);
 
-    // A binary of two relativistic stars of a solar mass is Newtonian
+    // A binary of two relativistic stars of a solar mass is Newtonian, to rounding: the CPU's kicks
+    // sum the velocities' changes in another order once there are extra forces (2e-16)
     const Bodies binary({"a", "b"}, {SOLAR_MASS, SOLAR_MASS}, {{-1e9, 0.0, 0.0}, {1e9, 0.0, 0.0}},
             {{0.0, -1e5, 2e4}, {0.0, 1e5, -2e4}});
     const Config::Simulation binary_cfg = sim_config(simtype, 10.0, 1000);
@@ -700,10 +704,11 @@ void test_relativity(SimType simtype) {
             .pole = std::nullopt};
     simulate(binary_cfg, binary_relativistic,
             {{.index = 0, .data = relativistic_data}, {.index = 1, .data = relativistic_data}});
-    for (uint64_t i = 0; i < binary.n; i++) {
-        CHECK(binary_relativistic.pos(i) == binary_newtonian.pos(i));
-        CHECK(binary_relativistic.vel(i) == binary_newtonian.vel(i));
-    }
+    const double binary_difference =
+            relative_difference(binary, binary_newtonian, binary_relativistic);
+    fmt::println("A relativistic binary of equal masses against a Newtonian one: {:.3g}",
+            binary_difference);
+    CHECK(binary_difference < 1e-13);
 }
 
 // The zonal harmonics' potential mu sum_n J_n R^n P_n(s) / r^(n+1), with Legendre polynomials from
@@ -887,6 +892,37 @@ void test_oblateness(SimType simtype) {
     CHECK(off_plane_odd > 0);
 }
 
+// An extra force far weaker than the bodies' pulls acts in full: the Sun's J2 on a probe on
+// Mercury's orbit, 5e-11 of the Sun's pull, kicks it by a few ulps of its velocity a step at 12 s,
+// and the fourth-order integrator's middle kicks by under one. Its effect after 4e5 steps (56 days,
+// 37 m) doubles with J2: the change from 2 J2 to 4 J2 is twice that from J2 to 2 J2, within 1.7e-4
+// (5.7e-4 with the fourth-order integrator). A velocity takes the Newtonian and the extra kicks
+// summed: taking them one after the other rounded the extra kicks by up to a tenth, of a sign
+// that the orbit's phase sets, which made 0.036 (0.088) here, and the J2's effect 3% (5%) too
+// large. The GPU's single precision pulls differ between such runs by more (0.076).
+void test_tiny_kicks(SimType simtype) {
+    constexpr double RADIUS = 7e8, J2 = 2.2e-7, AXIS = 5.8e10, ECCENTRICITY = 0.2;
+    constexpr double INCLINATION = 7.0 * std::numbers::pi / 180.0;  // about the x axis
+    const double mu = G * SOLAR_MASS;
+    const double periapsis = AXIS * (1.0 - ECCENTRICITY);
+    const double speed = std::sqrt(mu * (1.0 + ECCENTRICITY) / periapsis);
+    const Bodies initial({"sun", "probe"}, {SOLAR_MASS, 0.0}, {{}, {periapsis, 0.0, 0.0}},
+            {{}, {0.0, speed * std::cos(INCLINATION), speed * std::sin(INCLINATION)}});
+    const auto run = [&](double j2) {
+        Bodies bodies = initial;
+        simulate(sim_config(simtype, 12.0, 400'000), bodies,
+                body_data({.radius_m = RADIUS, .relativistic = false, .zonal = {j2},
+                        .pole = Vector(0.0, 0.0, 1.0)}));
+        return bodies.pos(1) - bodies.pos(0);
+    };
+    const Vector once = run(J2), twice = run(2.0 * J2), four = run(4.0 * J2);
+    const double nonlinearity =
+            ((four - twice) - 2.0 * (twice - once)).length() / (2.0 * (twice - once)).length();
+    fmt::println("J2's effect from J2 to 2 J2: {:.3g} m; from 2 J2 to 4 J2, against twice that: "
+            "{:.3g}", (twice - once).length(), nonlinearity);
+    CHECK(nonlinearity < 3e-3);
+}
+
 // The reactions of the extra forces keep the total momentum to rounding (1e-15 to 3e-15 of the
 // momenta on the CPU) in extra_force_system(), on two threads at theta = 0. The GPU's single
 // precision Newtonian pulls change it by 1.2e-7 there, so it is checked by the extra forces' kicks
@@ -941,11 +977,257 @@ void test_reactions(SimType simtype) {
     CHECK(change < tolerance);
     CHECK(kicks_change < 1e-10);
 }
+
+// A massless probe on an orbit of eccentricity 0.5 around a star, 1 AU across, inclined by 30
+// degrees, from the periapsis for one orbit, both moving along at 20 km/s: it ends where it
+// started, the star's motion apart, and its distance from there is the integrator's error. The
+// fourth-order integrator's falls 16-fold when the timestep halves (from 3.3e-4 of the axis at 200
+// steps an orbit to 2.1e-5 at 400; 15.5-fold on the GPU, whose single precision forces add their
+// errors), the leapfrog's 4-fold. Both are symmetric compositions, so that running back with the
+// velocities reversed returns to the start to rounding (1e-14 on every backend).
+void test_integrator(SimType simtype) {
+    constexpr double AXIS = 1.496e11, ECCENTRICITY = 0.5;
+    constexpr double INCLINATION = 30.0 * std::numbers::pi / 180.0;  // about the x axis
+    const double mu = G * SOLAR_MASS;
+    const double period = 2 * std::numbers::pi * std::sqrt(AXIS * AXIS * AXIS / mu);
+    const double periapsis = AXIS * (1.0 - ECCENTRICITY);
+    const double speed = std::sqrt(mu * (1.0 + ECCENTRICITY) / periapsis);
+    const Vector along(2e4, -1e4, 5e3);  // m/s
+    const Bodies initial({"star", "probe"}, {SOLAR_MASS, 0.0},
+            {{0.0, 0.0, 0.0}, {periapsis, 0.0, 0.0}},
+            {along,
+                    along + Vector(0.0, speed * std::cos(INCLINATION),
+                                    speed * std::sin(INCLINATION))});
+    const auto error = [&](bool fourth, uint64_t steps) {
+        Config::Simulation cfg = sim_config(simtype, period / steps, steps);
+        cfg.realism.fourth_order = fourth;
+        Bodies bodies = initial;
+        simulate(cfg, bodies);
+        return (bodies.pos(1) - initial.pos(1) - along * period).length() / AXIS;
+    };
+    const double fourth_ratio = error(true, 200) / error(true, 400);
+    const double leapfrog_ratio = error(false, 200) / error(false, 400);
+
+    // There and back, with the velocities reversed
+    Config::Simulation cfg = sim_config(simtype, period / 200, 150);
+    cfg.realism.fourth_order = true;
+    Bodies bodies = initial;
+    const auto reverse = [](Bodies& b) {
+        for (uint64_t i = 0; i < b.n; i++) {
+            b.vel(i) = -b.vel(i);
+        }
+    };
+    simulate(cfg, bodies);
+    const Bodies there = bodies;
+    reverse(bodies);
+    simulate(cfg, bodies);
+    reverse(bodies);
+    const double back = relative_difference(there, initial, bodies);
+    fmt::println("Error ratio between 200 and 400 steps an orbit: {:.3f} (fourth order), {:.3f} "
+            "(leapfrog); back after 150 steps there: {:.3g}", fourth_ratio, leapfrog_ratio, back);
+    CHECK(all_finite(bodies));
+    CHECK_NEAR(fourth_ratio, 16.0, 1.0);
+    CHECK_NEAR(leapfrog_ratio, 4.0, 0.25);
+    CHECK(back < 1e-10);
+}
+
+// The energy, momentum and angular momentum of bodies that pull each other relativistically, to
+// first order in 1/c^2: those of the Einstein-Infeld-Hoffmann Lagrangian (Landau & Lifshitz,
+// 106.17), which its equations conserve, as Newtonian and 1PN parts
+struct Conserved {
+    double energy, energy_1pn;
+    Vector momentum, momentum_1pn, angular, angular_1pn;
+};
+
+Conserved conserved(const Bodies& b) {
+    constexpr double C_SQ = Constants::Simulation::SPEED_OF_LIGHT
+                            * Constants::Simulation::SPEED_OF_LIGHT;
+    Conserved q{};
+    for (uint64_t i = 0; i < b.n; i++) {
+        const Vector& v = b.vel(i);
+        const double m = b.mass(i), v_sq = v.lengthSquared();
+        q.energy += 0.5 * m * v_sq;
+        q.energy_1pn += 0.375 * m * v_sq * v_sq / C_SQ;
+        q.momentum += m * v;
+        q.angular += m * b.pos(i).cross(v);
+        double phi = 0.0;  // the others' potential
+        Vector p = 0.5 * m * v_sq * v;  // the 1PN part of dL/dv, times c^2
+        for (uint64_t j = 0; j < b.n; j++) {
+            if (j == i) {
+                continue;
+            }
+            const Vector d = b.pos(i) - b.pos(j);
+            const double r = d.length();
+            const Vector n = d / r;
+            const double k = G * m * b.mass(j) / r;
+            phi += G * b.mass(j) / r;
+            q.energy -= 0.5 * k;
+            const Vector& u = b.vel(j);
+            q.energy_1pn += (1.5 * k * v_sq - 0.25 * k * (7.0 * v.dot(u) + v.dot(n) * u.dot(n)))
+                            / C_SQ;
+            p += 3.0 * k * v - 0.5 * k * (7.0 * u + u.dot(n) * n);
+        }
+        q.energy_1pn += 0.5 * m * phi * phi / C_SQ;
+        q.momentum_1pn += p / C_SQ;
+        q.angular_1pn += b.pos(i).cross(p) / C_SQ;
+    }
+    return q;
+}
+
+// Relativity between all pairs (All Pairs only): the EIH equations, which need no relativistic
+// bodies. A massless probe around a black hole at rest feels exactly the test-particle term, bit
+// for bit, and test_relativity()'s probe on an S2-like orbit around a moving hole precesses as
+// much, within 1.1e-4 (1.0e-4 every 16 steps). Unlike that term, they make two black holes of
+// equal masses, on an orbit of e = 0.5 and 1e9 m across, precess by 6 pi G (m_1 + m_2) / (c^2 a
+// (1 - e^2)) an orbit (3.6e-4 rad; measured 0.66% more in 20 orbits, from where the last one ends:
+// the osculating orbit swings by about G m / (c^2 a)), and in a hierarchical triple of black holes,
+// with the fourth-order integrator every step, they keep the 1PN energy, momentum and angular
+// momentum to 1.1e-4, 3.1e-4 and 1.3e-4 of what the Newtonian ones change by (any of their
+// coefficients changed makes 0.04 to 1 in one of them, velocities synchronized the wrong way round
+// 0.14-0.38). They replace the test-particle term, so a relativistic entry changes nothing, and the
+// trees refuse them.
+void test_all_pairs_relativity(SimType simtype) {
+    constexpr double C = Constants::Simulation::SPEED_OF_LIGHT;
+    const auto with_eih = [](Config::Simulation cfg) {
+        cfg.realism.all_pairs_relativity = true;
+        return cfg;
+    };
+    const Config::BodyData relativistic{.radius_m = std::nullopt, .relativistic = true,
+            .zonal = {}, .pole = std::nullopt};
+    // The relative orbit's eccentricity vector, of the gravitational parameter of both bodies
+    const auto eccentricity = [](const Bodies& b, uint64_t i, uint64_t j) {
+        return eccentricity_vector(b.pos(i) - b.pos(j), b.vel(i) - b.vel(j),
+                G * (b.mass(i) + b.mass(j)));
+    };
+
+    // A probe 100 gravitational radii from a hole at rest, moving at a tenth of c: one second's
+    // step, which moves it by 5e-5 of its distance, the same in every run
+    constexpr double HOLE = 4e6 * SOLAR_MASS;
+    const double r_g = G * HOLE / (C * C);
+    const Bodies probe({"hole", "probe"}, {HOLE, 0.0}, {{}, {80 * r_g, -50 * r_g, 30 * r_g}},
+            {{}, {0.03 * C, 0.08 * C, -0.04 * C}});
+    const Config::Simulation step_cfg = sim_config(simtype, 1.0, 1);
+    Bodies newtonian = probe, test_particle = probe, all_pairs = probe;
+    simulate(step_cfg, newtonian);
+    simulate(step_cfg, test_particle, body_data(relativistic));
+    simulate(with_eih(step_cfg), all_pairs);
+    const Vector term = test_particle.vel(1) - newtonian.vel(1);
+    const double agreement = (all_pairs.vel(1) - test_particle.vel(1)).length() / term.length();
+    CHECK(all_pairs.vel(0) == newtonian.vel(0));
+
+    // test_relativity()'s probe, at the interval of the test
+    constexpr double AXIS = 1000.0 * 1.496e11, ECCENTRICITY = 0.8;
+    constexpr uint64_t STEPS_PER_ORBIT = 4000, ORBITS = 20;
+    const double mu = G * HOLE;
+    const double period = 2 * std::numbers::pi * std::sqrt(AXIS * AXIS * AXIS / mu);
+    const double apoapsis = AXIS * (1.0 + ECCENTRICITY);
+    const double speed = std::sqrt(mu * (1.0 - ECCENTRICITY) / apoapsis);
+    const Vector along(2e6, -3e6, 1e6);  // m/s
+    const Bodies s2({"hole", "probe"}, {HOLE, 0.0}, {{0.0, 0.0, 0.0}, {apoapsis, 0.0, 0.0}},
+            {along, along + Vector(0.0, 0.5 * speed, 0.5 * std::sqrt(3.0) * speed)});
+    const Config::Simulation cfg =
+            sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS);
+    Bodies s2_newtonian = s2, s2_eih = s2;
+    simulate(cfg, s2_newtonian);
+    simulate(with_eih(cfg), s2_eih);
+    const Vector s2_normal = (s2_eih.pos(1) - s2_eih.pos(0)).cross(s2_eih.vel(1) - s2_eih.vel(0));
+    const double s2_ratio =
+            angle_about(eccentricity(s2_newtonian, 1, 0), eccentricity(s2_eih, 1, 0), s2_normal)
+            / (ORBITS * 6 * std::numbers::pi * mu
+                    / (C * C * AXIS * (1.0 - ECCENTRICITY * ECCENTRICITY)));
+
+    // Two black holes of 10 solar masses
+    constexpr double BINARY_AXIS = 1e9, BINARY_E = 0.5;
+    const double mu_binary = G * 20 * SOLAR_MASS;
+    const double binary_period =
+            2 * std::numbers::pi * std::sqrt(BINARY_AXIS * BINARY_AXIS * BINARY_AXIS / mu_binary);
+    const double binary_speed = std::sqrt(mu_binary * (1.0 + BINARY_E) / (BINARY_AXIS
+                                                                        * (1.0 - BINARY_E)));
+    const double half = 0.5 * BINARY_AXIS * (1.0 - BINARY_E);
+    const Bodies binary({"a", "b"}, {10 * SOLAR_MASS, 10 * SOLAR_MASS},
+            {{-half, 0.0, 0.0}, {half, 0.0, 0.0}},
+            {{0.0, -0.5 * binary_speed, 0.0}, {0.0, 0.5 * binary_speed, 0.0}});
+    const Config::Simulation binary_cfg = sim_config(simtype, binary_period / STEPS_PER_ORBIT,
+            STEPS_PER_ORBIT * ORBITS);
+    Bodies binary_newtonian = binary, binary_eih = binary, binary_test_particle = binary;
+    simulate(binary_cfg, binary_newtonian);
+    simulate(with_eih(binary_cfg), binary_eih);
+    simulate(binary_cfg, binary_test_particle,
+            {{.index = 0, .data = relativistic}, {.index = 1, .data = relativistic}});
+    const double binary_ratio =
+            angle_about(eccentricity(binary_newtonian, 1, 0), eccentricity(binary_eih, 1, 0),
+                    {0.0, 0.0, 1.0})
+            / (ORBITS * 6 * std::numbers::pi * mu_binary
+                    / (C * C * BINARY_AXIS * (1.0 - BINARY_E * BINARY_E)));
+    // Newtonian to rounding, which 20 eccentric orbits make 3.7e-9 (see test_relativity())
+    CHECK(relative_difference(binary, binary_newtonian, binary_test_particle) < 1e-7);
+    // A triple: the binary, and a black hole of 5 solar masses 1.5e10 m from it, inclined, at 4,000
+    // steps an orbit of the binary for 2.5 of them, from its periapsis to an apoapsis, where the
+    // Newtonian quantities differ most from the start
+    const Vector third_at(0.0, 1.5e10, 2e9);
+    const double third_speed = std::sqrt(G * 25 * SOLAR_MASS / third_at.length());
+    std::vector<Vector> pos = {binary.pos(0), binary.pos(1), third_at};
+    std::vector<Vector> vel = {binary.vel(0), binary.vel(1), {-third_speed, 0.0, 0.0}};
+    const std::vector<double> mass = {10 * SOLAR_MASS, 10 * SOLAR_MASS, 5 * SOLAR_MASS};
+    Vector com_vel;  // at rest, as a whole
+    for (int k = 0; k < 3; k++) {
+        com_vel += mass[k] / (25 * SOLAR_MASS) * vel[k];
+    }
+    for (Vector& v : vel) {
+        v -= com_vel;
+    }
+    const Bodies triple({"a", "b", "c"}, std::vector<double>(mass), std::move(pos),
+            std::move(vel));
+    Bodies triple_eih = triple;
+    Config::Simulation triple_cfg = with_eih(sim_config(simtype, binary_period / 1000, 2500));
+    triple_cfg.realism.fourth_order = true;
+    triple_cfg.realism.extra_force_interval = 1;  // every 16 steps, 62 blocks an orbit: 6e-2
+    simulate(triple_cfg, triple_eih);
+    const Conserved start = conserved(triple), end = conserved(triple_eih);
+    // The 1PN quantities' changes, relative to those of the Newtonian ones
+    const double energy = std::abs(end.energy + end.energy_1pn - start.energy - start.energy_1pn)
+                          / std::abs(end.energy - start.energy);
+    const double momentum = (end.momentum + end.momentum_1pn - start.momentum - start.momentum_1pn)
+                                    .length()
+                            / (end.momentum - start.momentum).length();
+    const double angular = (end.angular + end.angular_1pn - start.angular - start.angular_1pn)
+                                   .length()
+                           / (end.angular - start.angular).length();
+
+    // A relativistic entry changes nothing, oblateness still acts, and the trees refuse it
+    const auto [system, system_data] = extra_force_system();
+    Config::Simulation system_cfg = with_eih(sim_config(simtype, 20.0, 50));
+    Bodies with_entry = system, without_entry = system;
+    simulate(system_cfg, with_entry, system_data);
+    simulate(system_cfg, without_entry, {system_data[1]});
+    Bodies without_oblateness = system;
+    simulate(system_cfg, without_oblateness, {});
+    CHECK(with_entry.pos(5) == without_entry.pos(5) && with_entry.vel(5) == without_entry.vel(5));
+    CHECK(with_entry.pos(2) != without_oblateness.pos(2));
+    for (const SimType tree : {SimType::BARNES_HUT, SimType::BARNES_HUT_GPU}) {
+        system_cfg.simtype = tree;
+        Bodies bodies = system;
+        CHECK_THROWS(create_sim(system_cfg, bodies, {}));
+    }
+
+    fmt::println("Against the test-particle term at rest: {:.3g}; precession over theory: {:.6f} "
+            "(S2-like, every {} steps), {:.6f} (binary of equal masses); the triple's 1PN energy, "
+            "momentum and angular momentum change by {:.3g}, {:.3g}, {:.3g} of the Newtonian ones'",
+            agreement, s2_ratio, extra_force_interval, binary_ratio, energy, momentum, angular);
+    CHECK(all_finite(s2_eih) && all_finite(binary_eih) && all_finite(triple_eih));
+    CHECK(agreement < 1e-9);
+    CHECK_NEAR(s2_ratio, 1.0, 0.01);
+    CHECK_NEAR(binary_ratio, 1.0, 0.01);
+    CHECK(energy < 0.005);
+    CHECK(momentum < 0.005);
+    CHECK(angular < 0.005);
+}
 }  // namespace
 
 
-// test-simulation <test> <algorithm> [interval], e.g. test-simulation orbit "Barnes-Hut GPU": the
-// extra forces every `interval` steps, every step by default
+// test-simulation <test> <algorithm> [interval [order]], e.g. test-simulation orbit
+// "Barnes-Hut GPU": the extra forces every `interval` steps, every step by default, with the
+// integrator of `order` 2 (the leapfrog, by default) or 4
 int main(int argc, const char* argv[]) {
     Log::verbosity = Log::Verbosity::WARNING;
     const std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
@@ -953,17 +1235,22 @@ int main(int argc, const char* argv[]) {
             {"degenerate", test_degenerate}, {"planar", test_planar},
             {"accuracy", test_accuracy}, {"moons", test_moons}, {"particles", test_particles},
             {"relativity", test_relativity}, {"oblateness", test_oblateness},
-            {"reactions", test_reactions}, {"realism", test_realism}, {"cadence", test_cadence}};
+            {"reactions", test_reactions}, {"realism", test_realism}, {"cadence", test_cadence},
+            {"integrator", test_integrator}, {"all-pairs-relativity", test_all_pairs_relativity},
+            {"tiny-kicks", test_tiny_kicks}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc >= 3 ? argv[2] : "";
-    const uint64_t interval = argc == 4 ? std::strtoull(argv[3], nullptr, 10) : 1;
-    if (argc < 3 || argc > 4 || !tests.contains(argv[1]) || !algorithm.parse_simtype()
-            || !(interval >= 1 && interval <= 1000)) {
+    const uint64_t interval = argc >= 4 ? std::strtoull(argv[3], nullptr, 10) : 1;
+    const std::string_view order = argc == 5 ? argv[4] : "2";
+    if (argc < 3 || argc > 5 || !tests.contains(argv[1]) || !algorithm.parse_simtype()
+            || !(interval >= 1 && interval <= 1000) || !(order == "2" || order == "4")) {
         fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles|"
-                "relativity|oblateness|reactions|realism|cadence <algorithm> [interval]", argv[0]);
+                "relativity|oblateness|reactions|realism|cadence|integrator|all-pairs-relativity|"
+                "tiny-kicks <algorithm> [interval [2|4]]", argv[0]);
         return 2;
     }
     extra_force_interval = static_cast<uint32_t>(interval);
+    fourth_order = order == "4";
     try {
         tests.at(argv[1])(algorithm.simtype);
     }

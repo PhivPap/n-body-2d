@@ -78,9 +78,11 @@ void read_realism(const json& block, ScenarioInfo& info) {
                 continue;
             }
             const std::string label = text(item, "label");
+            const std::optional<double> interval_speed = number(item, "interval_speed");
             info.realism.push_back({.option = name, .label = label.empty() ? name : label,
-                    .speed = *speed, .effect = text(item, "effect"),
-                    .caveat = text(item, "caveat")});
+                    .speed = *speed,
+                    .interval_speed = interval_speed > 0.0 ? *interval_speed : *speed,
+                    .effect = text(item, "effect"), .caveat = text(item, "caveat")});
         }
     }
     if (const auto intervals = realism->find("intervals");
@@ -112,14 +114,15 @@ std::optional<Config::Simulation::Realism> config_realism(const json& sim) {
             || !in_interval_range(interval->get<uint64_t>())) {
         return std::nullopt;
     }
-    Config::Simulation::Realism realism{.relativity = false, .oblateness = false,
+    Config::Simulation::Realism realism{.relativity = false, .all_pairs_relativity = false,
+            .oblateness = false, .fourth_order = false,
             .extra_force_interval = interval->get<uint32_t>()};
-    for (const auto& [name, on] : Config::Simulation::Realism::OPTIONS) {
-        const auto value = block->find(std::string(name));
+    for (const Config::Simulation::Realism::Option& option : Config::Simulation::Realism::OPTIONS) {
+        const auto value = block->find(std::string(option.name));
         if (value == block->end() || !value->is_boolean()) {
             return std::nullopt;
         }
-        realism.*on = value->get<bool>();
+        realism.*option.on = value->get<bool>();
     }
     return realism;
 }
@@ -214,15 +217,26 @@ std::optional<std::chrono::sys_seconds> parse_epoch(std::string_view text) {
 
 double realism_speed(std::span<const RealismOffer> offers,
         const Config::Simulation::Realism& realism) {
-    double extra = 0.0;  // the extra forces' time, in plain steps
+    // A step's time and the extra forces' time a step, in plain steps
+    double steps = 1.0, extra = 0.0;
     for (const RealismOffer& offer : offers) {
         const Config::Simulation::Realism::Option* option =
                 Config::Simulation::Realism::option(offer.option);
-        if (option && realism.*option->on) {
-            extra += 1.0 / offer.speed - 1.0;
+        if (!option || !realism.acts(*option)) {
+            continue;
+        }
+        if (option->extra_force) {
+            extra += 1.0 / (realism.extra_force_interval == 1 ? offer.speed : offer.interval_speed)
+                     - 1.0;
+        }
+        else {
+            steps /= offer.speed;
         }
     }
-    return 1.0 / (1.0 + extra / realism.extra_force_interval);
+    // Every step, the extra forces kick with every Newtonian kick, the integrator's sub-steps'
+    // too; every few steps, once a block
+    const uint32_t interval = realism.extra_force_interval;
+    return 1.0 / (steps + extra * (interval == 1 ? steps : 1.0 / interval));
 }
 
 std::vector<GeneratorEntry> parse_generator_list(std::string_view list_json) {

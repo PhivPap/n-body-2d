@@ -33,7 +33,8 @@ json valid_config() {
             "algorithm": "All Pairs",
             "softening_length_m": 1000,
             "threads": 4,
-            "realism": {"relativity": true, "oblateness": false, "extra_force_interval": 8}
+            "realism": {"relativity": true, "all_pairs_relativity": false, "oblateness": false,
+                    "fourth_order": false, "extra_force_interval": 8}
         },
         "Graphics": {
             "enabled": false,
@@ -217,17 +218,27 @@ void test_algorithm_case(const fs::path& dir) {
 // The realism options, each on or off whatever the Bodies section holds: options without data for
 // them, or an interval without an extra force, are only warned about
 void test_realism(const fs::path& dir) {
-    json j = with("/Simulation/realism",
-            {{"relativity", false}, {"oblateness", true}, {"extra_force_interval", 1}});
+    json j = with("/Simulation/realism", {{"relativity", false}, {"all_pairs_relativity", false},
+            {"oblateness", true}, {"fourth_order", false}, {"extra_force_interval", 1}});
     const Config::Simulation::Realism realism = parse(dir, j).sim.realism;
     CHECK(!realism.relativity && realism.oblateness && realism.extra_force_interval == 1);
     j["Bodies"] = json::object();
     CHECK(parse(dir, j).sim.realism.oblateness);
     j["Simulation"]["realism"]["relativity"] = true;
     CHECK(parse(dir, j).sim.realism.relativity);
-    j["Simulation"]["realism"] = {{"relativity", false}, {"oblateness", false},
-            {"extra_force_interval", 1000}};
+    j["Simulation"]["realism"] = {{"relativity", false}, {"all_pairs_relativity", false},
+            {"oblateness", false}, {"fourth_order", true}, {"extra_force_interval", 1000}};
     CHECK(parse(dir, j).sim.realism.extra_force_interval == 1000);
+    CHECK(parse(dir, j).sim.realism.fourth_order);
+    // Between all pairs, with or without relativity (which it refines), on All Pairs only
+    j["Simulation"]["realism"]["all_pairs_relativity"] = true;
+    CHECK(parse(dir, j).sim.realism.all_pairs_relativity);
+    j["Simulation"]["realism"]["relativity"] = true;
+    CHECK(parse(dir, j).sim.realism.relativity);
+    j["Simulation"]["algorithm"] = "Barnes-Hut";
+    CHECK_THROWS(parse(dir, j));
+    j["Simulation"]["realism"]["all_pairs_relativity"] = false;
+    CHECK(parse(dir, j).sim.realism.relativity);
     // Harmonics that are all 0 make no body oblate
     j = with("/Bodies/Jupiter/zonal", std::vector<double>{0.0, 0.0});
     j["Simulation"]["realism"]["oblateness"] = true;
@@ -238,13 +249,19 @@ void test_realism(const fs::path& dir) {
 void test_realism_overrides(const fs::path& dir) {
     using Realism = Config::Simulation::Realism;
     // The options' names are the config's keys
-    for (const auto& [name, on] : Realism::OPTIONS) {
-        json j = with("/Simulation/realism", {{"relativity", false}, {"oblateness", false},
+    for (const auto& [name, on, needs, extra_force] : Realism::OPTIONS) {
+        json j = with("/Simulation/realism", {{"relativity", false},
+                {"all_pairs_relativity", false}, {"oblateness", false}, {"fourth_order", false},
                 {"extra_force_interval", 1}});
         j["Simulation"]["realism"][std::string(name)] = true;
         CHECK(parse(dir, j).sim.realism.*on);
         CHECK(parse(dir, j).sim.realism.options_on() == name);
         CHECK(Realism::option(name) && Realism::option(name)->on == on);
+        // What it refines is an option, and acts without it
+        CHECK(needs.empty() || (Realism::option(needs) && Realism::option(needs)->needs.empty()));
+        CHECK(parse(dir, j).sim.realism.acts(*Realism::option(name)) == needs.empty());
+        j["Simulation"]["realism"][std::string(needs.empty() ? name : needs)] = true;
+        CHECK(parse(dir, j).sim.realism.acts(*Realism::option(name)));
     }
     CHECK(!Realism::option("tides") && !Realism::option("") && !Realism::option("Relativity"));
 
@@ -264,17 +281,25 @@ void test_realism_overrides(const fs::path& dir) {
 
     // The command line's lists: the options named on, every other off
     using Overrides = Config::RealismOverrides;
-    const std::map<std::string, bool> none{{"oblateness", false}, {"relativity", false}};
+    using Options = std::map<std::string, bool>;
+    const Options none{{"all_pairs_relativity", false}, {"fourth_order", false},
+            {"oblateness", false}, {"relativity", false}};
+    const auto with_on = [&none](const std::vector<std::string>& names) {
+        Options options = none;
+        for (const std::string& name : names) {
+            options[name] = true;
+        }
+        return options;
+    };
     CHECK(Overrides::options_from_list("none") == none);
     CHECK(Overrides::options_from_list("") == none);
     CHECK(Overrides::options_from_list(",") == none);
-    using Options = std::map<std::string, bool>;
-    CHECK((Overrides::options_from_list("oblateness")
-            == Options{{"oblateness", true}, {"relativity", false}}));
-    CHECK((Overrides::options_from_list(" relativity , oblateness")
-            == Options{{"oblateness", true}, {"relativity", true}}));
-    CHECK((Overrides::options_from_list("tides,relativity")
-            == Options{{"oblateness", false}, {"relativity", true}, {"tides", true}}));
+    CHECK(Overrides::options_from_list("oblateness") == with_on({"oblateness"}));
+    CHECK(Overrides::options_from_list(" relativity , oblateness")
+            == with_on({"oblateness", "relativity"}));
+    CHECK(Overrides::options_from_list("tides,relativity") == with_on({"relativity", "tides"}));
+    CHECK(Overrides::options_from_list("fourth_order,relativity,all_pairs_relativity")
+            == with_on({"all_pairs_relativity", "fourth_order", "relativity"}));
     realism = parse(dir, valid_config(), {.options = Overrides::options_from_list("oblateness"),
             .extra_force_interval = 16}).sim.realism;
     CHECK(!realism.relativity && realism.oblateness && realism.extra_force_interval == 16);
@@ -282,9 +307,11 @@ void test_realism_overrides(const fs::path& dir) {
     CHECK(!Overrides({.options = none}).empty());
 
     // Bench's parser
-    Realism bench{.relativity = true, .oblateness = true, .extra_force_interval = 4};
+    Realism bench{.relativity = true, .all_pairs_relativity = false, .oblateness = true,
+            .fourth_order = true, .extra_force_interval = 4};
     CHECK(bench.override_with({.options = Overrides::options_from_list("relativity")}));
-    CHECK(bench.relativity && !bench.oblateness && bench.extra_force_interval == 4);
+    CHECK(bench.relativity && !bench.oblateness && !bench.fourth_order
+            && bench.extra_force_interval == 4);
     CHECK(!bench.override_with({.options = Overrides::options_from_list("oblate")}));
     CHECK(!bench.relativity && !bench.oblateness);  // the known ones still taken
 }
@@ -341,7 +368,8 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 0.0)));
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 1e20)));
     CHECK_THROWS(parse(dir, without("/Simulation/realism")));
-    for (const char* key : {"relativity", "oblateness", "extra_force_interval"}) {
+    for (const char* key : {"relativity", "all_pairs_relativity", "oblateness", "fourth_order",
+                 "extra_force_interval"}) {
         CHECK_THROWS(parse(dir, without(fmt::format("/Simulation/realism/{}", key).c_str())));
     }
     CHECK_THROWS(parse(dir, with("/Simulation/realism", true)));
@@ -360,6 +388,8 @@ void test_invalid(const fs::path& dir) {
     for (const uint32_t interval : {0u, 1001u}) {
         CHECK_THROWS(parse(dir, valid_config(), {.extra_force_interval = interval}));
     }
+    CHECK_THROWS(parse(dir, with("/Simulation/algorithm", "Barnes-Hut"),
+            {.options = {{"all_pairs_relativity", true}}}));
     CHECK_THROWS(parse(dir, without("/Graphics/render")));
     CHECK_THROWS(parse(dir, without("/Graphics/show_legend_panel")));
     CHECK_THROWS(parse(dir, without("/Graphics/render/groups")));

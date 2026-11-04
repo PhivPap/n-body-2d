@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "Panel.hpp"
 
@@ -15,7 +16,7 @@ struct ConfigDisplayedData {
     std::optional<double> softening_length_m;
     uint32_t threads;
     bool show_threads;
-    std::string realism;  // the realism options on, empty for none
+    std::vector<std::string> realism;  // the realism options on
     uint32_t extra_force_interval;
     std::string projection;
     double camera_distance_m;

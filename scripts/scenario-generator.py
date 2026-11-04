@@ -54,24 +54,28 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     softening would weaken an orbit that has to hold.
 
 Physics notes:
-  * Bodies are Newtonian point masses unless the realism options (Simulation.realism: relativity,
-    oblateness, the extra forces' interval) turn on what the configs' Bodies section gives them:
-    the Solar System's Sun its general relativity, the Sun and the planets their zonal harmonics
-    about their spin axes (ZONAL_HARMONICS, SPIN_AXES, which also give Pluto the axis the
-    inspector measures its moons' inclinations from), saturn-rings' Saturn its J2 to J6 about +z,
-    and Sgr A* its relativity. The options are off in every config but solar-system-1976's, which
-    is about accuracy; --realism sets them instead. The scenarios that they change measurably list
-    them in their configs' Scenario block (realism: each option's label, its speed alone and its
-    effect there, and the extra forces' intervals with their effects), which the simulator's hub
-    offers for a run, with the speed they make together (realism_speed(): their extra forces add
-    their time to a step's). With them on, --verify adds the extra forces'
-    terms to the energy (the zonal potential, the 1PN terms) and to the angular momentum (the 1PN
-    terms), allows for the torques that the bodies' fixed poles don't take up, measures the
-    satellites of oblate planets against their Laplace planes, and checks what the forces do: S2's
-    relativistic precession, Mimas' nodal regression, and solar-system-1976's planets against JPL
-    Horizons after 50 years and its moons after one. A scenario whose bodies depend on the physics
-    is built for its options: saturn-rings' rings and moons start on the circles of Saturn's oblate
-    field with oblateness, else on Newton's.
+  * Bodies are Newtonian point masses, moved by a kick-drift-kick leapfrog, unless the realism
+    options (Simulation.realism: relativity, all_pairs_relativity, oblateness, fourth_order, the
+    extra forces' interval) turn on what the configs' Bodies section gives them: the Solar
+    System's Sun its general relativity, the Sun and the planets their zonal harmonics about their
+    spin axes (ZONAL_HARMONICS, SPIN_AXES, which also give Pluto the axis the inspector measures
+    its moons' inclinations from), saturn-rings' Saturn its J2 to J6 about +z, and Sgr A* its
+    relativity; relativity between all pairs (the EIH equations, on All Pairs) makes every body
+    relativistic instead, and the fourth-order integrator (Yoshida's composition of three leapfrog
+    steps) is more accurate for 3 times the cost. The options are off in every config but
+    solar-system-1976's relativity and oblateness, which is about accuracy; --realism sets them
+    instead. The scenarios that they change measurably list them in their configs' Scenario block
+    (realism: each option's label, its speed alone and its effect there, and the extra forces'
+    intervals with their effects), which the simulator's hub offers for a run, with the speed they
+    make together (realism_speed(): their extra forces add their time to a step's, which the
+    integrator multiplies). With them on, --verify adds the extra forces' terms to the energy (the
+    zonal potential, the 1PN terms, between all pairs those of the EIH Lagrangian) and to the
+    angular momentum (the 1PN terms), allows for the torques that the bodies' fixed poles don't
+    take up, measures the satellites of oblate planets against their Laplace planes, and checks
+    what the forces do: S2's relativistic precession, Mimas' nodal regression, and
+    solar-system-1976's planets against JPL Horizons after 50 years and its moons after one. A
+    scenario whose bodies depend on the physics is built for its options: saturn-rings' rings and
+    moons start on the circles of Saturn's oblate field with oblateness, else on Newton's.
   * Positions and velocities are 3D, in a right-handed frame whose x-y plane is the scenario's
     reference plane: the ecliptic of J2000 for the Solar System, a binary's or a disk's orbital
     plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
@@ -163,9 +167,18 @@ THREADS_RANGE = (1, 256)
 CAMERA_DISTANCE_RANGE = (1e-9, 1e54)
 
 ALL_PAIRS_MAX_BODIES = 600
-# Simulation.realism's toggles: what of the Bodies section acts, the relativistic bodies' 1PN
-# fields and the oblate bodies' zonal harmonics
-REALISM_OPTIONS = ("relativity", "oblateness")
+# Simulation.realism's toggles (Config::Simulation::Realism::OPTIONS): what of the Bodies section
+# acts, the relativistic bodies' 1PN fields (or with all_pairs_relativity, which refines it on All
+# Pairs, every body's: the EIH equations) and the oblate bodies' zonal harmonics, and the
+# fourth-order integrator, which isn't an extra force: each step is FOURTH_ORDER_STEPS leapfrog
+# steps (Yoshida's), every step's force evaluations
+REALISM_OPTIONS = ("relativity", "all_pairs_relativity", "oblateness", "fourth_order")
+REALISM_NEEDS = {"all_pairs_relativity": "relativity"}  # an option that refines another
+INTEGRATOR_OPTIONS = ("fourth_order",)
+FOURTH_ORDER_STEPS = 3
+# The Solar System's physics, which solar-system-1976 turns on: the Sun's relativity and the
+# bodies' zonal harmonics
+SOLAR_SYSTEM_PHYSICS = ("relativity", "oblateness")
 CPU_THREADS = max(THREADS_RANGE[0], min(THREADS_RANGE[1], os.cpu_count() or 1))
 
 STEPS_PER_ORBIT = 300  # minimum steps per orbit of the tightest bound pair (timestep_max_s)
@@ -1160,15 +1173,19 @@ class Scenario:
 class RealismOption:
     """A realism option (REALISM_OPTIONS) as the hub offers it in a scenario: a label, its speed
     alone against the default simulation's on the reference machine (bench, its extra forces every
-    step), and its effect in the scenario's terms, measured, in a line of the hub (EFFECT_MAX
-    characters, as the intervals' effects). `caveat` says why setting it unlike the config may not
-    do what the effect says (the bodies were built for the config's options); the hub shows it
-    then."""
+    step; an option that refines another, REALISM_NEEDS, as much more of a step's time as it takes
+    with that one), and its effect in the scenario's terms, measured, in a line of the hub
+    (EFFECT_MAX characters, as the intervals' effects). `caveat` says why setting it unlike the
+    config may not do what the effect says (the bodies were built for the config's options); the
+    hub shows it then."""
     option: str
     label: str
     speed: float
     effect: str
     caveat: str = ""
+    # Its speed when the extra forces are evaluated every few steps, if it differs: the 1PN terms
+    # are evaluated twice then, from the velocities brought forward by a first evaluation
+    interval_speed: float | None = None
 
 
 EFFECT_MAX = 66  # a realism option's or interval's effect, on a line of the hub at 1600x900
@@ -1177,12 +1194,20 @@ EFFECT_MAX = 66  # a realism option's or interval's effect, on a line of the hub
 def realism_speed(options, acting, interval=1):
     """The speed with the `acting` realism options of `options` (RealismOptions) and the extra
     forces every `interval` steps, against the default simulation's: the options' extra forces add
-    their time to a step's (1 / speed - 1 of it each, measured alone), every `interval` steps.
-    Measured (bench, the Solar System on All Pairs, relativity 0.87 and oblateness 0.46 alone):
-    both 0.43, against the ratios' product's 0.40; every 4 steps 0.75 (0.75), every 16 steps 0.92
-    (0.92); the hub's Hub::realism_speed() is the same."""
-    extra = sum(1 / o.speed - 1 for o in options if o.option in acting)
-    return 1 / (1 + extra / interval)
+    their time to a step's (1 / speed - 1 of it each, measured alone), every `interval` steps, and
+    the integrator multiplies a step's time by 1 / speed, the extra forces' too every step (they
+    kick with each of its leapfrog steps); every few steps, an option takes its `interval_speed`'s
+    time. Measured (the Solar System on All Pairs, relativity 0.87 and oblateness 0.46 alone):
+    both 0.43, against the ratios' product's 0.40; every 4 steps 0.745 (model 0.738), every 16
+    steps 0.919 (0.918) in the app (bench at 44 bodies with oblateness every few steps varies with
+    the process's heap layout); relativity between all pairs with both 0.190 (0.189) and with the
+    fourth-order integrator too 0.064 (0.063), all pairs with relativity every 4 and 16 steps
+    0.436 and 0.756 (0.436, 0.756). The hub's Hub::realism_speed() is the same."""
+    steps = math.prod(1 / o.speed for o in options
+            if o.option in acting and o.option in INTEGRATOR_OPTIONS)
+    extra = sum(1 / (o.speed if interval == 1 or o.interval_speed is None else o.interval_speed)
+            - 1 for o in options if o.option in acting and o.option not in INTEGRATOR_OPTIONS)
+    return 1 / (steps + extra * (steps if interval == 1 else 1 / interval))
 
 
 def style(color, brightness=1.0):
@@ -1928,18 +1953,37 @@ def solar_system_at(states, barycentres, moons=True):
 
 # The Solar System's realism options. Their speeds (bench, All Pairs, 1.31M steps/s without):
 # relativity's pass over the 43 lighter bodies costs a seventh, the harmonics' of seven bodies
-# (degrees 2 to 6) as much as the 946 Newtonian pairs. Their effects, solar-system-1976's against
-# JPL Horizons (12 s steps): Newtonian point masses miss Mercury by 12,900 km after 50 years, Io
-# by 586,000 after one; relativity alone Mercury by 8.3 km, both 0.7 km and Io 190 km. Every 4
-# or 16 steps, the planets end within 0.2 km of where every step puts them, the moons within 1%.
-SOLAR_SYSTEM_OPTIONS = [
+# (degrees 2 to 6) as much as the 946 Newtonian pairs, relativity between all pairs (the EIH
+# equations, every pair both ways) three Newtonian steps more, and the fourth-order integrator
+# three steps a step. Their effects, solar-system-1976's against JPL Horizons (12 s steps):
+# Newtonian point masses miss Mercury by 12,900 km after 50 years, Io by 586,000 after one;
+# relativity alone Mercury by 8.3 km, both 0.7 km and Io 190 km, and the Moon by 205 km after 50
+# years, which between all pairs (the planets' and the Moon's own relativistic fields, and the
+# Sun's on their motion around each other) comes to 38. Every 4 or 16 steps, the planets end
+# within 0.2 km of where every step puts them, the moons within 1%. The fourth-order integrator
+# leaves the moons' timestep errors at the arithmetic noise's (under 3 km after a year, at 12 to
+# 36 s), where the leapfrog's at 12 s are Phobos' 174 km, Mimas' 125 and Io's 41: Mimas is then
+# 174 km from JPL, not 300, and Io 147, not 188. In the J2000 scenario at its 92 s step limit, the
+# leapfrog leaves Phobos 9,100 km off after a year, 1,056 at 31 s, as fast as the fourth order at
+# 92 s, which leaves 12 km.
+SOLAR_SYSTEM_PHYSICS_OPTIONS = [
         RealismOption("relativity", "General relativity",
-                0.87, "From 1976: Mercury within 10 km of JPL after 50 years, not 12,900"),
+                0.87, "From 1976: Mercury within 10 km of JPL after 50 years, not 12,900",
+                interval_speed=0.80),
+        RealismOption("all_pairs_relativity", "All pairs (EIH)",
+                0.25, "From 1976: the Moon 38 km from JPL after 50 years, not 204",
+                interval_speed=0.17),
         RealismOption("oblateness", "Oblateness",
                 0.46, "From 1976: Io 190 km from JPL a year on, not 586,000 km")]
+SOLAR_SYSTEM_OPTIONS = SOLAR_SYSTEM_PHYSICS_OPTIONS + [
+        RealismOption("fourth_order", "Fourth-order steps",
+                0.34, "3x the step, as fast: Phobos 12 km off a year at 92 s, not 1,056")]
+SOLAR_SYSTEM_1976_OPTIONS = SOLAR_SYSTEM_PHYSICS_OPTIONS + [
+        RealismOption("fourth_order", "Fourth-order steps",
+                0.34, "From 1976: Mimas 174 km from JPL a year on, not 300")]
 SOLAR_SYSTEM_INTERVALS = [(1, ""),
-        (4, "From 1976: Mercury 0.8 km from JPL after 50 years, 0.7 every step"),
-        (16, "From 1976: Mercury 0.9 km from JPL after 50 years, 0.7 every step")]
+        (4, "From 1976: Mercury 0.7 km from JPL after 50 years, as every step"),
+        (16, "From 1976: Mercury 0.8 km from JPL after 50 years, 0.7 every step")]
 
 
 def solar_system_data():
@@ -2035,15 +2079,16 @@ def solar_system_1976(rng, scale):
     bodies, pairs = solar_system_at(HORIZONS_1976, BARYCENTRES_1976)
     a_jup = next(p.a for p in pairs if p.secondary == "Jupiter")
     # The distances allowed from JPL [km]: twice to five times what the simulator makes at 12 s
-    # (Mercury 0.7, Venus 1.6, Earth 1.7, Mars 15, Jupiter 13, Saturn 30, Uranus 7.4, Neptune 131,
-    # Pluto 190, the Moon around the Earth 205; Newtonian point masses: Mercury 12,900, Venus
-    # 4,400, Earth 2,900, Saturn 220, the Moon 1,090),
-    # with room for the arithmetic noise that steers the outer planets (two implementations of
-    # the same physics have differed by 16-109 km there). After a year the moons' are 1.5-3
-    # times theirs: those of the research's reference integrator with the Sun's 1PN term and the
-    # planets' J2 and J4, but Mimas', Enceladus' and Tethys', which J6 brings down (from 490, 140
-    # and 150 km). Phobos (5,750 km, 35 degrees round its orbit) needs Mars' tesseral harmonics
-    # and its tides, Titania's (1,940 km) and Deimos' (840 km) are the research's too.
+    # (Mercury 0.7, Venus 1.8, Earth 1.5, Mars 15, Jupiter 6, Saturn 2, Uranus 70, Neptune 216,
+    # Pluto 188, the Moon around the Earth 204; Newtonian point masses: Mercury 12,900, Venus 4,400,
+    # Earth 2,900, Saturn 220, the Moon 1,090), with room for the arithmetic noise that steers the
+    # outer planets (two implementations of the same physics have differed by 16-109 km there, and
+    # the extra forces' kicks, summed with the Newtonian ones rather than rounded on their own,
+    # moved Jupiter from 13 km to 6, Saturn from 30 to 2 and Uranus from 7 to 70). After a year the
+    # moons' are 1.5-3 times theirs: those of the research's reference integrator with the Sun's 1PN
+    # term and the planets' J2 and J4, but Mimas', Enceladus' and Tethys', which J6 brings down
+    # (from 490, 140 and 150 km). Phobos (5,750 km, 35 degrees round its orbit) needs Mars' tesseral
+    # harmonics and its tides, Titania's (1,940 km) and Deimos' (840 km) are the research's too.
     planets = {"Mercury": 3, "Venus": 4, "Earth": 4, "Mars": 30, "Jupiter": 30, "Saturn": 60,
             "Uranus": 150, "Neptune": 300, "Pluto": 400}
     moons = {"Moon": 10, "Phobos": 10_000, "Deimos": 1500, "Io": 300, "Europa": 50,
@@ -2071,16 +2116,16 @@ def solar_system_1976(rng, scale):
                     "states of 2026-10-23, and the moons after a year with those of 1977.",
                     "Right-drag around a planet to select it with its moons, F to follow it, C to "
                     "centre it, then zoom in."],
-            styles=PLANET_STYLES, body_data=solar_system_data(), realism=REALISM_OPTIONS,
-            realism_options=SOLAR_SYSTEM_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
+            styles=PLANET_STYLES, body_data=solar_system_data(), realism=SOLAR_SYSTEM_PHYSICS,
+            realism_options=SOLAR_SYSTEM_1976_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
             epoch="1976-10-23T00:00:00",
             precessing=("Miranda", "Proteus"),
-            realism_checks=[(REALISM_OPTIONS, horizons_check("the planets' heliocentric "
+            realism_checks=[(SOLAR_SYSTEM_PHYSICS, horizons_check("the planets' heliocentric "
                     "positions in 2026", HORIZONS_2026, FIFTY_YEARS,
                     {name: ("Sun", km) for name, km in planets.items()}, BARYCENTRES_2026)),
-                    (REALISM_OPTIONS, horizons_check("the Moon's position around the Earth in "
-                            "2026", HORIZONS_2026, FIFTY_YEARS, {"Moon": ("Earth", 400)}))],
-            realism_early_checks=[(REALISM_OPTIONS, horizons_check("the moons' positions "
+                    (SOLAR_SYSTEM_PHYSICS, horizons_check("the Moon's position around the Earth "
+                            "in 2026", HORIZONS_2026, FIFTY_YEARS, {"Moon": ("Earth", 400)}))],
+            realism_early_checks=[(SOLAR_SYSTEM_PHYSICS, horizons_check("the moons' positions "
                     "around their planets in 1977", HORIZONS_1977, FIRST_YEAR,
                     {name: (primary[name], km) for name, km in moons.items()}))])
 
@@ -2162,7 +2207,10 @@ def sgr_a_star(rng, scale):
             # bench, All Pairs, 1.64M steps/s without; S2 turns by 12.11' an orbit at every
             # interval (the --verify check)
             realism_options=[RealismOption("relativity", "General relativity", 0.86,
-                    "S2 turns 12.1' an orbit, as GRAVITY measured; Newtonian \u22120.1'")],
+                    "S2 turns 12.1' an orbit, as GRAVITY measured; Newtonian \u22120.1'",
+                    interval_speed=0.80),
+                    RealismOption("fourth_order", "Fourth-order steps", 0.34,
+                            "With relativity: S2 turns 12.16' an orbit (GR 12.20'), not 12.11'")],
             realism_intervals=[(1, ""), (4, "S2 turns 12.1' an orbit, as every step"),
                     (16, "S2 turns 12.1' an orbit, as every step")],
             # After 4 of S2's orbits, as at the start: its relativistic precession, 1% less by the
@@ -3365,6 +3413,8 @@ def plan(sc):
     if unmeasured:
         raise ValueError(f"realism options {', '.join(sorted(unmeasured))} act without a "
                 "measured cost (Scenario.realism_options)")
+    if "all_pairs_relativity" in sc.realism and algorithm != ALL_PAIRS:
+        raise ValueError(f"all_pairs_relativity needs {ALL_PAIRS}, not {algorithm}")
     ips = estimate_ips(algorithm, n, sc.theta, int((sc.bodies.mass > 0).sum()), flatness) * (
             realism_speed(sc.realism_options, acting))
     limits = [(sc.dt_max, sc.dt_max_reason)]
@@ -3409,7 +3459,7 @@ def make_config(name, sc, p, csv_path):
             # Only the CPU Barnes-Hut is multithreaded, so other configs don't depend on the
             # machine that generated them
             "threads": min(CPU_THREADS, n) if p.algorithm == BH_CPU else 1,
-            # What of the Bodies section acts, its forces every step
+            # What of the Bodies section acts, its forces every step, and the integrator
             "realism": {**{option: option in sc.realism for option in REALISM_OPTIONS},
                     "extra_force_interval": 1},
         },
@@ -3452,6 +3502,7 @@ def make_config(name, sc, p, csv_path):
             # extra forces' intervals
             "realism": {
                 "options": [{"name": o.option, "label": o.label, "speed": o.speed,
+                        **({"interval_speed": o.interval_speed} if o.interval_speed else {}),
                         "effect": o.effect, **({"caveat": o.caveat} if o.caveat else {})}
                         for o in sc.realism_options],
                 "intervals": [{"interval": k, "effect": effect}
@@ -3563,37 +3614,51 @@ def pair_elements(b, bp, pole=(0.0, 0.0, 1.0)):
     return a, math.sqrt(max(0.0, 1 - h @ h / (mu * a))), inclination
 
 
-def angular_momentum(b, relativistic=()):
+def angular_momentum(b, relativistic=(), all_pairs=False):
     """The total angular momentum about the barycentre, with the 1PN terms of the bodies lighter
-    than each of the `relativistic` ones (indices) in its field (relativistic_terms()), and its
-    scale, the sum of m |r| |v| about the barycentre, which unlike the total doesn't vanish in a
-    system that moves (not even in an expanding one, whose bodies move radially)."""
+    than each of the `relativistic` ones (indices) in its field (relativistic_terms()), or with
+    `all_pairs` those between all pairs (all_pairs_relativistic_terms()), and its scale, the sum
+    of m |r| |v| about the barycentre, which unlike the total doesn't vanish in a system that moves
+    (not even in an expanding one, whose bodies move radially)."""
     p, v = b.com()
     r, u = b.pos - p, b.vel - v
     scale = (b.mass * np.linalg.norm(r, axis=1) * np.linalg.norm(u, axis=1)).sum()
     total = (b.mass[:, None] * np.cross(r, u)).sum(0)
+    if all_pairs:
+        total = total + all_pairs_relativistic_terms(b)[1]
     return total + sum((relativistic_terms(b, k)[1] for k in relativistic), np.zeros(3)), \
             float(scale)
 
 
 def acting_realism(sc):
-    """The realism options that act in the scenario: on in its config, and with bodies to act
-    through (relativistic ones, oblate ones), as the simulator builds its extra force sources."""
-    def acts(option, entry):
-        return entry.get("relativistic", False) if option == "relativity" else any(
-                entry.get("zonal", []))
-    return {option for option in sc.realism
-            if any(acts(option, entry) for entry in sc.body_data.values())}
+    """The realism options that act in the scenario: on in its config with the option they refine
+    (REALISM_NEEDS), and with bodies to act through (relativistic ones, or between all pairs any
+    with a mass; oblate ones), as the simulator builds its extra forces; the integrator always."""
+    massive = bool((sc.bodies.mass > 0).any())
+    all_pairs = {"relativity", "all_pairs_relativity"} <= set(sc.realism) and massive
+
+    def acts(option):
+        if option in INTEGRATOR_OPTIONS:
+            return True
+        if option == "all_pairs_relativity":
+            return all_pairs
+        has = (lambda e: e.get("relativistic", False)) if option == "relativity" else (
+                lambda e: any(e.get("zonal", [])))
+        return (option == "relativity" and all_pairs) or any(
+                has(entry) for entry in sc.body_data.values())
+    return {option for option in sc.realism if acts(option)}
 
 
 def extra_sources(sc, b, acting):
     """The indices in `b` of the relativistic bodies and of the oblate bodies whose extra forces
-    act (with a mass, as the simulator's sources)."""
+    act (with a mass, as the simulator's sources): no relativistic ones between all pairs, which
+    replaces their terms."""
     def sources(option, has):
         return [b.index(i) for i, e in sc.body_data.items() if option in acting and has(e)
                 and i in b.ids and b.mass[b.index(i)] > 0]
-    return sources("relativity", lambda e: e.get("relativistic", False)), \
-            sources("oblateness", lambda e: any(e.get("zonal", [])))
+    relativistic = [] if "all_pairs_relativity" in acting else sources(
+            "relativity", lambda e: e.get("relativistic", False))
+    return relativistic, sources("oblateness", lambda e: any(e.get("zonal", [])))
 
 
 def unit_pole(entry):
@@ -3614,6 +3679,34 @@ def relativistic_terms(b, k):
     d, v2 = np.linalg.norm(r, axis=1), (v ** 2).sum(1)
     energy = (m * (0.375 * v2 ** 2 + 1.5 * mu * v2 / d + 0.5 * (mu / d) ** 2)).sum() / C ** 2
     return float(energy), ((m * (0.5 * v2 + 3 * mu / d))[:, None] * np.cross(r, v)).sum(0) / C ** 2
+
+
+def all_pairs_relativistic_terms(b):
+    """The first post-Newtonian terms of the energy and of the angular momentum about the
+    barycentre of bodies that all pull each other relativistically, which the EIH equations
+    conserve: those of the EIH Lagrangian (Landau & Lifshitz, 106.17), with r_ab, n_ab from b to a,
+    k_ab = G m_a m_b / r_ab and phi_a = sum_b G m_b / r_ab, over c^2: the energy's
+    sum 3/8 m v^4 + sum_ab k_ab (3/2 v_a^2 - 7/4 v_a.v_b - 1/4 (v_a.n_ab)(v_b.n_ab))
+    + sum 1/2 m_a phi_a^2, and the angular momentum's sum r_a x p_a, with the momenta's
+    p_a = 1/2 m_a v_a^2 v_a + sum_b k_ab (3 v_a - 7/2 v_b - 1/2 (v_b.n_ab) n_ab)."""
+    p, v = b.com()
+    r, u = b.pos - p, b.vel - v
+    m = b.mass
+    d = r[:, None, :] - r[None, :, :]
+    dist = np.linalg.norm(d, axis=2)
+    np.fill_diagonal(dist, np.inf)
+    n = d / dist[..., None]
+    k = G * m[:, None] * m[None, :] / dist
+    v2 = (u ** 2).sum(1)
+    vv = u @ u.T
+    va_n = np.einsum("abi,ai->ab", n, u)  # v_a . n_ab
+    vb_n = np.einsum("abi,bi->ab", n, u)  # v_b . n_ab
+    phi = (G * m[None, :] / dist).sum(1)
+    energy = (0.375 * m * v2 ** 2).sum() + (k * (1.5 * v2[:, None] - 1.75 * vv
+            - 0.25 * va_n * vb_n)).sum() + (0.5 * m * phi ** 2).sum()
+    momenta = 0.5 * (m * v2)[:, None] * u + 3 * k.sum(1)[:, None] * u - 3.5 * k @ u - 0.5 * (
+            (k * vb_n)[..., None] * n).sum(1)
+    return float(energy) / C ** 2, np.cross(r, momenta).sum(0) / C ** 2
 
 
 def relativistic_allowance(b, k, duration):
@@ -3661,9 +3754,10 @@ def zonal_terms(b, k, entry):
 
 def extra_energy(sc, b, acting):
     """The energy terms of the extra forces that act: the oblate bodies' zonal potential and the
-    relativistic bodies' 1PN terms [J]."""
+    relativistic bodies' 1PN terms, or those between all pairs [J]."""
     relativistic, oblate = extra_sources(sc, b, acting)
-    return sum(relativistic_terms(b, k)[0] for k in relativistic) + sum(
+    all_pairs = all_pairs_relativistic_terms(b)[0] if "all_pairs_relativity" in acting else 0.0
+    return all_pairs + sum(relativistic_terms(b, k)[0] for k in relativistic) + sum(
             zonal_terms(b, k, sc.body_data[b.ids[k]])[0] for k in oblate)
 
 
@@ -3788,15 +3882,16 @@ def compare(sc, final, p, duration, midway=None):
     # 1PN terms to first order. The oblate bodies' fixed poles don't take up the torques of their
     # zonal harmonics: a single body's conserve the component along its pole, several bodies' are
     # allowed what their torques could change in the run.
-    l0, scale = angular_momentum(init, relativistic)
-    l1, _ = angular_momentum(final, [final.index(init.ids[k]) for k in relativistic])
+    all_pairs = "all_pairs_relativity" in acting
+    l0, scale = angular_momentum(init, relativistic, all_pairs)
+    l1, _ = angular_momentum(final, [final.index(init.ids[k]) for k in relativistic], all_pairs)
     tol = 1e-9 if p.algorithm == ALL_PAIRS else 1e-3
     allowed, why = tol, ""
     if relativistic:
         second_order = sum(relativistic_allowance(init, k, duration) for k in relativistic) / scale
         allowed += second_order
         why += f" + {second_order:.2g} for the 1PN terms' second order"
-    terms = " (with the 1PN terms)" if relativistic else ""
+    terms = " (with the 1PN terms)" if relativistic or all_pairs else ""
     change = float(np.linalg.norm(l1 - l0)) / scale
     if len(oblate) == 1:
         pole = unit_pole(sc.body_data[oblate_ids[0]])

@@ -76,7 +76,9 @@ Config::Config(const fs::path& path, const RealismOverrides& realism) {
                 .softening_length_m = optional_number("softening_length_m"),
                 .threads = j_sim.at("threads"),
                 .realism = {.relativity = j_realism.at("relativity"),
+                        .all_pairs_relativity = j_realism.at("all_pairs_relativity"),
                         .oblateness = j_realism.at("oblateness"),
+                        .fourth_order = j_realism.at("fourth_order"),
                         .extra_force_interval = j_realism.at("extra_force_interval")}};
 
         const auto j_graphics = json_cfg.at("Graphics");
@@ -288,13 +290,19 @@ void Config::warn_about_idle_realism() const {
     const bool oblate = any([](const BodyData& data) {
         return std::any_of(data.zonal.begin(), data.zonal.end(), [](double j) { return j != 0.0; });
     });
-    if (realism.relativity && !relativistic) {
+    // Between all pairs, every body is relativistic
+    const bool all_pairs = realism.relativity && realism.all_pairs_relativity;
+    if (realism.relativity && !relativistic && !all_pairs) {
         Log::warning("Config::Simulation::realism::relativity is on, but no body is relativistic");
+    }
+    if (realism.all_pairs_relativity && !realism.relativity) {
+        Log::warning("Config::Simulation::realism::all_pairs_relativity is on, but relativity is "
+                     "off");
     }
     if (realism.oblateness && !oblate) {
         Log::warning("Config::Simulation::realism::oblateness is on, but no body is oblate");
     }
-    if (realism.extra_force_interval > 1 && !(realism.relativity && relativistic)
+    if (realism.extra_force_interval > 1 && !(realism.relativity && relativistic) && !all_pairs
             && !(realism.oblateness && oblate)) {
         Log::warning("Config::Simulation::realism::extra_force_interval is {}, but no extra force "
                      "acts", realism.extra_force_interval);
@@ -447,13 +455,23 @@ bool Config::Simulation::parse_simtype() {
     return ok;
 }
 
-const std::array<Config::Simulation::Realism::Option, 2> Config::Simulation::Realism::OPTIONS{{
-        {"relativity", &Realism::relativity}, {"oblateness", &Realism::oblateness}}};
+const std::array<Config::Simulation::Realism::Option, 4> Config::Simulation::Realism::OPTIONS{{
+        {.name = "relativity", .on = &Realism::relativity, .needs = "", .extra_force = true},
+        {.name = "all_pairs_relativity", .on = &Realism::all_pairs_relativity,
+                .needs = "relativity", .extra_force = true},
+        {.name = "oblateness", .on = &Realism::oblateness, .needs = "", .extra_force = true},
+        {.name = "fourth_order", .on = &Realism::fourth_order, .needs = "",
+                .extra_force = false}}};
 
 const Config::Simulation::Realism::Option* Config::Simulation::Realism::option(
         std::string_view name) {
     const auto it = std::ranges::find(OPTIONS, name, &Option::name);
     return it != OPTIONS.end() ? &*it : nullptr;
+}
+
+bool Config::Simulation::Realism::acts(const Option& option) const {
+    const Option* needed = this->option(option.needs);
+    return this->*option.on && (option.needs.empty() || (needed && acts(*needed)));
 }
 
 bool Config::Simulation::Realism::override_with(const RealismOverrides& overrides) {
@@ -479,9 +497,9 @@ bool Config::Simulation::Realism::override_with(const RealismOverrides& override
 
 std::string Config::Simulation::Realism::options_on() const {
     std::string on;
-    for (const auto& [name, member] : OPTIONS) {
-        if (this->*member) {
-            on += fmt::format("{}{}", on.empty() ? "" : ", ", name);
+    for (const Option& option : OPTIONS) {
+        if (this->*option.on) {
+            on += fmt::format("{}{}", on.empty() ? "" : ", ", option.name);
         }
     }
     return on.empty() ? "none" : on;
@@ -521,14 +539,17 @@ std::string Config::Simulation::to_string() const {
     softening_length_m:  {}
     threads:             {}
     relativity:          {}
+    all_pairs_relativity {}
     oblateness:          {}
+    fourth_order:        {}
     extra_force_interval {})";
     const auto optional_str = [](const std::optional<double>& x) {
         return x ? fmt::format("{}", *x) : "-";
     };
     return fmt::format(fmt_str, timestep, iterations, simtype_str, theta,
             optional_str(softening_factor), optional_str(softening_length_m), threads,
-            realism.relativity, realism.oblateness, realism.extra_force_interval);
+            realism.relativity, realism.all_pairs_relativity, realism.oblateness,
+            realism.fourth_order, realism.extra_force_interval);
 }
 
 bool Config::Simulation::validate() {
@@ -578,6 +599,13 @@ bool Config::Simulation::validate() {
         ok = false;
         Log::error("Config::Simulation::realism::extra_force_interval {} not within allowed range "
                    "{}", realism.extra_force_interval, EXTRA_FORCE_INTERVAL_RANGE);
+    }
+    // The trees evaluate the extra forces by slices of the bodies, and the pass between all pairs
+    // takes them all
+    if (realism.all_pairs_relativity && simtype != SimType::ALL_PAIRS) {
+        ok = false;
+        Log::error("Config::Simulation::realism::all_pairs_relativity needs the `{}` algorithm, "
+                   "not `{}`", simtype_to_string(SimType::ALL_PAIRS), simtype_str);
     }
     return ok;
 }

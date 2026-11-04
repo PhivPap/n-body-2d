@@ -17,11 +17,14 @@ public:
 
 private:
     std::vector<double> x, y, z, vel_x, vel_y, vel_z, mass;
-    // The extra forces' accelerations of the bodies and reactions on their sources, if any
+    // The extra forces' accelerations of the bodies and reactions on their sources, if any, and
+    // the velocities' changes in a step that kicks by them
     std::vector<sf::Vector3<double>> extra_acc, extra_reactions;
+    std::vector<double> dv_x, dv_y, dv_z;
 
     void on_run() override;
     void step(double kick, double drift, double extra_kick) override;
-    // Kicks the velocities by the extra forces' accelerations
-    void kick_extra(double kick);
+    // Kicks the velocities by the accelerations times `kick` and the extra forces' times
+    // `extra_kick`, summed before the velocities take them
+    void kick_with_extra(double kick, double extra_kick);
 };

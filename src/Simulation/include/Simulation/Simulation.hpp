@@ -10,6 +10,7 @@
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "RLCaller/RLCaller.hpp"
+#include "Simulation/Eih.hpp"
 #include "Simulation/ExtraForces.hpp"
 #include "StopWatch/StopWatch.hpp"
 
@@ -46,14 +47,20 @@ protected:
     Bodies& bodies;
     const double epsilon_squared;
     // The bodies whose extra forces the realism options model, if they have a mass: relativistic
-    // ones with relativity, oblate ones with oblateness. The others' extra forces are 0.
+    // ones with relativity (unless between all pairs), oblate ones with oblateness. The others'
+    // extra forces are 0.
     const std::vector<ExtraForces::Source> extra_sources;
+    // Whether relativity acts between all pairs (the EIH equations, All Pairs only), on bodies of
+    // which at least one has a mass
+    const bool all_pairs_relativity;
+    // Whether any extra force acts: without, the simulation is the plain one
+    const bool extra_forces;
 
     static double compute_plummer_softening(const Bodies& bodies, const Config::Simulation& sim_cfg,
             double max_samples = Constants::Simulation::MAX_PAIRWISE_SOFTENING_COMPUTATIONS);
     static double distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b);
-    // How far behind the positions in time the velocities that step() starts from are: half a step
-    // while the simulation runs, 0 after a synchronization
+    // How far behind the positions in time the velocities that step() starts from are: half the
+    // last (sub-)step while the simulation runs, 0 after a synchronization
     double get_velocity_lag() const;
     // How much further behind the positions the extra forces' share of those velocities is, when
     // step() evaluates them: 0 if they kick every step
@@ -66,7 +73,9 @@ protected:
     // Sets acc[first..last - 1] to the extra forces' accelerations of those bodies, from their
     // positions and velocities in `bodies` before the step changes them, and reactions[s] to the
     // acceleration that they give extra_sources[s] in return. The velocities may lag the positions
-    // (velocity_lag, extra_lag): the relativistic terms bring them to the positions' time.
+    // (velocity_lag, extra_lag): the relativistic terms bring them to the positions' time. Slices
+    // of the bodies may be evaluated at once on several threads, but between all pairs, which
+    // takes them all, on one.
     void extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
             sf::Vector3<double>* reactions) const;
     // Adds to the sources' accelerations the reactions of `slices` slices of the bodies, one
@@ -76,8 +85,9 @@ protected:
 
     // Updates the velocities by the accelerations at the current positions times `kick` and, unless
     // `extra_kick` is 0, by the extra forces' accelerations there times `extra_kick`, then the
-    // positions by the velocities times `drift`. The extra forces are evaluated only when
-    // `extra_kick` isn't 0, which it always is without extra sources, unless extra_forces_known().
+    // positions by the velocities times `drift`, which may be negative (the fourth-order
+    // integrator's middle sub-step). The extra forces are evaluated only when `extra_kick` isn't
+    // 0, which it always is without extra forces, unless extra_forces_known().
     // Runs on the simulation thread that run() starts and pause() joins: derived destructors must
     // pause a running simulation.
     virtual void step(double kick, double drift, double extra_kick) = 0;
@@ -104,7 +114,9 @@ private:
     std::thread sim_thread;
     std::atomic<bool> stop{false};
     std::exception_ptr error;
-    double velocity_lag = 0.0;  // the velocities are this much time behind the positions
+    // The velocities are this much time behind the positions, ahead if negative (the fourth-order
+    // integrator's middle sub-step goes back in time)
+    double velocity_lag = 0.0;
     double extra_lag = 0.0;     // see get_extra_lag()
     // The extra forces every `extra_force_interval` steps: the block of steps since they were
     // evaluated, its duration, the kick ahead of it given then, and the kick that the last
@@ -114,9 +126,11 @@ private:
     double extra_opened = 0.0;
     double extra_synchronized = 0.0;
     bool extra_known = false;  // see extra_forces_known()
+    // The pass between all pairs' copy of the bodies
+    mutable Eih::Arrays all_pairs;
 
     void simulate();
-    double extra_kick(double kick);
+    double extra_kick(double kick, bool step_start);
     double closing_extra_kick();
     void post_iteration();
     void update_stats();

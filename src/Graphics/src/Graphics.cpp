@@ -227,10 +227,13 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
         data.threads = cfg.sim.threads;
         data.show_threads = cfg.sim.simtype == Config::Simulation::SimType::BARNES_HUT;
         const Config::Simulation::Realism& realism = cfg.sim.realism;
-        data.realism = std::ranges::any_of(Config::Simulation::Realism::OPTIONS,
-                               [&realism](const auto& option) { return realism.*option.on; })
-                               ? realism.options_on()
-                               : std::string();
+        data.realism.clear();
+        for (const Config::Simulation::Realism::Option& option :
+                Config::Simulation::Realism::OPTIONS) {
+            if (realism.*option.on) {
+                data.realism.emplace_back(option.name);
+            }
+        }
         data.extra_force_interval = realism.extra_force_interval;
         data.fov_deg = graphics_cfg.camera.fov_deg;
         data.vsync = graphics_cfg.vsync_enabled;
