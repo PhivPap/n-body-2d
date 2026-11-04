@@ -19,7 +19,8 @@ private:
     std::vector<double> x, y, z, vel_x, vel_y, vel_z, mass;
     // The extra forces' accelerations of the bodies and reactions on their sources, if any, and
     // the velocities' changes in a step that kicks by them
-    std::vector<sf::Vector3<double>> extra_acc, extra_reactions;
+    std::vector<sf::Vector3<double>> extra_acc;
+    std::vector<ExtraForces::Reaction> extra_reactions;
     std::vector<double> dv_x, dv_y, dv_z;
 
     void on_run() override;

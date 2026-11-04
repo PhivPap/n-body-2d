@@ -51,6 +51,15 @@ public:
             // lighter ones (All Pairs only)
             bool all_pairs_relativity;
             bool oblateness;  // the oblate bodies' zonal harmonics
+            // With oblateness: the spins of the bodies with a moment of inertia take the torques
+            // of their harmonics and tides, so that their poles precess (CPU algorithms only)
+            bool precessing_poles;
+            // The tesseral harmonics of the bodies that have them, in frames that turn with them
+            // (CPU algorithms only)
+            bool tesseral;
+            // The tides that every body raises on the bodies with a Love number, which lag by
+            // their time lags (CPU algorithms only)
+            bool tides;
             // A fourth-order integrator: each step three leapfrog steps (Yoshida's composition)
             bool fourth_order;
             // Their forces are evaluated every so many steps and kick by as many steps' worth
@@ -62,11 +71,11 @@ public:
                 bool Realism::* on;
                 // The option that it refines, which must be on for it to act ("" for none)
                 std::string_view needs;
-                // An extra force, which the extra forces' interval applies to (the integrator
-                // isn't one)
+                // An extra force, or a part of their pass (the spins' torques), which the extra
+                // forces' interval applies to: the integrator isn't one
                 bool extra_force;
             };
-            static const std::array<Option, 4> OPTIONS;
+            static const std::array<Option, 7> OPTIONS;
 
             // The option called `name`, or nullptr
             static const Option* option(std::string_view name);
@@ -154,10 +163,23 @@ public:
     // A body's physical data, from the Bodies section by its exact id: what makes it more than a
     // Newtonian point mass. Every field is optional, and a body without an entry is a point.
     struct BodyData {
-        std::optional<double> radius_m;  // equatorial: the reference radius of the harmonics
-        bool relativistic;               // its 1PN field acts on every lighter body
-        std::vector<double> zonal;       // J2, J3, ...: needs the radius and the pole
-        std::optional<sf::Vector3<double>> pole;  // north (spin axis), a unit vector once valid
+        std::optional<double> radius_m{};  // equatorial: the reference radius of the harmonics
+        bool relativistic = false;         // its 1PN field acts on every lighter body
+        std::vector<double> zonal{};       // J2, J3, ...: needs the radius and the pole
+        // [C_nm, S_nm] of the orders m = 1..n of degrees n = 2, 3, ..., unnormalized, in the frame
+        // of the pole and the prime meridian turning at the spin rate: needs all three and the
+        // radius
+        std::vector<std::vector<std::array<double, 2>>> tesseral{};
+        std::optional<sf::Vector3<double>> pole{};  // north (spin axis), a unit vector once valid
+        // The body frame's x axis (longitude 0) at the start, a unit vector normal to the pole
+        // once valid: needs the pole
+        std::optional<sf::Vector3<double>> prime_meridian{};
+        std::optional<double> spin_rate_rad_s{};  // about the pole, which it needs
+        // Its polar moment of inertia over M R^2, for its spin's angular momentum: needs the
+        // radius and a spin rate above 0
+        std::optional<double> moment_of_inertia{};
+        std::optional<double> love_number{};  // k2, of the tides raised on it: needs the radius
+        std::optional<double> time_lag_s{};   // of its tides behind their cause: needs love_number
 
         bool validate(const std::string& id);
     };
@@ -176,6 +198,9 @@ public:
 
     // The Bodies section of the config at `path`, validated, without the rest of the config
     static std::map<std::string, BodyData> read_body_data(const fs::path& path);
+    // Writes `body_data` to `path` as a JSON object that a config takes as its Bodies section
+    static void write_body_data(const fs::path& path,
+            const std::map<std::string, BodyData>& body_data);
     // The entries of `body_data` whose ids match a body, by the bodies' indices. Warns about the
     // ids that match none.
     static std::vector<IndexedBodyData> index_body_data(

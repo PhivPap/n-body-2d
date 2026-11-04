@@ -1612,11 +1612,11 @@ void test_golden(const char* csv_path, const char* config_path) {
     };
     const std::vector<std::pair<std::string, double>> equator_inclinations = {
             {"Earth", 7.25168106 * DEG}, {"Moon", 20.94230395 * DEG},
-            {"Phobos", 1.07523612 * DEG}, {"Deimos", 0.91981822 * DEG}, {"Io", 0.03751313 * DEG},
-            {"Callisto", 0.19907927 * DEG}, {"Titan", 0.36004745 * DEG},
+            {"Phobos", 1.07520243 * DEG}, {"Deimos", 0.91986040 * DEG}, {"Io", 0.03751033 * DEG},
+            {"Callisto", 0.19906938 * DEG}, {"Titan", 0.36004745 * DEG},
             {"Iapetus", 15.47233273 * DEG}, {"Miranda", 4.42776608 * DEG},
-            {"Ariel", 0.00272323 * DEG}, {"Triton", 157.33784919 * DEG},
-            {"Nereid", 28.83163000 * DEG}, {"Charon", 0.08413790 * DEG}, {"Nix", 0.09452810 * DEG},
+            {"Ariel", 0.00272323 * DEG}, {"Triton", 157.33788909 * DEG},
+            {"Nereid", 28.83167992 * DEG}, {"Charon", 0.08413790 * DEG}, {"Nix", 0.09452810 * DEG},
             {"Hydra", 0.27135630 * DEG}, {"Halley", 155.22323936 * DEG}};
     for (const auto& [id, inclination] : equator_inclinations) {
         const auto orbit = with_poles(id);

@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <signal.h>
@@ -68,6 +69,32 @@ struct Session {
               body_data(Config::index_body_data(cfg.body_data, bodies)),
               sim(create_sim(cfg.sim, bodies, body_data)) {}
 };
+
+// The universe's output's path with the extension .bodies.json (output.csv: output.bodies.json)
+fs::path body_data_outfile(const fs::path& universe_outfile) {
+    return fs::path(universe_outfile).replace_extension(".bodies.json");
+}
+
+// Writes the session's Bodies section as it is now next to the universe's output, if any entry
+// changed: the frames that turn with their bodies, the poles that precessed and the spin rates that
+// tides changed. A run from both continues where this one ended.
+void write_body_data_now(const Session& session) {
+    const std::vector<Config::IndexedBodyData> now = session.sim->body_data_now(session.body_data);
+    std::map<std::string, Config::BodyData> body_data = session.cfg.body_data;
+    bool changed = false;
+    for (size_t k = 0; k < now.size(); k++) {
+        const Config::BodyData& start = session.body_data[k].data;
+        const Config::BodyData& end = now[k].data;
+        changed |= end.pole != start.pole || end.prime_meridian != start.prime_meridian
+                   || end.spin_rate_rad_s != start.spin_rate_rad_s;
+        body_data[session.bodies.id(now[k].index)] = end;
+    }
+    if (changed) {
+        const fs::path path = body_data_outfile(session.cfg.io.universe_outfile);
+        Config::write_body_data(path, body_data);
+        Log::info("Wrote the bodies' turned frames and precessed poles to `{}`", path.string());
+    }
+}
 
 // "N-Body Sim - solar-system": the separator is ASCII, since X11's WM_NAME is Latin-1
 sf::String window_title(const fs::path& config_path) {
@@ -151,6 +178,7 @@ int main(int argc, const char* argv[]) {
             // Also after a simulation error: `bodies` holds the last state it reached (whose
             // velocities may then lag its positions by half a step)
             IO::write_csv(session->cfg.io.universe_outfile.string(), session->bodies);
+            write_body_data_now(*session);
             session->sim->rethrow_error();
         }
     }

@@ -115,8 +115,8 @@ std::optional<Config::Simulation::Realism> config_realism(const json& sim) {
         return std::nullopt;
     }
     Config::Simulation::Realism realism{.relativity = false, .all_pairs_relativity = false,
-            .oblateness = false, .fourth_order = false,
-            .extra_force_interval = interval->get<uint32_t>()};
+            .oblateness = false, .precessing_poles = false, .tesseral = false, .tides = false,
+            .fourth_order = false, .extra_force_interval = interval->get<uint32_t>()};
     for (const Config::Simulation::Realism::Option& option : Config::Simulation::Realism::OPTIONS) {
         const auto value = block->find(std::string(option.name));
         if (value == block->end() || !value->is_boolean()) {

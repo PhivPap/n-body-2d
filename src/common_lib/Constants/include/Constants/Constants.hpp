@@ -18,10 +18,24 @@ namespace Simulation {
 
 constexpr double G = 6.67430e-11;  // (m^3 * kg^-1 * s^-2)
 constexpr double SPEED_OF_LIGHT = 299'792'458.0;  // (m/s)
-// The zonal harmonics of an oblate body: J2 to J_ZONAL_DEGREE_MAX, each below 1 in magnitude
+// The zonal harmonics of an oblate body: J2 to J_ZONAL_DEGREE_MAX, and its tesseral harmonics
+// (C_nm and S_nm of the orders m >= 1) of degrees 2 to TESSERAL_DEGREE_MAX, each below 1 in
+// magnitude
 constexpr uint32_t ZONAL_DEGREE_MAX = 8;
-constexpr double ZONAL_COEFFICIENT_MAX = 1.0;
-// The extra forces (relativity, zonal harmonics) are evaluated every so many steps: 1 is every step
+constexpr uint32_t TESSERAL_DEGREE_MAX = 8;
+constexpr double HARMONIC_COEFFICIENT_MAX = 1.0;
+// A body frame's prime meridian is at least this sine of an angle away from its pole: nearer, the
+// longitudes it measures from are rounding
+constexpr double PRIME_MERIDIAN_MIN_SINE = 1e-6;
+// The tesseral coefficients of degrees 2 to TESSERAL_DEGREE_MAX: n orders for degree n
+constexpr uint32_t TESSERAL_COEFFICIENTS = TESSERAL_DEGREE_MAX * (TESSERAL_DEGREE_MAX + 1) / 2 - 1;
+// A body's polar moment of inertia over M R^2: (0, 1], a thin ring's being 1 and a uniform
+// sphere's 0.4
+constexpr double MOMENT_OF_INERTIA_MAX = 1.0;
+// A body's tidal Love number k2: a fluid body's is 1.5, rigid ones' less
+constexpr double LOVE_NUMBER_MAX = 1.5;
+// The extra forces (relativity, harmonics, tides) are evaluated every so many steps: 1 is every
+// step
 constexpr Range<uint32_t> EXTRA_FORCE_INTERVAL_RANGE = {1, 1000};
 // [picosecond (s), billion years (s)]
 constexpr Range<double> TIMESTEP_RANGE = {1e-9, 31'556'952'000'000'000};
@@ -36,7 +50,7 @@ constexpr double MIN_EPSILON_SQUARED = 1e-100;
 constexpr double TIMESTEP_CHANGE_FACTOR = 1.1;
 
 static_assert(TIMESTEP_CHANGE_FACTOR > 1.0);
-static_assert(ZONAL_DEGREE_MAX >= 2);
+static_assert(ZONAL_DEGREE_MAX >= 2 && TESSERAL_DEGREE_MAX >= 2);
 }  // namespace Simulation
 
 namespace Graphics {

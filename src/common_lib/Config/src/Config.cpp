@@ -20,29 +20,52 @@
 using json = nlohmann::json;
 
 
-// The Bodies section: an object (it throws otherwise) of objects with any of "radius_m" (a number),
-// "relativistic" (a boolean), "zonal" (an array of numbers) and "pole" (an array of 3 numbers)
+// The Bodies section: an object (it throws otherwise) of objects with any of "radius_m",
+// "spin_rate_rad_s", "moment_of_inertia", "love_number" and "time_lag_s" (numbers), "relativistic"
+// (a boolean), "zonal" (an array of numbers), "tesseral" (an array of arrays of [C, S] pairs),
+// "pole" and "prime_meridian" (arrays of 3 numbers)
 static std::map<std::string, Config::BodyData> parse_body_data(const json& j_bodies) {
     std::map<std::string, Config::BodyData> body_data;
     for (const auto& [id, j_body] : j_bodies.get<std::map<std::string, json>>()) {
         if (!j_body.is_object()) {
             throw std::runtime_error("Bodies `" + id + "` is not an object");
         }
-        std::optional<sf::Vector3<double>> pole;
-        if (j_body.contains("pole")) {
-            const json& j_pole = j_body.at("pole");
-            if (!j_pole.is_array() || j_pole.size() != 3) {
-                throw std::runtime_error("Bodies `" + id + "`: the pole is not [x, y, z]");
+        const auto number = [&j_body](const char* key) -> std::optional<double> {
+            return j_body.contains(key) ? std::optional(j_body.at(key).get<double>())
+                                        : std::nullopt;
+        };
+        const auto direction = [&j_body, &id](const char* key)
+                -> std::optional<sf::Vector3<double>> {
+            if (!j_body.contains(key)) {
+                return std::nullopt;
             }
-            pole = sf::Vector3<double>(j_pole.at(0), j_pole.at(1), j_pole.at(2));
+            const json& j_vector = j_body.at(key);
+            if (!j_vector.is_array() || j_vector.size() != 3) {
+                throw std::runtime_error("Bodies `" + id + "`: " + key + " is not [x, y, z]");
+            }
+            return sf::Vector3<double>(j_vector.at(0), j_vector.at(1), j_vector.at(2));
+        };
+        std::vector<std::vector<std::array<double, 2>>> tesseral;
+        for (const json& j_degree : j_body.value("tesseral", json::array())) {
+            std::vector<std::array<double, 2>>& orders = tesseral.emplace_back();
+            for (const json& j_pair : j_degree) {
+                if (!j_pair.is_array() || j_pair.size() != 2) {
+                    throw std::runtime_error("Bodies `" + id + "`: tesseral has a coefficient "
+                                             "that is not a [C, S] pair");
+                }
+                orders.push_back({j_pair.at(0), j_pair.at(1)});
+            }
         }
-        body_data.emplace(id, Config::BodyData{
-                .radius_m = j_body.contains("radius_m")
-                                    ? std::optional(j_body.at("radius_m").get<double>())
-                                    : std::nullopt,
+        body_data.emplace(id, Config::BodyData{.radius_m = number("radius_m"),
                 .relativistic = j_body.value("relativistic", false),
                 .zonal = j_body.value("zonal", std::vector<double>()),
-                .pole = pole});
+                .tesseral = std::move(tesseral),
+                .pole = direction("pole"),
+                .prime_meridian = direction("prime_meridian"),
+                .spin_rate_rad_s = number("spin_rate_rad_s"),
+                .moment_of_inertia = number("moment_of_inertia"),
+                .love_number = number("love_number"),
+                .time_lag_s = number("time_lag_s")});
     }
     return body_data;
 }
@@ -78,6 +101,9 @@ Config::Config(const fs::path& path, const RealismOverrides& realism) {
                 .realism = {.relativity = j_realism.at("relativity"),
                         .all_pairs_relativity = j_realism.at("all_pairs_relativity"),
                         .oblateness = j_realism.at("oblateness"),
+                        .precessing_poles = j_realism.at("precessing_poles"),
+                        .tesseral = j_realism.at("tesseral"),
+                        .tides = j_realism.at("tides"),
                         .fourth_order = j_realism.at("fourth_order"),
                         .extra_force_interval = j_realism.at("extra_force_interval")}};
 
@@ -159,7 +185,10 @@ static std::string body_data_to_string(const std::map<std::string, Config::BodyD
     entries:             {}
     with a radius:       {}
     relativistic:        {}
-    oblate:              {})";
+    oblate:              {}
+    with tesseral terms: {}
+    with a spin:         {}
+    tidal:               {})";
     const auto count = [&body_data](const auto& has) {
         return std::count_if(body_data.begin(), body_data.end(),
                 [&has](const auto& entry) { return has(entry.second); });
@@ -167,7 +196,10 @@ static std::string body_data_to_string(const std::map<std::string, Config::BodyD
     return fmt::format(fmt_str, body_data.size(),
             count([](const Config::BodyData& data) { return data.radius_m.has_value(); }),
             count([](const Config::BodyData& data) { return data.relativistic; }),
-            count([](const Config::BodyData& data) { return !data.zonal.empty(); }));
+            count([](const Config::BodyData& data) { return !data.zonal.empty(); }),
+            count([](const Config::BodyData& data) { return !data.tesseral.empty(); }),
+            count([](const Config::BodyData& data) { return data.moment_of_inertia.has_value(); }),
+            count([](const Config::BodyData& data) { return data.love_number.has_value(); }));
 }
 
 void Config::print() {
@@ -193,6 +225,48 @@ std::map<std::string, Config::BodyData> Config::read_body_data(const fs::path& p
                                  + "`");
     }
     return body_data;
+}
+
+// Numbers are written in the shortest form that reads back exactly (nlohmann's), and only the
+// fields that an entry has
+void Config::write_body_data(const fs::path& path,
+        const std::map<std::string, BodyData>& body_data) {
+    const auto vector = [](const sf::Vector3<double>& v) { return json::array({v.x, v.y, v.z}); };
+    json j_bodies = json::object();
+    for (const auto& [id, data] : body_data) {
+        json j_body = json::object();
+        if (data.radius_m) {
+            j_body["radius_m"] = *data.radius_m;
+        }
+        if (data.relativistic) {
+            j_body["relativistic"] = true;
+        }
+        if (!data.zonal.empty()) {
+            j_body["zonal"] = data.zonal;
+        }
+        if (!data.tesseral.empty()) {
+            j_body["tesseral"] = data.tesseral;
+        }
+        if (data.pole) {
+            j_body["pole"] = vector(*data.pole);
+        }
+        if (data.prime_meridian) {
+            j_body["prime_meridian"] = vector(*data.prime_meridian);
+        }
+        for (const auto& [key, value] : {std::pair{"spin_rate_rad_s", data.spin_rate_rad_s},
+                     {"moment_of_inertia", data.moment_of_inertia},
+                     {"love_number", data.love_number}, {"time_lag_s", data.time_lag_s}}) {
+            if (value) {
+                j_body[key] = *value;
+            }
+        }
+        j_bodies[id] = std::move(j_body);
+    }
+    std::ofstream file(path);
+    file << j_bodies.dump(4) << '\n';
+    if (!file) {
+        throw std::runtime_error("Failed to write the bodies' data to `" + path.string() + "`");
+    }
 }
 
 std::vector<Config::IndexedBodyData> Config::index_body_data(
@@ -290,6 +364,13 @@ void Config::warn_about_idle_realism() const {
     const bool oblate = any([](const BodyData& data) {
         return std::any_of(data.zonal.begin(), data.zonal.end(), [](double j) { return j != 0.0; });
     });
+    const bool tesseral = any([](const BodyData& data) {
+        return std::ranges::any_of(data.tesseral | std::views::join,
+                [](const std::array<double, 2>& cs) { return cs[0] != 0.0 || cs[1] != 0.0; });
+    });
+    const bool tidal = any([](const BodyData& data) { return data.love_number > 0.0; });
+    const bool spinning =
+            any([](const BodyData& data) { return data.moment_of_inertia.has_value(); });
     // Between all pairs, every body is relativistic
     const bool all_pairs = realism.relativity && realism.all_pairs_relativity;
     if (realism.relativity && !relativistic && !all_pairs) {
@@ -302,16 +383,51 @@ void Config::warn_about_idle_realism() const {
     if (realism.oblateness && !oblate) {
         Log::warning("Config::Simulation::realism::oblateness is on, but no body is oblate");
     }
+    if (realism.precessing_poles && !realism.oblateness) {
+        Log::warning("Config::Simulation::realism::precessing_poles is on, but oblateness is off");
+    }
+    if (realism.precessing_poles && !spinning) {
+        Log::warning("Config::Simulation::realism::precessing_poles is on, but no body has a "
+                     "moment of inertia");
+    }
+    if (realism.tesseral && !tesseral) {
+        Log::warning("Config::Simulation::realism::tesseral is on, but no body has tesseral "
+                     "harmonics");
+    }
+    if (realism.tides && !tidal) {
+        Log::warning("Config::Simulation::realism::tides is on, but no body has a Love number");
+    }
     if (realism.extra_force_interval > 1 && !(realism.relativity && relativistic) && !all_pairs
-            && !(realism.oblateness && oblate)) {
+            && !(realism.oblateness && oblate) && !(realism.tesseral && tesseral)
+            && !(realism.tides && tidal)) {
         Log::warning("Config::Simulation::realism::extra_force_interval is {}, but no extra force "
                      "acts", realism.extra_force_interval);
     }
 }
 
+// `v` scaled to its largest component first, so that its length neither overflows nor underflows,
+// then to 1, or nothing if it has no direction
+static std::optional<sf::Vector3<double>> unit_vector(const sf::Vector3<double>& v) {
+    const double largest = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
+    if (!(std::isfinite(largest) && largest > 0.0)) {
+        return std::nullopt;
+    }
+    const sf::Vector3<double> scaled = v / largest;
+    return scaled / scaled.length();
+}
+
 bool Config::BodyData::validate(const std::string& id) {
     using namespace Constants::Simulation;
     bool ok = true;
+    const auto check = [&ok, &id](bool valid, std::string_view message) {
+        if (!valid) {
+            ok = false;
+            Log::error("Config::Bodies `{}`: {}", id, message);
+        }
+    };
+    const auto non_negative = [](const std::optional<double>& x) {
+        return !x || (std::isfinite(*x) && *x >= 0.0);
+    };
     if (radius_m && !(std::isfinite(*radius_m) && *radius_m > 0.0)) {
         ok = false;
         Log::error("Config::Bodies `{}`: radius_m {} must be > 0", id, *radius_m);
@@ -322,24 +438,41 @@ bool Config::BodyData::validate(const std::string& id) {
                 zonal.size(), ZONAL_DEGREE_MAX);
     }
     for (size_t k = 0; k < zonal.size(); k++) {
-        if (!(std::abs(zonal[k]) < ZONAL_COEFFICIENT_MAX)) {
+        if (!(std::abs(zonal[k]) < HARMONIC_COEFFICIENT_MAX)) {
             ok = false;
             Log::error("Config::Bodies `{}`: zonal J{} = {} must be below {} in magnitude", id,
-                    k + 2, zonal[k], ZONAL_COEFFICIENT_MAX);
+                    k + 2, zonal[k], HARMONIC_COEFFICIENT_MAX);
         }
     }
-    if (!zonal.empty() && !(radius_m && pole)) {
+    check(zonal.empty() || (radius_m && pole), "zonal needs radius_m and pole");
+    if (tesseral.size() > TESSERAL_DEGREE_MAX - 1) {
         ok = false;
-        Log::error("Config::Bodies `{}`: zonal needs radius_m and pole", id);
+        Log::error("Config::Bodies `{}`: tesseral has {} degrees, more than 2 to {}", id,
+                tesseral.size(), TESSERAL_DEGREE_MAX);
     }
+    for (size_t k = 0; k < tesseral.size(); k++) {
+        const size_t degree = k + 2;
+        if (tesseral[k].size() != degree) {
+            ok = false;
+            Log::error("Config::Bodies `{}`: tesseral degree {} has {} orders, not {}", id, degree,
+                    tesseral[k].size(), degree);
+        }
+        for (size_t order = 1; order <= tesseral[k].size(); order++) {
+            const auto [c, s] = tesseral[k][order - 1];
+            if (!(std::abs(c) < HARMONIC_COEFFICIENT_MAX
+                        && std::abs(s) < HARMONIC_COEFFICIENT_MAX)) {
+                ok = false;
+                Log::error("Config::Bodies `{}`: tesseral C{}{} = {}, S{}{} = {} must be below {} "
+                           "in magnitude", id, degree, order, c, degree, order, s,
+                        HARMONIC_COEFFICIENT_MAX);
+            }
+        }
+    }
+    check(tesseral.empty() || (radius_m && pole && prime_meridian && spin_rate_rad_s),
+            "tesseral needs radius_m, pole, prime_meridian and spin_rate_rad_s");
     if (pole) {
-        // Scaled to its largest component first, so that its length neither overflows nor
-        // underflows
-        const double largest = std::max({std::abs(pole->x), std::abs(pole->y),
-                std::abs(pole->z)});
-        if (std::isfinite(largest) && largest > 0.0) {
-            *pole /= largest;
-            *pole /= pole->length();
+        if (const auto unit = unit_vector(*pole)) {
+            *pole = *unit;
         }
         else {
             ok = false;
@@ -347,6 +480,39 @@ bool Config::BodyData::validate(const std::string& id) {
                     pole->y, pole->z);
         }
     }
+    if (prime_meridian) {
+        // Made normal to the pole: what of it lies along the pole is a generated config's rounding
+        const auto unit = unit_vector(*prime_meridian);
+        const sf::Vector3<double> equatorial =
+                unit && pole ? *unit - unit->dot(*pole) * *pole : sf::Vector3<double>();
+        if (equatorial.length() > PRIME_MERIDIAN_MIN_SINE) {
+            *prime_meridian = equatorial / equatorial.length();
+        }
+        else {
+            ok = false;
+            Log::error("Config::Bodies `{}`: prime_meridian ({}, {}, {}) needs a pole, and a "
+                       "direction away from it", id, prime_meridian->x, prime_meridian->y,
+                    prime_meridian->z);
+        }
+    }
+    check(non_negative(spin_rate_rad_s), "spin_rate_rad_s must be >= 0");
+    check(!spin_rate_rad_s || pole, "spin_rate_rad_s needs pole");
+    if (moment_of_inertia
+            && !(*moment_of_inertia > 0.0 && *moment_of_inertia <= MOMENT_OF_INERTIA_MAX)) {
+        ok = false;
+        Log::error("Config::Bodies `{}`: moment_of_inertia {} must be > 0 and <= {}", id,
+                *moment_of_inertia, MOMENT_OF_INERTIA_MAX);
+    }
+    check(!moment_of_inertia || (radius_m && spin_rate_rad_s > 0.0),
+            "moment_of_inertia needs radius_m and a spin_rate_rad_s above 0");
+    if (love_number && !(*love_number >= 0.0 && *love_number <= LOVE_NUMBER_MAX)) {
+        ok = false;
+        Log::error("Config::Bodies `{}`: love_number {} must be >= 0 and <= {}", id, *love_number,
+                LOVE_NUMBER_MAX);
+    }
+    check(!love_number || radius_m, "love_number needs radius_m");
+    check(non_negative(time_lag_s), "time_lag_s must be >= 0");
+    check(!time_lag_s || love_number, "time_lag_s needs love_number");
     return ok;
 }
 
@@ -455,11 +621,15 @@ bool Config::Simulation::parse_simtype() {
     return ok;
 }
 
-const std::array<Config::Simulation::Realism::Option, 4> Config::Simulation::Realism::OPTIONS{{
+const std::array<Config::Simulation::Realism::Option, 7> Config::Simulation::Realism::OPTIONS{{
         {.name = "relativity", .on = &Realism::relativity, .needs = "", .extra_force = true},
         {.name = "all_pairs_relativity", .on = &Realism::all_pairs_relativity,
                 .needs = "relativity", .extra_force = true},
         {.name = "oblateness", .on = &Realism::oblateness, .needs = "", .extra_force = true},
+        {.name = "precessing_poles", .on = &Realism::precessing_poles, .needs = "oblateness",
+                .extra_force = true},
+        {.name = "tesseral", .on = &Realism::tesseral, .needs = "", .extra_force = true},
+        {.name = "tides", .on = &Realism::tides, .needs = "", .extra_force = true},
         {.name = "fourth_order", .on = &Realism::fourth_order, .needs = "",
                 .extra_force = false}}};
 
@@ -541,6 +711,9 @@ std::string Config::Simulation::to_string() const {
     relativity:          {}
     all_pairs_relativity {}
     oblateness:          {}
+    precessing_poles:    {}
+    tesseral:            {}
+    tides:               {}
     fourth_order:        {}
     extra_force_interval {})";
     const auto optional_str = [](const std::optional<double>& x) {
@@ -549,7 +722,8 @@ std::string Config::Simulation::to_string() const {
     return fmt::format(fmt_str, timestep, iterations, simtype_str, theta,
             optional_str(softening_factor), optional_str(softening_length_m), threads,
             realism.relativity, realism.all_pairs_relativity, realism.oblateness,
-            realism.fourth_order, realism.extra_force_interval);
+            realism.precessing_poles, realism.tesseral, realism.tides, realism.fourth_order,
+            realism.extra_force_interval);
 }
 
 bool Config::Simulation::validate() {
@@ -606,6 +780,17 @@ bool Config::Simulation::validate() {
         ok = false;
         Log::error("Config::Simulation::realism::all_pairs_relativity needs the `{}` algorithm, "
                    "not `{}`", simtype_to_string(SimType::ALL_PAIRS), simtype_str);
+    }
+    // The bodies' turning frames and spins live on the host, and the GPU's pass leaves out the
+    // tides (ExtraForces::pull())
+    for (const auto& [name, on] : {std::pair{"precessing_poles", realism.precessing_poles},
+                 {"tesseral", realism.tesseral}, {"tides", realism.tides}}) {
+        if (on && simtype == SimType::BARNES_HUT_GPU) {
+            ok = false;
+            Log::error("Config::Simulation::realism::{} needs the `{}` or `{}` algorithm, not `{}`",
+                    name, simtype_to_string(SimType::ALL_PAIRS),
+                    simtype_to_string(SimType::BARNES_HUT), simtype_str);
+        }
     }
     return ok;
 }

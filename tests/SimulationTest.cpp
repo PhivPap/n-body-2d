@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -9,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 
 #include "Check.hpp"
 #include "Logger/Logger.hpp"
@@ -43,7 +45,8 @@ Config::Simulation sim_config(SimType simtype, double timestep, uint64_t iterati
     return {.timestep = timestep, .iterations = iterations, .simtype_str = "", .simtype = simtype,
             .theta = 0.5, .softening_factor = std::nullopt, .softening_length_m = 0.0,
             .threads = 1, .realism = {.relativity = true, .all_pairs_relativity = false,
-                                  .oblateness = true, .fourth_order = fourth_order,
+                                  .oblateness = true, .precessing_poles = true, .tesseral = true,
+                                  .tides = true, .fourth_order = fourth_order,
                                   .extra_force_interval = extra_force_interval}};
 }
 
@@ -414,7 +417,9 @@ void test_cadence(SimType simtype) {
     // The pulls at rest, outwards
     const ExtraForces::Source source{.index = 0, .mass = MASS, .inv_mass = 1.0 / MASS, .mu = mu,
             .floor_sq = Constants::Simulation::MIN_EPSILON_SQUARED, .inv_floor = 1e50,
-            .relativistic = true, .degree = 0, .radius = 0.0, .pole = {}, .zonal = {}};
+            .relativistic = true, .degree = 0, .radius = 0.0, .pole = {}, .zonal = {},
+            .tesseral_degree = 0, .prime_meridian = {}, .spin_rate = 0.0, .axis_x = {},
+            .axis_y = {}, .tide = 0.0, .time_lag = 0.0, .spin = {}};
     const double newton_a = -mu / (r_a * r_a), newton_b = -mu / (r_b * r_b);
     const double extra_a = ExtraForces::relativity({r_a, 0.0, 0.0}, {}, 0.0, source, 0.0, 0.0).x;
     const double extra_b = ExtraForces::relativity({0.0, r_b, 0.0}, {}, 0.0, source, 0.0, 0.0).y;
@@ -801,7 +806,9 @@ void test_oblateness(SimType simtype) {
     ExtraForces::Source source{.index = 0, .mass = MASS, .inv_mass = 1.0 / MASS, .mu = mu,
             .floor_sq = RADIUS * RADIUS, .inv_floor = 1.0 / RADIUS, .relativistic = false,
             .degree = 8, .radius = RADIUS, .pole = {pole.x, pole.y, pole.z},
-            .zonal = {0.0, 0.0, 1.1e-3, -2.5e-6, -1.6e-6, -2.3e-7, 5.4e-7, -3.5e-7, 2e-7}};
+            .zonal = {0.0, 0.0, 1.1e-3, -2.5e-6, -1.6e-6, -2.3e-7, 5.4e-7, -3.5e-7, 2e-7},
+            .tesseral_degree = 0, .prime_meridian = {}, .spin_rate = 0.0, .axis_x = {},
+            .axis_y = {}, .tide = 0.0, .time_lag = 0.0, .spin = {}};
     std::mt19937_64 rng(9);
     std::vector<Vector> points = {1.5 * RADIUS * pole, -2.0 * RADIUS * pole};
     for (int k = 0; k < 20; k++) {
@@ -1222,6 +1229,458 @@ void test_all_pairs_relativity(SimType simtype) {
     CHECK(momentum < 0.005);
     CHECK(angular < 0.005);
 }
+
+// A vector of the formulas' type as a Vector
+Vector vector(const ExtraForces::Vec& v) {
+    return {v.x, v.y, v.z};
+}
+
+// A source of `mass` and `radius` with a pole and, turning about it at `spin_rate`, a prime
+// meridian, oriented at `time`, the rest of its fields 0
+ExtraForces::Source oriented_source(double mass, double radius, const Vector& pole,
+        const Vector& prime_meridian, double spin_rate, uint32_t tesseral_degree, double time) {
+    ExtraForces::Source source{.index = 0, .mass = mass, .inv_mass = 1.0 / mass, .mu = G * mass,
+            .floor_sq = radius * radius, .inv_floor = 1.0 / radius, .relativistic = false,
+            .degree = 0, .radius = radius, .pole = {pole.x, pole.y, pole.z}, .zonal = {},
+            .tesseral_degree = tesseral_degree,
+            .prime_meridian = {prime_meridian.x, prime_meridian.y, prime_meridian.z},
+            .spin_rate = spin_rate, .axis_x = {}, .axis_y = {}, .tide = 0.0, .time_lag = 0.0,
+            .spin = {}};
+    ExtraForces::orient(source, time);
+    return source;
+}
+
+// The tesseral harmonics' potential energy of a body at r, per unit mass,
+//     -mu / r sum_n sum_(m >= 1) (R / r)^n P_nm(sin phi) (C_nm cos(m lambda) + S_nm sin(m lambda))
+// in the source's frame, with the standard library's associated Legendre functions (without the
+// Condon-Shortley phase, as gravity models have them): its gradient is the opposite of their pull
+double tesseral_potential(const Vector& r, const ExtraForces::Source& source,
+        const ExtraForces::Tesseral& harmonics) {
+    const double dist = r.length();
+    const double longitude = std::atan2(r.dot(vector(source.axis_y)), r.dot(vector(source.axis_x)));
+    const double sin_latitude = r.dot(vector(source.pole)) / dist;
+    double sum = 0.0;
+    for (uint32_t n = 2; n <= source.tesseral_degree; n++) {
+        for (uint32_t m = 1; m <= n; m++) {
+            const uint32_t k = ExtraForces::tesseral_index(n, m);
+            sum += std::pow(source.radius / dist, n) * std::assoc_legendre(n, m, sin_latitude)
+                   * (harmonics.c[k] * std::cos(m * longitude)
+                           + harmonics.s[k] * std::sin(m * longitude));
+        }
+    }
+    return -source.mu * sum / dist;
+}
+
+// Random tesseral harmonics up to `degree`, as large as a planet's: normalized ones up to 3e-5,
+// made unnormalized by sqrt(2 (2n + 1) (n - m)! / (n + m)!), which P_nm's size makes up for
+std::vector<std::vector<std::array<double, 2>>> random_tesseral(uint32_t degree, uint64_t seed) {
+    std::mt19937_64 rng(seed);
+    std::uniform_real_distribution<double> uniform(-3e-5, 3e-5);
+    std::vector<std::vector<std::array<double, 2>>> tesseral;
+    for (uint32_t n = 2; n <= degree; n++) {
+        std::vector<std::array<double, 2>>& orders = tesseral.emplace_back();
+        for (uint32_t m = 1; m <= n; m++) {
+            const double norm = std::sqrt(2.0 * (2 * n + 1) * std::tgamma(n - m + 1.0)
+                                          / std::tgamma(n + m + 1.0));
+            orders.push_back({norm * uniform(rng), norm * uniform(rng)});
+        }
+    }
+    return tesseral;
+}
+
+// The tesseral harmonics (CPU algorithms only), in a frame that turns with their body. Up to the
+// 8th degree they pull bodies by the opposite of their potential's gradient, near the poles too
+// (1.3e-8 of the pull, tolerance 1e-7), and at the poles as near them; inside the radius the
+// surface's field, at the center nothing; and their frame turns about the pole by the spin rate
+// times the time, a quarter turn taking the prime meridian to the pole times it. A massless probe
+// on an orbit of a = 2.5 R, e 0.1, 25 degrees from the equator of a Mars with J2 and harmonics to
+// the 4th degree, which turns at 0.31 times the probe's mean motion, exchanges energy and angular
+// momentum with the field (its energy changes by twice the harmonics' potential in 30 orbits), but
+// keeps its Jacobi integral E - spin . L in the turning field: at 2,000 steps an orbit, within 5e-5
+// of their potential (5e-4 every 16 steps), which a frame turning the wrong way, or at half the
+// rate, breaks. After the run its prime meridian is the frame's then. The GPU refuses them.
+void test_tesseral(SimType simtype) {
+    constexpr double MASS = 6.4e23, RADIUS = 3.4e6, J2 = 2e-3;
+    constexpr uint32_t DEGREE = 8;
+    const Vector pole = Vector(0.2, -0.3, 1.0).normalized();
+    const Vector meridian = Vector(1.0, 0.5, 0.0) - Vector(1.0, 0.5, 0.0).dot(pole) * pole;
+    const Vector x_axis = meridian.normalized(), y_axis = pole.cross(x_axis);
+    const auto tesseral = random_tesseral(DEGREE, 4);
+    ExtraForces::Tesseral harmonics{};
+    for (uint32_t n = 2; n <= DEGREE; n++) {
+        for (uint32_t m = 1; m <= n; m++) {
+            harmonics.c[ExtraForces::tesseral_index(n, m)] = tesseral[n - 2][m - 1][0];
+            harmonics.s[ExtraForces::tesseral_index(n, m)] = tesseral[n - 2][m - 1][1];
+        }
+    }
+
+    // Against the gradient of their potential, at a time when the frame has turned
+    const ExtraForces::Source source =
+            oriented_source(MASS, RADIUS, pole, x_axis, 7e-5, DEGREE, 12345.6);
+    std::mt19937_64 rng(17);
+    // Near the poles, where only the first order pulls
+    std::vector<Vector> points = {1.5 * RADIUS * (pole + 1e-3 * x_axis),
+            -2.0 * RADIUS * (pole - 1e-3 * y_axis)};
+    for (int k = 0; k < 20; k++) {
+        points.push_back(RADIUS * (1.0 + 4.0 * std::uniform_real_distribution(0.0, 1.0)(rng))
+                         * isotropic(rng));
+    }
+    double max_error = 0.0;
+    for (const Vector& r : points) {
+        const Vector a = vector(ExtraForces::tesseral<DEGREE>({r.x, r.y, r.z}, source, harmonics));
+        const double h = 1e-5 * r.length();
+        Vector gradient;
+        for (int axis = 0; axis < 3; axis++) {
+            Vector step;
+            (axis == 0 ? step.x : axis == 1 ? step.y : step.z) = h;
+            (axis == 0 ? gradient.x : axis == 1 ? gradient.y : gradient.z) =
+                    (tesseral_potential(r + step, source, harmonics)
+                            - tesseral_potential(r - step, source, harmonics)) / (2.0 * h);
+        }
+        max_error = std::max(max_error, (a + gradient).length() / a.length());
+    }
+    // Inside the radius the surface's field, at the center nothing
+    const Vector inside = 0.3 * RADIUS * Vector(0.6, -0.48, 0.64);
+    const Vector at_surface = inside * (RADIUS / inside.length());
+    const auto pull = [&](const Vector& r) {
+        return vector(ExtraForces::tesseral<DEGREE>({r.x, r.y, r.z}, source, harmonics));
+    };
+    CHECK((pull(inside) - pull(at_surface)).length() < 1e-14 * pull(at_surface).length());
+    CHECK(pull({}) == Vector());
+    // At the poles, as near them
+    for (const double side : {1.5, -2.0}) {
+        const Vector at_pole = side * RADIUS * pole;
+        const Vector near_pole = at_pole + 1e-9 * RADIUS * x_axis;
+        CHECK((pull(at_pole) - pull(near_pole)).length() < 1e-8 * pull(at_pole).length());
+    }
+    // The frame: right-handed and orthonormal, turned a quarter turn in a quarter of a period
+    const ExtraForces::Source quarter = oriented_source(MASS, RADIUS, pole, x_axis, 7e-5, DEGREE,
+            0.25 * 2.0 * std::numbers::pi / 7e-5);
+    CHECK((vector(quarter.axis_x) - y_axis).length() < 1e-12);
+    CHECK((vector(quarter.axis_y) + x_axis).length() < 1e-12);
+    CHECK(std::abs(vector(source.axis_x).cross(vector(source.axis_y)).dot(pole) - 1.0) < 1e-15);
+
+    // The Jacobi integral of a probe in the turning field
+    constexpr double AXIS = 2.5 * RADIUS, ECCENTRICITY = 0.1;
+    constexpr uint64_t STEPS_PER_ORBIT = 2000, ORBITS = 30;
+    const double mu = G * MASS;
+    const double mean_motion = std::sqrt(mu / (AXIS * AXIS * AXIS));
+    const double spin_rate = 0.31 * mean_motion;  // not whole turns in the run
+    const double period = 2.0 * std::numbers::pi / mean_motion;
+    const double apoapsis = AXIS * (1.0 + ECCENTRICITY);
+    const double tilt = 25.0 * std::numbers::pi / 180.0;
+    const Vector speed = std::sqrt(mu * (1.0 - ECCENTRICITY) / apoapsis)
+                         * (std::cos(tilt) * y_axis + std::sin(tilt) * pole);
+    const Bodies initial({"mars", "probe"}, {MASS, 0.0}, {{}, apoapsis * x_axis}, {{}, speed});
+    const Config::BodyData mars{.radius_m = RADIUS, .zonal = {J2},
+            .tesseral = random_tesseral(4, 5), .pole = pole, .prime_meridian = x_axis,
+            .spin_rate_rad_s = spin_rate};
+    ExtraForces::Tesseral mars_harmonics{};
+    for (uint32_t n = 2; n <= 4; n++) {
+        for (uint32_t m = 1; m <= n; m++) {
+            mars_harmonics.c[ExtraForces::tesseral_index(n, m)] = mars.tesseral[n - 2][m - 1][0];
+            mars_harmonics.s[ExtraForces::tesseral_index(n, m)] = mars.tesseral[n - 2][m - 1][1];
+        }
+    }
+    const Config::Simulation cfg =
+            sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS);
+    Bodies probe = initial;
+    if (simtype == SimType::BARNES_HUT_GPU) {
+        CHECK_THROWS(create_sim(cfg, probe, body_data(mars)));
+        return;
+    }
+    const std::unique_ptr<Simulation> sim = create_sim(cfg, probe, body_data(mars));
+    sim->run();
+    while (!sim->is_finished()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    sim->pause();
+    // Its energy in the field at a time, and its Jacobi integral
+    const auto energy = [&](const Bodies& bodies, double time) {
+        const Vector r = bodies.pos(1) - bodies.pos(0), v = bodies.vel(1) - bodies.vel(0);
+        ExtraForces::Source oblate = oriented_source(MASS, RADIUS, pole, x_axis, spin_rate, 4,
+                time);
+        oblate.degree = 2;
+        oblate.zonal[2] = J2;
+        return 0.5 * v.lengthSquared() - mu / r.length() + zonal_potential(r, oblate)
+               + tesseral_potential(r, oblate, mars_harmonics);
+    };
+    const auto jacobi = [&](const Bodies& bodies, double time) {
+        const Vector r = bodies.pos(1) - bodies.pos(0), v = bodies.vel(1) - bodies.vel(0);
+        return energy(bodies, time) - spin_rate * pole.dot(r.cross(v));
+    };
+    const double end = cfg.timestep * static_cast<double>(cfg.iterations);
+    const double energy_change = std::abs(energy(probe, end) - energy(initial, 0.0));
+    // The prime meridian of the frame as it is at the end, for a run that continues from there
+    const Vector meridian_now = *sim->body_data_now(body_data(mars))[0].data.prime_meridian;
+    const Vector meridian_end = vector(
+            oriented_source(MASS, RADIUS, pole, x_axis, spin_rate, 4, end).axis_x);
+    const double jacobi_change = std::abs(jacobi(probe, end) - jacobi(initial, 0.0));
+    // How much the energy swings: the tesseral potential's size
+    const double swing = mu / AXIS * 3e-5 * std::pow(RADIUS / AXIS, 2);
+    fmt::println("Tesseral harmonics against their potential's gradient: {:.3g}; a probe's "
+            "energy changes by {:.3g} of their potential, its Jacobi integral by {:.3g}",
+            max_error, energy_change / swing, jacobi_change / swing);
+    CHECK(all_finite(probe));
+    CHECK(max_error < 1e-7);
+    CHECK(energy_change > swing);
+    CHECK(jacobi_change < 1e-3 * swing);
+    CHECK((meridian_now - meridian_end).length() < 1e-9);  // the drifts' sum rounds (8e-11)
+}
+
+// The force of the tide that a body of mass m at r, moving at v relative to a source of mass
+// `mass`, spinning at `spin`, raises on it: as a quadrupole raised by the body's position `lag`
+// before in the source's frame, s = r + lag (spin x r - v), the exact gradient of its potential
+// -k2 G m R^5 / (2 |s|^5 |x|^5) (3 (x.s)^2 - |x|^2 |s|^2) at x = r, times -m
+Vector delayed_tide(const Vector& r, const Vector& v, const Vector& spin, double m, double k2,
+        double radius, double lag) {
+    const Vector s = r + lag * (spin.cross(r) - v);
+    const double xs = r.dot(s), ss = s.dot(s), xx = r.dot(r);
+    const Vector gradient = (6.0 * xs * s - 2.0 * ss * r) / std::pow(xx, 2.5)
+                            - 5.0 * (3.0 * xs * xs - xx * ss) * r / std::pow(xx, 3.5);
+    return m * k2 * G * m * std::pow(radius, 5) / (2.0 * std::pow(ss, 2.5)) * gradient;
+}
+
+// The tides (CPU algorithms only), in the constant time lag model. To first order in the lag the
+// pull is the force of the quadrupole that the body's position raised a lag before, from the
+// spinning source's frame (within 2e-6 of the lag's term, its second order), and velocities lagging
+// the positions are brought to their time by the pair's pull. A moon of a tenth of its planet's
+// mass on a circular orbit in the planet's equator, 4 radii out, k2 = 1, its tide lagging by 0.03
+// rad, moves out by 6 k2 lag (m / M) (R / a)^5 n a (spin - n) if the planet spins 3 times as fast
+// as it goes round, and in if a third as fast (1.0012 and 1.0015 of that in 20 orbits). With
+// precessing poles the planet's spin, of a small moment of inertia, takes the tide's torque: it
+// slows by 2.6%, the moon moves out at the rate of its mean spin (1.0010), and the orbital angular
+// momenta and the spin add up to the same, to 1e-11 of what changed. The GPU refuses them.
+void test_tides(SimType simtype) {
+    // The pull, against the delayed quadrupole's force
+    std::mt19937_64 rng(23);
+    constexpr double K2 = 0.3, RADIUS = 6.4e6, BODY = 7e22;
+    const Vector spin(1e-5, -2e-5, 7e-5);
+    ExtraForces::Source earth = oriented_source(6e24, RADIUS, spin.normalized(),
+            Vector(1.0, 0.0, 0.0), spin.length(), 0, 0.0);
+    earth.tide = 3.0 * K2 * G * std::pow(RADIUS, 5);
+    earth.spin = {spin.x, spin.y, spin.z};
+    double static_error = 0.0, lag_error = 0.0, sync_error = 0.0;
+    for (int k = 0; k < 10; k++) {
+        const Vector r = 3e8 * isotropic(rng), v = 1e3 * isotropic(rng);
+        const double lag = 0.01;  // a displacement of 7e-7 of the distance
+        earth.time_lag = lag;
+        const Vector a = vector(ExtraForces::tide({r.x, r.y, r.z}, {v.x, v.y, v.z}, BODY, earth,
+                0.0));
+        earth.time_lag = 0.0;
+        const Vector a_static = vector(ExtraForces::tide({r.x, r.y, r.z}, {v.x, v.y, v.z}, BODY,
+                earth, 0.0));
+        const Vector f_static = delayed_tide(r, v, spin, BODY, K2, RADIUS, 0.0);
+        const Vector f_lagged = delayed_tide(r, v, spin, BODY, K2, RADIUS, lag);
+        static_error = std::max(static_error, (BODY * a_static - f_static).length()
+                                                      / f_static.length());
+        // Velocities `lag` behind the positions are brought to their time by the pair's pull
+        earth.time_lag = lag;
+        const double velocity_lag = 30.0;
+        const Vector lagged = v + velocity_lag * G * (6e24 + BODY) / std::pow(r.length(), 3) * r;
+        const Vector synchronized = vector(ExtraForces::tide({r.x, r.y, r.z},
+                {lagged.x, lagged.y, lagged.z}, BODY, earth, velocity_lag));
+        sync_error = std::max(sync_error, (synchronized - a).length() / (a - a_static).length());
+        lag_error = std::max(lag_error, (BODY * (a - a_static) - (f_lagged - f_static)).length()
+                                                / (f_lagged - f_static).length());
+    }
+
+    // A moon's orbit, out or in
+    constexpr double PLANET = 6e24, MOON = 6e23, AXIS = 4.0 * RADIUS, LAG_ANGLE = 0.03;
+    const double mu = G * (PLANET + MOON);
+    const double mean_motion = std::sqrt(mu / (AXIS * AXIS * AXIS));
+    const double period = 2.0 * std::numbers::pi / mean_motion;
+    const double ratio = 3.0 * MOON / PLANET * std::pow(RADIUS / AXIS, 5);  // static, over gravity
+    const double circular = std::sqrt(mu * (1.0 + ratio) / AXIS);
+    const Bodies initial({"planet", "moon"}, {PLANET, MOON},
+            {{}, {AXIS, 0.0, 0.0}}, {{0.0, -MOON / (PLANET + MOON) * circular, 0.0},
+                                            {0.0, PLANET / (PLANET + MOON) * circular, 0.0}});
+    const auto planet = [&](double spin_rate, std::optional<double> moment) {
+        return body_data({.radius_m = RADIUS, .pole = Vector(0.0, 0.0, 1.0),
+                .spin_rate_rad_s = spin_rate, .moment_of_inertia = moment, .love_number = 1.0,
+                .time_lag_s = LAG_ANGLE / (3.0 * mean_motion - mean_motion)});
+    };
+    const auto semi_major_axis = [&](const Bodies& bodies) {
+        const Vector r = bodies.pos(1) - bodies.pos(0), v = bodies.vel(1) - bodies.vel(0);
+        const double dist = r.length();
+        const double mu_static = mu * (1.0 + ratio * std::pow(AXIS / dist, 5));
+        return 1.0 / (2.0 / dist - v.lengthSquared() / mu_static);
+    };
+    constexpr uint64_t STEPS_PER_ORBIT = 1000, ORBITS = 20;
+    const Config::Simulation cfg =
+            sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS);
+    if (simtype == SimType::BARNES_HUT_GPU) {
+        Bodies bodies = initial;
+        CHECK_THROWS(create_sim(cfg, bodies, planet(3.0 * mean_motion, std::nullopt)));
+        return;
+    }
+    double drift_ratio[3];
+    for (const int k : {0, 1}) {
+        const double spin_rate = (k == 0 ? 3.0 : 1.0 / 3.0) * mean_motion;
+        Bodies bodies = initial;
+        const auto data = planet(spin_rate, std::nullopt);
+        simulate(cfg, bodies, data);
+        const double start = semi_major_axis(initial), end = semi_major_axis(bodies);
+        const double axis = 0.5 * (start + end);
+        const double n = std::sqrt(mu / (axis * axis * axis));
+        const double rate = 6.0 * *data[0].data.time_lag_s * MOON / PLANET
+                            * std::pow(RADIUS / axis, 5) * n * axis * (spin_rate - n);
+        drift_ratio[k] = (end - start) / (rate * period * ORBITS);
+    }
+
+    // The planet's spin takes the tide's torque: with a small moment of inertia it slows by 3% in
+    // the run, and the moon moves out at the rate of its mean spin
+    constexpr double SMALL_MOMENT = 0.02;
+    const double moment = SMALL_MOMENT * PLANET * RADIUS * RADIUS;
+    const auto spun = planet(3.0 * mean_motion, SMALL_MOMENT);
+    const auto orbital = [](const Bodies& bodies) {
+        return bodies.mass(0) * bodies.pos(0).cross(bodies.vel(0)).z
+               + bodies.mass(1) * bodies.pos(1).cross(bodies.vel(1)).z;
+    };
+    Bodies bodies = initial;
+    const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies, spun);
+    sim->run();
+    while (!sim->is_finished()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    sim->pause();
+    const Config::BodyData after = sim->body_data_now(spun)[0].data;
+    const double rate_after = *after.spin_rate_rad_s * after.pole->z;
+    const double spin_before = moment * 3.0 * mean_motion, spin_after = moment * rate_after;
+    const double balance =
+            std::abs((spin_after + orbital(bodies)) - (spin_before + orbital(initial)))
+            / std::abs(spin_after - spin_before);
+    const double start = semi_major_axis(initial), end = semi_major_axis(bodies);
+    const double axis = 0.5 * (start + end);
+    const double n = std::sqrt(mu / (axis * axis * axis));
+    const double mean_spin = 0.5 * (3.0 * mean_motion + rate_after);
+    drift_ratio[2] = (end - start) / (6.0 * *spun[0].data.time_lag_s * MOON / PLANET
+                                             * std::pow(RADIUS / axis, 5) * n * axis
+                                             * (mean_spin - n) * period * ORBITS);
+    fmt::println("Tides against the delayed quadrupole: {:.3g} (static), {:.3g} (lag), {:.3g} "
+            "(synchronized); a moon drifts out at {:.5f} and in at {:.5f} of the theory's rate; "
+            "with the planet's spin taking the torque, the spin changes by {:.3g} of itself, the "
+            "orbits and the spin by {:.3g} of that, and the moon drifts out at {:.5f}",
+            static_error, lag_error, sync_error, drift_ratio[0], drift_ratio[1],
+            (spin_after - spin_before) / spin_before, balance, drift_ratio[2]);
+    CHECK(static_error < 1e-12);
+    CHECK(lag_error < 1e-5);
+    CHECK(sync_error < 1e-8);
+    CHECK_NEAR(drift_ratio[0], 1.0, 0.01);
+    CHECK_NEAR(drift_ratio[1], 1.0, 0.01);
+    CHECK_NEAR(drift_ratio[2], 1.0, 0.01);
+    CHECK(spin_after < spin_before);
+    CHECK(balance < 1e-8);
+}
+
+// Precessing poles (CPU algorithms only): with them, a body with a moment of inertia turns its spin
+// by the torques of its harmonics and tides, which the orbits' angular momentum gives up. An Earth
+// (J2 = 1.0826e-3, C / M R^2 = 0.3307, a sidereal day, its pole 23.44 degrees from the orbit's) on
+// a circular orbit around a Sun, or with a Moon, precesses westwards by (3/2) (J2 M R^2 / (C w))
+// cos(23.44) G M / a^3: the Sun's 15.95" and the Moon's 34.71" a year, together 50.66" (the real
+// Earth's lunisolar precession is 50.38" a year, the Moon's orbit being inclined and eccentric),
+// each within 1e-4 over whole orbits (tolerance 1e-3), which the nutations at twice the orbits'
+// frequency average out of. The spin's size grows by the kicks' second order, (precession
+// sin(23.44) dt)^2 / 2 a step, 5e-13 in a year of hourly steps (8e-12 every 16 steps), and the
+// Moon's and the Earth's orbital angular momenta and the spin add up to the same within 1e-9 of
+// what the spin changed by. Over 23 years, a run paused many times ends within 1e-10 of an
+// uninterrupted one, its pole within 4e-15 rad of the 4e-3 rad that it turned by. The GPU refuses
+// them.
+void test_precessing_poles(SimType simtype) {
+    constexpr double SUN = 1.989e30, EARTH = 5.972e24, MOON = 7.346e22, AU = 1.496e11;
+    constexpr double MOON_AXIS = 3.844e8, RADIUS = 6.378137e6, J2 = 1.0826e-3, MOMENT = 0.3307;
+    constexpr double SPIN_RATE = 7.292115e-5;
+    const double tilt = 23.44 * std::numbers::pi / 180.0;
+    const Vector pole(std::sin(tilt), 0.0, std::cos(tilt));
+    const double moment = MOMENT * EARTH * RADIUS * RADIUS;
+    // The Earth on a circular orbit around a body of `mass`, `axis` away, the Earth second
+    const auto pair = [](double mass, double axis) {
+        const double speed = std::sqrt(G * (mass + EARTH) / axis);
+        const double share = EARTH / (mass + EARTH);
+        return Bodies({"other", "Earth"}, {mass, EARTH},
+                {{-share * axis, 0.0, 0.0}, {(1.0 - share) * axis, 0.0, 0.0}},
+                {{0.0, -share * speed, 0.0}, {0.0, (1.0 - share) * speed, 0.0}});
+    };
+    const auto earth = body_data({.radius_m = RADIUS, .zonal = {J2}, .pole = pole,
+            .spin_rate_rad_s = SPIN_RATE, .moment_of_inertia = MOMENT}, 1);
+    const Config::Simulation cfg = sim_config(simtype, 3600.0, 8766);  // a year of hours
+    if (simtype == SimType::BARNES_HUT_GPU) {
+        Bodies bodies = pair(SUN, AU);
+        CHECK_THROWS(create_sim(cfg, bodies, earth));
+        return;
+    }
+    const auto run = [&](Bodies& bodies, const Config::Simulation& run_cfg, bool paused) {
+        const std::unique_ptr<Simulation> sim = create_sim(run_cfg, bodies, earth);
+        uint32_t pauses = 0;
+        sim->run();
+        while (!sim->is_finished()) {
+            std::this_thread::sleep_for(std::chrono::microseconds(paused ? 200 : 1000));
+            if (paused) {
+                sim->pause();
+                pauses += !sim->is_finished();
+                sim->run();
+            }
+        }
+        sim->pause();
+        sim->rethrow_error();
+        CHECK(!paused || pauses >= 10);
+        return sim->body_data_now(earth)[0].data;
+    };
+    const auto angular = [](const Bodies& b) {
+        Vector sum;
+        for (uint64_t i = 0; i < b.n; i++) {
+            sum += b.mass(i) * b.pos(i).cross(b.vel(i));
+        }
+        return sum;
+    };
+    constexpr double ARCSECONDS = 180.0 / std::numbers::pi * 3600.0;
+    constexpr double YEAR = 365.25 * 86400.0;
+    double size_change = 0.0, balance = 0.0;
+    // Over whole orbits, which the nutations at twice the orbits' frequency average out of
+    for (const auto& [name, mass, axis, orbits] :
+            {std::tuple{"Sun", SUN, AU, 1}, {"Moon", MOON, MOON_AXIS, 13}}) {
+        const Bodies initial = pair(mass, axis);
+        const double duration = orbits * 2.0 * std::numbers::pi
+                                 * std::sqrt(axis * axis * axis / (G * (mass + EARTH)));
+        Config::Simulation orbits_cfg = cfg;
+        orbits_cfg.timestep = duration / static_cast<double>(cfg.iterations);
+        Bodies bodies = initial;
+        const Config::BodyData after = run(bodies, orbits_cfg, false);
+        const double precession = std::atan2(after.pole->y, after.pole->x) * YEAR / duration;
+        const double expected = -1.5 * J2 * EARTH * RADIUS * RADIUS / (moment * SPIN_RATE)
+                                * std::cos(tilt) * G * mass / (axis * axis * axis) * YEAR;
+        const Vector spin_before = moment * SPIN_RATE * pole;
+        const Vector spin_after = moment * *after.spin_rate_rad_s * *after.pole;
+        fmt::println("By the {}: the pole precesses by {:.4f}\" in a year, expected {:.4f}\" "
+                "(ratio {:.6f})", name, precession * ARCSECONDS, expected * ARCSECONDS,
+                precession / expected);
+        CHECK(all_finite(bodies));
+        CHECK_NEAR(precession / expected, 1.0, 0.001);
+        size_change = std::max(size_change, std::abs(*after.spin_rate_rad_s / SPIN_RATE - 1.0));
+        if (std::string_view(name) == "Moon") {
+            balance = ((angular(bodies) + spin_after) - (angular(initial) + spin_before)).length()
+                      / (spin_after - spin_before).length();
+        }
+    }
+
+    // Paused many times: the Earth and the Moon for 23 years
+    Config::Simulation long_cfg = cfg;
+    long_cfg.iterations = 200000;
+    Bodies uninterrupted = pair(MOON, MOON_AXIS), interrupted = uninterrupted;
+    const Config::BodyData pole_uninterrupted = run(uninterrupted, long_cfg, false);
+    const Config::BodyData pole_interrupted = run(interrupted, long_cfg, true);
+    const double pause_difference =
+            relative_difference(pair(MOON, MOON_AXIS), uninterrupted, interrupted);
+    const double pole_difference = (*pole_interrupted.pole - *pole_uninterrupted.pole).length();
+
+    fmt::println("The spin's size changes by {:.3g}, the angular momentum by {:.3g} of what the "
+            "spin changed by; paused, {:.3g} and the pole by {:.3g} rad", size_change, balance,
+            pause_difference, pole_difference);
+    CHECK(size_change < 5e-11);
+    CHECK(balance < 1e-8);
+    CHECK(pause_difference < 1e-9);
+    CHECK(pole_difference < 1e-13);
+}
 }  // namespace
 
 
@@ -1237,7 +1696,8 @@ int main(int argc, const char* argv[]) {
             {"relativity", test_relativity}, {"oblateness", test_oblateness},
             {"reactions", test_reactions}, {"realism", test_realism}, {"cadence", test_cadence},
             {"integrator", test_integrator}, {"all-pairs-relativity", test_all_pairs_relativity},
-            {"tiny-kicks", test_tiny_kicks}};
+            {"tiny-kicks", test_tiny_kicks}, {"tesseral", test_tesseral},
+            {"tides", test_tides}, {"precessing-poles", test_precessing_poles}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc >= 3 ? argv[2] : "";
     const uint64_t interval = argc >= 4 ? std::strtoull(argv[3], nullptr, 10) : 1;
@@ -1246,7 +1706,8 @@ int main(int argc, const char* argv[]) {
             || !(interval >= 1 && interval <= 1000) || !(order == "2" || order == "4")) {
         fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles|"
                 "relativity|oblateness|reactions|realism|cadence|integrator|all-pairs-relativity|"
-                "tiny-kicks <algorithm> [interval [2|4]]", argv[0]);
+                "tiny-kicks|tesseral|tides|precessing-poles <algorithm> [interval [2|4]]",
+                argv[0]);
         return 2;
     }
     extra_force_interval = static_cast<uint32_t>(interval);

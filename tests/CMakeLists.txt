@@ -113,6 +113,17 @@ add_test(NAME tiny-kicks-fourth-order-all-pairs
         COMMAND test-simulation tiny-kicks "All Pairs" 1 4)
 add_test(NAME tiny-kicks-fourth-order-barnes-hut
         COMMAND test-simulation tiny-kicks Barnes-Hut 1 4)
+# Tesseral harmonics, tides and precessing poles are the CPU algorithms' alone
+foreach(test tesseral tides precessing-poles)
+    add_test(NAME ${test}-all-pairs COMMAND test-simulation ${test} "All Pairs")
+    add_test(NAME ${test}-barnes-hut COMMAND test-simulation ${test} Barnes-Hut)
+endforeach()
+add_test(NAME tesseral-every-16-all-pairs COMMAND test-simulation tesseral "All Pairs" 16)
+add_test(NAME tides-fourth-order-all-pairs COMMAND test-simulation tides "All Pairs" 1 4)
+add_test(NAME precessing-poles-every-16-all-pairs
+        COMMAND test-simulation precessing-poles "All Pairs" 16)
+add_test(NAME precessing-poles-every-16-fourth-order-barnes-hut
+        COMMAND test-simulation precessing-poles Barnes-Hut 16 4)
 # Relativity between all pairs is All Pairs' alone
 add_test(NAME all-pairs-relativity-all-pairs
         COMMAND test-simulation all-pairs-relativity "All Pairs")
@@ -145,6 +156,10 @@ if(NBODY_CUDA)
             COMMAND test-simulation pause "Barnes-Hut GPU" 16 4)
     add_test(NAME cadence-fourth-order-barnes-hut-gpu
             COMMAND test-simulation cadence "Barnes-Hut GPU" 1 4)
+    # Which refuse tesseral harmonics, tides and precessing poles
+    foreach(test tesseral tides precessing-poles)
+        add_test(NAME ${test}-barnes-hut-gpu COMMAND test-simulation ${test} "Barnes-Hut GPU")
+    endforeach()
     # Launch-bound tests that share the GPU by time slices take longer together than in turn (40 s
     # against 23 s with -j8)
     get_property(tests DIRECTORY PROPERTY TESTS)

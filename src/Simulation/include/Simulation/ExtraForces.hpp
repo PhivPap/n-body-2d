@@ -17,8 +17,8 @@
 
 
 // The forces beyond the bodies' Newtonian pulls as point masses: the 1PN field of relativistic
-// bodies and the zonal harmonics of oblate ones, each acting on the other bodies with a reaction
-// on the body itself, without softening
+// bodies, the harmonics of oblate ones and the tides raised on bodies with a Love number, each
+// acting on the other bodies with a reaction on the body itself, without softening
 namespace ExtraForces {
 struct Vec {
     double x, y, z;
@@ -40,6 +40,10 @@ EXTRA_FORCES_HOST_DEVICE inline double dot(const Vec& a, const Vec& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
+EXTRA_FORCES_HOST_DEVICE inline Vec cross(const Vec& a, const Vec& b) {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
 // 1 / sqrt(x), on the device by CUDA's rsqrt (within an ulp), without the division
 EXTRA_FORCES_HOST_DEVICE inline double inv_sqrt(double x) {
 #ifdef __CUDA_ARCH__
@@ -49,9 +53,17 @@ EXTRA_FORCES_HOST_DEVICE inline double inv_sqrt(double x) {
 #endif
 }
 
+// The index of C_nm and S_nm (degree n >= 2, order 1 <= m <= n) among a source's tesseral
+// coefficients: degree n's orders follow degree n - 1's
+EXTRA_FORCES_HOST_DEVICE constexpr uint32_t tesseral_index(uint32_t n, uint32_t m) {
+    return n * (n - 1) / 2 + m - 2;
+}
+
 // A body whose field is more than a point mass's: relativistic (its 1PN field acts on every
-// strictly lighter body), oblate (its zonal harmonics act on every other body), or both. A body
-// of mass m that gets an acceleration a from it pulls it back by -(m / mass) a.
+// strictly lighter body), oblate (its zonal harmonics act on every other body), with tesseral
+// harmonics (in a frame that turns with it), tidal (every other body raises a tide on it, which
+// pulls that body), or several of these. A body of mass m that gets an acceleration a from it
+// pulls it back by -(m / mass) a, and turns its spin by -m r x a.
 struct Source {
     uint64_t index;  // in the universe
     double mass;     // kg, > 0
@@ -62,10 +74,47 @@ struct Source {
     double floor_sq, inv_floor;
     bool relativistic;
     uint32_t degree;  // of its highest nonzero zonal harmonic, 0 if it has none
-    double radius;    // the harmonics' reference radius (m)
+    double radius;    // the harmonics' reference radius and the tides' radius (m)
     Vec pole;         // north, a unit vector
     double zonal[Constants::Simulation::ZONAL_DEGREE_MAX + 1];  // J_n, 0 for n < 2 and n > degree
+    uint32_t tesseral_degree;  // of its highest nonzero tesseral harmonic (Tesseral), 0 if none
+    // Its frame: the prime meridian at the start, normal to the pole then, the spin rate about the
+    // pole (rad/s), and the frame's x and y axes at the time of the evaluation (orient())
+    Vec prime_meridian;
+    double spin_rate;
+    Vec axis_x, axis_y;
+    // Its tides: 3 k2 G R^5 (0 without), how long they lag behind their cause (s), and its spin's
+    // angular velocity (rad/s), under which they lag
+    double tide;
+    double time_lag;
+    Vec spin;
 };
+
+// A source's tesseral harmonics, C_nm and S_nm at tesseral_index(n, m), 0 beyond its tesseral
+// degree: apart from the Source, which the passes copy, and only on the host
+struct Tesseral {
+    double c[Constants::Simulation::TESSERAL_COEFFICIENTS];
+    double s[Constants::Simulation::TESSERAL_COEFFICIENTS];
+};
+
+// What bodies pull a source back with: the acceleration, and the torque about its center, which its
+// spin takes if its pole precesses (0 otherwise)
+struct Reaction {
+    Vec acc;
+    Vec torque;
+};
+
+// Turns a source's frame to `time` after the start: its prime meridian, made normal to its pole,
+// which may have moved since (to first order in that motion, the frame then turns the least),
+// turned about the pole by spin_rate * time
+inline void orient(Source& source, double time) {
+    const Vec meridian =
+            source.prime_meridian - dot(source.prime_meridian, source.pole) * source.pole;
+    const Vec x = inv_sqrt(dot(meridian, meridian)) * meridian;
+    const double angle = source.spin_rate * time;
+    source.axis_x = std::cos(angle) * x + std::sin(angle) * cross(source.pole, x);
+    source.axis_y = cross(source.pole, source.axis_x);
+}
 
 // The test-particle 1PN acceleration of a body of mass m at r from a relativistic source, moving at
 // v relative to it (harmonic coordinates, without the mass ratio's terms):
@@ -148,9 +197,97 @@ EXTRA_FORCES_HOST_DEVICE inline Vec zonal_to_degree(const Vec& r, const Source& 
     return zonal<DEGREE>(r, source);
 }
 
+// The acceleration of a body at r from a source's tesseral harmonics up to degree DEGREE (at least
+// the source's tesseral degree), the gradient of
+//     mu / r sum_n sum_(m >= 1) (R / r)^n P_nm(sin phi) (C_nm cos(m lambda) + S_nm sin(m lambda))
+// at the latitude phi and the longitude lambda (from axis_x towards axis_y) in the source's frame,
+// from Cunningham's (1970) recursion of V_nm + i W_nm = (R / r)^(n + 1) P_nm(sin phi)
+// e^(i m lambda) (Montenbruck & Gill 2000, 3.2.4), with no singularity at the poles. As in
+// zonal(), a body inside the radius feels the surface's field (along r, at rho = max(|r|, floor)),
+// and one at the center nothing. On the host only (see pull()), with its loops unrolled, so that
+// the tables of V and W are registers and the pass's loop over the bodies vectorizes.
+#ifndef __CUDACC__
+template <uint32_t DEGREE>
+[[gnu::always_inline]] inline Vec tesseral(const Vec& r, const Source& source,
+        const Tesseral& harmonics) {
+    static_assert(DEGREE >= 2 && DEGREE <= Constants::Simulation::TESSERAL_DEGREE_MAX);
+    constexpr uint32_t N = DEGREE + 2;  // V and W to degree DEGREE + 1
+    const double dist_sq = dot(r, r);
+    const double inv_dist = inv_sqrt(fmax(dist_sq, Constants::Simulation::MIN_EPSILON_SQUARED));
+    const double q = source.radius * fmin(inv_dist, source.inv_floor);  // at most 1
+    // The direction in the source's frame, times R / rho, and (R / rho)^2
+    const double x = q * inv_dist * dot(r, source.axis_x);
+    const double y = q * inv_dist * dot(r, source.axis_y);
+    const double z = q * inv_dist * dot(r, source.pole);
+    const double q_sq = q * q;
+    double v[N][N] = {}, w[N][N] = {};
+    v[0][0] = q;
+#pragma GCC unroll 16
+    for (uint32_t m = 0; m < N; m++) {
+        if (m > 0) {
+            v[m][m] = (2.0 * m - 1.0) * (x * v[m - 1][m - 1] - y * w[m - 1][m - 1]);
+            w[m][m] = (2.0 * m - 1.0) * (x * w[m - 1][m - 1] + y * v[m - 1][m - 1]);
+        }
+        if (m + 1 < N) {
+            v[m + 1][m] = (2.0 * m + 1.0) * z * v[m][m];
+            w[m + 1][m] = (2.0 * m + 1.0) * z * w[m][m];
+        }
+#pragma GCC unroll 16
+        for (uint32_t n = m + 2; n < N; n++) {
+            const double a = 2.0 * n - 1.0, b = n + m - 1.0, inv = 1.0 / (n - m);
+            v[n][m] = (a * z * v[n - 1][m] - b * q_sq * v[n - 2][m]) * inv;
+            w[n][m] = (a * z * w[n - 1][m] - b * q_sq * w[n - 2][m]) * inv;
+        }
+    }
+    double a_x = 0.0, a_y = 0.0, a_z = 0.0;  // in the source's frame, in units of mu / R^2
+#pragma GCC unroll 16
+    for (uint32_t n = 2; n <= DEGREE; n++) {
+#pragma GCC unroll 16
+        for (uint32_t m = 1; m <= n; m++) {
+            const double c = harmonics.c[tesseral_index(n, m)];
+            const double s = harmonics.s[tesseral_index(n, m)];
+            const double f = (n - m + 2.0) * (n - m + 1.0);
+            a_x += 0.5 * (f * (c * v[n + 1][m - 1] + s * w[n + 1][m - 1])
+                                 - c * v[n + 1][m + 1] - s * w[n + 1][m + 1]);
+            a_y += 0.5 * (f * (s * v[n + 1][m - 1] - c * w[n + 1][m - 1])
+                                 + s * v[n + 1][m + 1] - c * w[n + 1][m + 1]);
+            a_z -= (n - m + 1.0) * (c * v[n + 1][m] + s * w[n + 1][m]);
+        }
+    }
+    const double f = dist_sq > 0.0 ? source.mu / (source.radius * source.radius) : 0.0;
+    return (f * a_x) * source.axis_x + (f * a_y) * source.axis_y + (f * a_z) * source.pole;
+}
+#endif
+
+// The acceleration of a body of mass m at r from a tidal source, moving at v relative to it, from
+// the tide that it raises on the source: in the constant time lag model (Mignard 1979), the
+// quadrupole that its position raised `time_lag` before, as the source turned under it at its
+// spin's angular velocity, to first order in the lag:
+//     -3 k2 G m R^5 / rho^8 [r + (time_lag / rho^2) (2 (r.v) r + |r|^2 (r x spin + v))]
+// with rho = max(|r|, floor). Ahead of the body (the source spins faster than the body goes round),
+// the tide pulls it forwards and its orbit grows, behind it backwards: 6 k2 time_lag (m / M)
+// (R / a)^5 n a (spin - n) on a circular equatorial orbit. Velocities lagging by `lag` are brought
+// to the positions' time by the pair's Newtonian pull, as in relativity(): the tide's own pull is
+// far too small to matter there.
+EXTRA_FORCES_HOST_DEVICE inline Vec tide(const Vec& r, const Vec& lagged_v, double m,
+        const Source& source, double lag) {
+    const double mu_pair = source.mu + Constants::Simulation::G * m;
+    const double inv_rho = inv_sqrt(fmax(dot(r, r), source.floor_sq));
+    const double inv_rho_sq = inv_rho * inv_rho;
+    const Vec v = lagged_v - (lag * mu_pair * inv_rho_sq * inv_rho) * r;
+    const double inv_rho_4 = inv_rho_sq * inv_rho_sq;
+    const double f = -source.tide * m * inv_rho_4 * inv_rho_4;
+    const double delay = source.time_lag * inv_rho_sq;
+    return f * (r + delay * ((2.0 * dot(r, v)) * r + dot(r, r) * (cross(r, source.spin) + v)));
+}
+
 // Everything that a source pulls a body of mass m with, at r from it and moving at v relative to
 // it (see relativity() for the lags): the sum of its terms, as the GPU's pass evaluates them body
 // by body. The host's pass evaluates them term by term, in loops over the bodies that vectorize.
+// The tesseral harmonics and the tides aren't among them: the frames that the harmonics turn with
+// and the spins that take the torques are on the host, and with the tides the GPU's pass took 94
+// registers instead of 76 (2 blocks of 256 threads per SM instead of 3), so the CPU algorithms
+// alone take them.
 EXTRA_FORCES_HOST_DEVICE inline Vec pull(const Source& source, const Vec& r, const Vec& v,
         double m, double lag, double extra_lag) {
     Vec a{0.0, 0.0, 0.0};

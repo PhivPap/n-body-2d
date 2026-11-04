@@ -225,7 +225,8 @@ void add_simulation_arguments(argparse::ArgumentParser& parser) {
 // `interval` steps
 Config::Simulation::Realism realism_options(const std::string& list, uint32_t interval) {
     Config::Simulation::Realism realism{.relativity = false, .all_pairs_relativity = false,
-            .oblateness = false, .fourth_order = false, .extra_force_interval = interval};
+            .oblateness = false, .precessing_poles = false, .tesseral = false, .tides = false,
+            .fourth_order = false, .extra_force_interval = interval};
     if (!realism.override_with({.options = Config::RealismOverrides::options_from_list(list)})) {
         throw std::runtime_error("Unknown realism options in `" + list + "`");
     }

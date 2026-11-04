@@ -83,13 +83,19 @@ void test_config_realism() {
     write(dir.path / "a.csv", "id,mass,x,y,vel_x,vel_y\n");
     const std::vector<std::pair<std::string, std::string>> configs = {
             {"on", R"({"relativity": true, "all_pairs_relativity": false, "oblateness": false,
+                    "precessing_poles": false, "tesseral": true, "tides": false,
                     "fourth_order": true, "extra_force_interval": 16})"},
             {"off", R"({"relativity": false, "all_pairs_relativity": false, "oblateness": false,
+                    "precessing_poles": false, "tesseral": false, "tides": false,
                     "fourth_order": false, "extra_force_interval": 1})"},
             {"partial", R"({"relativity": true, "oblateness": false, "extra_force_interval": 1})"},
+            {"older", R"({"relativity": true, "all_pairs_relativity": false, "oblateness": false,
+                    "fourth_order": false, "extra_force_interval": 1})"},
             {"string", R"({"relativity": "yes", "all_pairs_relativity": false,
-                    "oblateness": false, "fourth_order": false, "extra_force_interval": 1})"},
+                    "oblateness": false, "precessing_poles": false, "tesseral": false,
+                    "tides": false, "fourth_order": false, "extra_force_interval": 1})"},
             {"zero", R"({"relativity": true, "all_pairs_relativity": false, "oblateness": false,
+                    "precessing_poles": false, "tesseral": false, "tides": false,
                     "fourth_order": false, "extra_force_interval": 0})"},
             {"none", ""}};
     for (const auto& [name, realism] : configs) {
@@ -103,11 +109,12 @@ void test_config_realism() {
     };
     CHECK(realism("on") && realism("on")->relativity && !realism("on")->oblateness);
     CHECK(realism("on") && realism("on")->fourth_order && !realism("on")->all_pairs_relativity);
+    CHECK(realism("on") && realism("on")->tesseral && !realism("on")->tides);
     CHECK(realism("on") && realism("on")->extra_force_interval == 16);
     CHECK(realism("off") && !realism("off")->relativity && !realism("off")->oblateness);
     CHECK(realism("off") && !realism("off")->fourth_order);
     CHECK(realism("off") && realism("off")->extra_force_interval == 1);
-    for (const char* name : {"partial", "string", "zero", "none"}) {
+    for (const char* name : {"partial", "older", "string", "zero", "none"}) {
         CHECK(!realism(name));
     }
 }
@@ -119,7 +126,7 @@ void test_scenario_realism() {
             "options": [
                 {"name": "relativity", "label": "General relativity", "speed": 0.87,
                     "interval_speed": 0.8, "effect": "Mercury turns."},
-                {"name": "tides", "label": "Tides", "speed": 0.5, "effect": "Unknown here."},
+                {"name": "tide", "label": "Tide", "speed": 0.5, "effect": "Unknown here."},
                 {"name": "oblateness", "speed": 0.46, "interval_speed": 0,
                     "effect": "Moons precess.", "caveat": "Built without it."},
                 {"name": "relativity", "speed": 0.1, "effect": "Again."},
@@ -169,8 +176,9 @@ void test_realism_speed() {
             {.option = "oblateness", .speed = 0.46}};
     const auto speed = [&offers](bool relativity, bool oblateness, uint32_t interval) {
         return Hub::realism_speed(offers, Realism{.relativity = relativity,
-                .all_pairs_relativity = false, .oblateness = oblateness, .fourth_order = false,
-                .extra_force_interval = interval});
+                .all_pairs_relativity = false, .oblateness = oblateness,
+                .precessing_poles = false, .tesseral = false, .tides = false,
+                .fourth_order = false, .extra_force_interval = interval});
     };
     CHECK(speed(false, false, 1) == 1.0 && speed(false, false, 16) == 1.0);
     CHECK_NEAR(speed(true, false, 1), 0.87, 1e-15);
@@ -184,10 +192,12 @@ void test_realism_speed() {
     CHECK_NEAR(speed(true, true, 16), 0.92, 0.01);
     // An option that isn't offered counts as free
     CHECK(Hub::realism_speed({offers.begin(), 1}, Realism{.relativity = false,
-                  .all_pairs_relativity = false, .oblateness = true, .fourth_order = false,
+                  .all_pairs_relativity = false, .oblateness = true, .precessing_poles = false,
+                  .tesseral = false, .tides = false, .fourth_order = false,
                   .extra_force_interval = 1}) == 1.0);
     CHECK(Hub::realism_speed({}, Realism{.relativity = true, .all_pairs_relativity = false,
-                  .oblateness = true, .fourth_order = false, .extra_force_interval = 1}) == 1.0);
+                  .oblateness = true, .precessing_poles = false, .tesseral = false,
+                  .tides = false, .fourth_order = false, .extra_force_interval = 1}) == 1.0);
 
     // The fourth-order integrator multiplies a step's time by its force evaluations, the extra
     // forces' too every step, and relativity between all pairs adds its time to relativity's, with
@@ -199,6 +209,7 @@ void test_realism_speed() {
             uint32_t interval) {
         return Hub::realism_speed(more, Realism{.relativity = relativity,
                 .all_pairs_relativity = all_pairs, .oblateness = oblateness,
+                .precessing_poles = false, .tesseral = false, .tides = false,
                 .fourth_order = fourth, .extra_force_interval = interval});
     };
     CHECK_NEAR(with(false, false, false, true, 1), 0.34, 1e-15);
@@ -221,6 +232,7 @@ void test_realism_speed() {
     const auto at = [&measured](bool all_pairs, bool oblateness, uint32_t interval) {
         return Hub::realism_speed(measured, Realism{.relativity = true,
                 .all_pairs_relativity = all_pairs, .oblateness = oblateness,
+                .precessing_poles = false, .tesseral = false, .tides = false,
                 .fourth_order = false, .extra_force_interval = interval});
     };
     CHECK(measured[2].interval_speed == 0.46);
@@ -230,6 +242,25 @@ void test_realism_speed() {
     CHECK_NEAR(at(true, false, 16), 0.756, 0.01);
     CHECK_NEAR(at(false, true, 4), 0.745, 0.01);
     CHECK_NEAR(at(false, true, 16), 0.919, 0.01);
+
+    // Precessing poles add the spins' torques to the extra forces' pass, every interval steps,
+    // with oblateness alone, and the tesseral harmonics and tides their pulls: as measured (bench,
+    // the Solar System), with relativity and oblateness, 0.250 for the model's 0.263
+    const std::vector<Hub::RealismOffer> figures = {{.option = "relativity", .speed = 0.87},
+            {.option = "oblateness", .speed = 0.50}, {.option = "precessing_poles", .speed = 0.90},
+            {.option = "tesseral", .speed = 0.45}, {.option = "tides", .speed = 0.76}};
+    const auto with_figures = [&figures](bool oblateness, bool precessing, bool more,
+            uint32_t interval) {
+        return Hub::realism_speed(figures, Realism{.relativity = more,
+                .all_pairs_relativity = false, .oblateness = oblateness,
+                .precessing_poles = precessing, .tesseral = more, .tides = more,
+                .fourth_order = false, .extra_force_interval = interval});
+    };
+    CHECK_NEAR(with_figures(true, true, false, 1), 1.0 / (1.0 / 0.50 + 1.0 / 0.90 - 1.0), 1e-15);
+    CHECK_NEAR(with_figures(true, true, false, 16),
+            1.0 / (1.0 + (1.0 / 0.50 + 1.0 / 0.90 - 2.0) / 16), 1e-15);
+    CHECK(with_figures(false, true, false, 1) == 1.0);
+    CHECK_NEAR(with_figures(true, true, true, 1), 0.25, 0.02);
 }
 
 void test_generator_list() {

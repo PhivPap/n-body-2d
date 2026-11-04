@@ -55,27 +55,33 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
 
 Physics notes:
   * Bodies are Newtonian point masses, moved by a kick-drift-kick leapfrog, unless the realism
-    options (Simulation.realism: relativity, all_pairs_relativity, oblateness, fourth_order, the
-    extra forces' interval) turn on what the configs' Bodies section gives them: the Solar
-    System's Sun its general relativity, the Sun and the planets their zonal harmonics about their
-    spin axes (ZONAL_HARMONICS, SPIN_AXES, which also give Pluto the axis the inspector measures
-    its moons' inclinations from), saturn-rings' Saturn its J2 to J6 about +z, and Sgr A* its
-    relativity; relativity between all pairs (the EIH equations, on All Pairs) makes every body
-    relativistic instead, and the fourth-order integrator (Yoshida's composition of three leapfrog
-    steps) is more accurate for 3 times the cost. The options are off in every config but
-    solar-system-1976's relativity and oblateness, which is about accuracy; --realism sets them
-    instead. The scenarios that they change measurably list them in their configs' Scenario block
-    (realism: each option's label, its speed alone and its effect there, and the extra forces'
+    options (Simulation.realism: relativity, all_pairs_relativity, oblateness, precessing_poles,
+    tesseral, tides, fourth_order, the extra forces' interval) turn on what the configs' Bodies
+    section gives them: the Solar System's Sun its general relativity, the Sun and the planets their
+    zonal harmonics about their spin axes (ZONAL_HARMONICS; the axes from the IAU's rotation models
+    at the scenario's epoch, IAU_ROTATION, which also give Pluto the axis the inspector measures its
+    moons' inclinations from), Mars its tesseral harmonics in a frame that turns with it
+    (TESSERAL_HARMONICS), the Earth and Mars their moments of inertia, whose spins take the
+    harmonics' and tides' torques with precessing poles (MOMENTS_OF_INERTIA), and their tides
+    (TIDES), saturn-rings' Saturn its J2 to J6 about +z, and Sgr A* its relativity; relativity
+    between all pairs (the EIH equations, on All Pairs) makes every body relativistic instead, and
+    the fourth-order integrator (Yoshida's composition of three leapfrog steps) is more accurate for
+    3 times the cost. Precessing poles, tesseral harmonics and tides need a CPU algorithm. The
+    options are off in every config but solar-system-1976's, which is about accuracy; --realism sets
+    them instead. The scenarios that they change measurably list them in their configs' Scenario
+    block (realism: each option's label, its speed alone and its effect there, and the extra forces'
     intervals with their effects), which the simulator's hub offers for a run, with the speed they
     make together (realism_speed(): their extra forces add their time to a step's, which the
     integrator multiplies). With them on, --verify adds the extra forces' terms to the energy (the
     zonal potential, the 1PN terms, between all pairs those of the EIH Lagrangian) and to the
-    angular momentum (the 1PN terms), allows for the torques that the bodies' fixed poles don't
-    take up, measures the satellites of oblate planets against their Laplace planes, and checks
-    what the forces do: S2's relativistic precession, Mimas' nodal regression, and
-    solar-system-1976's planets against JPL Horizons after 50 years and its moons after one. A
-    scenario whose bodies depend on the physics is built for its options: saturn-rings' rings and
-    moons start on the circles of Saturn's oblate field with oblateness, else on Newton's.
+    angular momentum (the 1PN terms, the spins whose poles precess, from the simulator's
+    .bodies.json), allows for the torques that the bodies' fixed poles don't take up, measures the
+    satellites of oblate planets against their Laplace planes, and checks what the forces do: S2's
+    relativistic precession, Mimas' nodal regression, and solar-system-1976's planets against JPL
+    Horizons after 50 years and its moons after one, Mars' too with its tesseral harmonics, and the
+    poles that precess against the IAU's. A scenario whose bodies depend on the physics is built for
+    its options: saturn-rings' rings and moons start on the circles of Saturn's oblate field with
+    oblateness, else on Newton's.
   * Positions and velocities are 3D, in a right-handed frame whose x-y plane is the scenario's
     reference plane: the ecliptic of J2000 for the Solar System, a binary's or a disk's orbital
     plane, the sky for the S-stars. Orbits are placed from their elements, oriented by their
@@ -116,6 +122,7 @@ import tempfile
 import time
 import zlib
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -137,6 +144,7 @@ C = 299_792_458.0  # the speed of light, Constants::Simulation::SPEED_OF_LIGHT
 AU = 1.495978707e11
 KM = 1e3
 DAY = 86400.0
+J2000_EPOCH = "2000-01-01T12:00:00"  # TDB
 YEAR = 365.25 * DAY
 MYR = 1e6 * YEAR
 PC = 3.0856775814913673e16
@@ -172,13 +180,17 @@ ALL_PAIRS_MAX_BODIES = 600
 # Pairs, every body's: the EIH equations) and the oblate bodies' zonal harmonics, and the
 # fourth-order integrator, which isn't an extra force: each step is FOURTH_ORDER_STEPS leapfrog
 # steps (Yoshida's), every step's force evaluations
-REALISM_OPTIONS = ("relativity", "all_pairs_relativity", "oblateness", "fourth_order")
-REALISM_NEEDS = {"all_pairs_relativity": "relativity"}  # an option that refines another
+REALISM_OPTIONS = ("relativity", "all_pairs_relativity", "oblateness", "precessing_poles",
+        "tesseral", "tides", "fourth_order")
+# An option that refines another: precessing poles turn the oblate bodies' spins
+REALISM_NEEDS = {"all_pairs_relativity": "relativity", "precessing_poles": "oblateness"}
 INTEGRATOR_OPTIONS = ("fourth_order",)
 FOURTH_ORDER_STEPS = 3
-# The Solar System's physics, which solar-system-1976 turns on: the Sun's relativity and the
-# bodies' zonal harmonics
+# The Solar System's physics, which solar-system-1976's checks against JPL need: the Sun's
+# relativity and the bodies' zonal harmonics; and what it turns on, with the precessing poles of
+# the Earth and Mars, Mars' tesseral harmonics and their tides
 SOLAR_SYSTEM_PHYSICS = ("relativity", "oblateness")
+SOLAR_SYSTEM_1976_REALISM = SOLAR_SYSTEM_PHYSICS + ("precessing_poles", "tesseral", "tides")
 CPU_THREADS = max(THREADS_RANGE[0], min(THREADS_RANGE[1], os.cpu_count() or 1))
 
 STEPS_PER_ORBIT = 300  # minimum steps per orbit of the tightest bound pair (timestep_max_s)
@@ -1248,9 +1260,22 @@ OBLIQUITY_J2000 = 84381.448 / 3600 * DEG
 def icrf_to_ecliptic(ra, dec):
     """The unit vector of an ICRF direction (right ascension and declination [deg]) in the ecliptic
     and equinox of J2000."""
-    ra, dec, eps = ra * DEG, dec * DEG, OBLIQUITY_J2000
-    x, y, z = math.cos(dec) * math.cos(ra), math.cos(dec) * math.sin(ra), math.sin(dec)
+    ra, dec = ra * DEG, dec * DEG
+    return ecliptic([math.cos(dec) * math.cos(ra), math.cos(dec) * math.sin(ra), math.sin(dec)])
+
+
+def ecliptic(v):
+    """An ICRF vector in the ecliptic and equinox of J2000."""
+    x, y, z = v
+    eps = OBLIQUITY_J2000
     return [x, math.cos(eps) * y + math.sin(eps) * z, -math.sin(eps) * y + math.cos(eps) * z]
+
+
+def days_from_j2000(epoch):
+    """The days of TDB from J2000 (2000-01-01T12:00:00 TDB) to `epoch` ("YYYY-MM-DDTHH:MM:SS"),
+    each of 86,400 s, as the simulator counts them."""
+    j2000 = datetime.fromisoformat(J2000_EPOCH)
+    return (datetime.fromisoformat(epoch) - j2000).total_seconds() / DAY
 
 
 # Zonal harmonics [J2, J3, ...] (unnormalized) and their reference radius [km], which is the
@@ -1267,14 +1292,113 @@ ZONAL_HARMONICS = {
     "Uranus": (25559.0, [3510.7e-6, 0.0, -34.2e-6]),
     "Neptune": (25225.0, [3408.4e-6, 0.0, -33.4e-6]),
 }
-# Spin axes (by the right-hand rule) as right ascension and declination [deg] in the ICRF at J2000,
-# the IAU's north poles (Archinal et al. 2018) at T = 0, with Mars', Jupiter's and Neptune's
-# periodic terms. Uranus turns the other way round its north pole (257.311, -15.175): its axis is
-# the opposite. Odd harmonics' signs are the gravity models', whose north is the spin axis but for
-# Uranus, which has none.
-SPIN_AXES = {"Sun": (286.13, 63.87), "Earth": (0.0, 90.0), "Mars": (317.6809, 52.8864),
-        "Jupiter": (268.0572, 64.4958), "Saturn": (40.589, 83.537), "Uranus": (77.311, 15.175),
-        "Neptune": (299.3337, 42.9504), "Pluto": (132.993, -6.163)}
+# Mars' tesseral harmonics, the orders m >= 1 of degrees 2 to 6: JPL's MRO120F
+# (Konopliv et al. 2020), normalized [C_nm, S_nm] as its table has them, at ZONAL_HARMONICS' radius
+# and in the frame of IAU_ROTATION's Mars (Kuchynka et al. 2014), whose pole and prime meridian are
+# within 2e-6 rad of MRO120F's own frame. They hold Phobos within 40 km of JPL Horizons a year on,
+# not 5,750, and Deimos within 3, not 840 (degree 2 alone: 1,170 and 8 km; 3: 20-130 and 5; 4:
+# 44-51 and 4; 8: 34 and 4, from 1976 and 1977): Phobos' orbit, 2.8 radii out, takes the field's
+# potential at its start as part of its energy, so the starting phase sets its mean motion. A body
+# that keeps one face to its primary (the Moon, Phobos) would need its librations, which a
+# uniformly turning frame lacks: a frame 1 degree off Phobos' long axis pulls it along its orbit as
+# a tide does, by tens of degrees a year, and the Moon's within 0.01 degree would move it by 12 cm
+# a year, three times the tides' 3.8.
+MARS_TESSERAL_NORMALIZED = [
+        [(3.754637323667e-10, 2.200086090819e-11), (-8.463283575906e-05, 4.893975901192e-05)],
+        [(3.805070105539e-06, 2.517710405987e-05), (-1.594738626409e-05, 8.36245154546e-06),
+                (3.505644651229e-05, 2.55711275467e-05)],
+        [(4.216416368125e-06, 3.763251825902e-06), (-9.531112908306e-07, -8.980789337637e-06),
+                (6.456844720034e-06, -1.938065614944e-07),
+                (3.081489655654e-07, -1.287306073431e-05)],
+        [(4.838408434312e-07, 2.123133197613e-06), (-4.298186752695e-06, -1.165672924743e-06),
+                (3.312671008341e-06, 2.714245732475e-07), (-4.64078411481e-06, -3.381516353804e-06),
+                (-4.449228353206e-06, 3.780527639702e-06)],
+        [(1.802359231883e-06, -1.518503560202e-06), (8.617185162693e-07, 1.469102730489e-06),
+                (9.556773136792e-07, 3.329281503068e-07), (1.008776686157e-06, 2.638641760667e-06),
+                (1.657904800825e-06, 1.622658125516e-06), (2.762240137296e-06, 8.213249509154e-07)]]
+
+
+def unnormalized(n, m, coefficient):
+    """A normalized spherical harmonic coefficient of degree n and order m >= 1, unnormalized:
+    times sqrt(2 (2n + 1) (n - m)! / (n + m)!)."""
+    return coefficient * math.sqrt(2 * (2 * n + 1) * math.factorial(n - m) / math.factorial(n + m))
+
+
+TESSERAL_HARMONICS = {"Mars": [[[unnormalized(n, m, c), unnormalized(n, m, s)]
+        for m, (c, s) in enumerate(orders, 1)]
+        for n, orders in enumerate(MARS_TESSERAL_NORMALIZED, 2)]}
+# The IAU's rotation models (Archinal et al. 2018, its 2015 report, as NAIF's pck00011.tpc has
+# them) of the bodies with axes: the north pole's right ascension and declination [deg] at T Julian
+# centuries of TDB from J2000, a0 + a1 T and d0 + d1 T, and the prime meridian's angle along the
+# equator from its ascending node on the ICRF's, W = w0 + w1 d [deg] at d days, with periodic
+# terms (which, amplitude [deg], angle0 [deg], rate [deg per century]), "ra" adding a sine of the
+# angle, "dec" a cosine and "pm" a sine. A body that turns backwards round its north pole (Uranus)
+# spins about its opposite, by the right-hand rule. Odd harmonics' signs are the gravity models',
+# whose north is the spin axis but for Uranus, which has none.
+IAU_ROTATION = {
+    "Sun": ((286.13, 0.0), (63.87, 0.0), (84.176, 14.1844), ()),
+    "Earth": ((0.0, -0.641), (90.0, -0.557), (190.147, 360.9856235), ()),
+    "Mars": ((317.269202, -0.10927547), (54.432516, -0.05827105), (176.049863, 350.891982443297),
+            (("ra", 0.000068, 198.991226, 19139.4819985), ("ra", 0.000238, 226.292679,
+                    38280.8511281), ("ra", 0.000052, 249.663391, 57420.7251593),
+            ("ra", 0.000009, 266.183510, 76560.6367950), ("ra", 0.419057, 79.398797, 0.5042615),
+            ("dec", 0.000051, 122.433576, 19139.9407476), ("dec", 0.000141, 43.058401,
+                    38280.8753272), ("dec", 0.000031, 57.663379, 57420.7517205),
+            ("dec", 0.000005, 79.476401, 76560.6495004), ("dec", 1.591274, 166.325722, 0.5042615),
+            ("pm", 0.000145, 129.071773, 19140.0328244), ("pm", 0.000157, 36.352167,
+                    38281.0473591), ("pm", 0.000040, 56.668646, 57420.9295360),
+            ("pm", 0.000001, 67.364003, 76560.2552215), ("pm", 0.000001, 104.792680,
+                    95700.4387578), ("pm", 0.584542, 95.391654, 0.5042615))),
+    "Jupiter": ((268.056595, -0.006499), (64.495303, 0.002413), (284.95, 870.536),
+            (("ra", 0.000117, 99.360714, 4850.4046), ("ra", 0.000938, 175.895369, 1191.9605),
+            ("ra", 0.001432, 300.323162, 262.5475), ("ra", 0.000030, 114.012305, 6070.2476),
+            ("ra", 0.002150, 49.511251, 64.3), ("dec", 0.000050, 99.360714, 4850.4046),
+            ("dec", 0.000404, 175.895369, 1191.9605), ("dec", 0.000617, 300.323162, 262.5475),
+            ("dec", -0.000013, 114.012305, 6070.2476), ("dec", 0.000926, 49.511251, 64.3))),
+    "Saturn": ((40.589, -0.036), (83.537, -0.004), (38.90, 810.7939024), ()),
+    "Uranus": ((257.311, 0.0), (-15.175, 0.0), (203.81, -501.1600928), ()),
+    "Neptune": ((299.36, 0.0), (43.46, 0.0), (249.978, 541.1397757),
+            (("ra", 0.70, 357.85, 52.316), ("dec", -0.51, 357.85, 52.316),
+            ("pm", -0.48, 357.85, 52.316))),
+    "Pluto": ((132.993, 0.0), (-6.163, 0.0), (302.695, 56.3625225), ()),
+}
+# The polar moments of inertia C / (M R^2) at ZONAL_HARMONICS' radii of the bodies whose poles
+# precess: the Earth's from IERS's dynamical ellipticity H = (C - A) / C = 3.2737949e-3 (IERS
+# Conventions 2010) and DE440's J2, which makes its lunisolar precession 50.4" a year; Mars' 0.3644
+# (Konopliv et al. 2011), with which the Sun turns its pole at MRO120F's estimated precession rate
+# (7.60" a year)
+MOMENTS_OF_INERTIA = {"Earth": 1.08262539e-3 / 3.2737949e-3, "Mars": 0.3644}
+# Tides, as a Love number k2 and a time lag [s] (the constant time lag model): the Earth's
+# semidiurnal tide's in DE430 (Folkner et al. 2014: k22 = 0.30, 0.00694 days), with which the Moon
+# moves out by 3.79 cm a year and its mean motion slows by 25.7" a century squared (lunar laser
+# ranging: 3.82 and 25.8); Mars' k2 of MRO120F (0.169) and the lag that makes Phobos' mean motion
+# grow by 1.270e-3 deg a year squared (Jacobson 2010), 1.6 degrees along its orbit in 50 years, as
+# its tide on Mars brings it down by 1.9 cm a year
+TIDES = {"Earth": (0.30, 0.00694 * DAY), "Mars": (0.169, 17.34)}
+
+
+def rotation(name, epoch):
+    """A body's spin axis (by the right-hand rule) and prime meridian, unit vectors in the ecliptic
+    of J2000, and its spin rate [rad/s], at `epoch` (TDB, "YYYY-MM-DDTHH:MM:SS"), from
+    IAU_ROTATION."""
+    (a0, a1), (d0, d1), (w0, w1), terms = IAU_ROTATION[name]
+    days = days_from_j2000(epoch)
+    t = days / 36525
+    ra, dec, w = a0 + a1 * t, d0 + d1 * t, w0 + w1 * days
+    for which, amplitude, angle0, rate in terms:
+        angle = (angle0 + rate * t) * DEG
+        if which == "dec":
+            dec += amplitude * math.cos(angle)
+        elif which == "ra":
+            ra += amplitude * math.sin(angle)
+        else:
+            w += amplitude * math.sin(angle)
+    ra, dec, w = ra * DEG, dec * DEG, (w % 360) * DEG
+    pole = np.array([math.cos(dec) * math.cos(ra), math.cos(dec) * math.sin(ra), math.sin(dec)])
+    node = np.cross([0.0, 0.0, 1.0], pole)
+    node /= np.linalg.norm(node)
+    meridian = math.cos(w) * node + math.sin(w) * np.cross(pole, node)
+    return ecliptic(math.copysign(1.0, w1) * pole), ecliptic(meridian), abs(w1) * DEG / DAY
 
 
 def equatorial_mu(mu, entry, r):
@@ -1287,17 +1411,32 @@ def equatorial_mu(mu, entry, r):
             for n, j in enumerate(entry["zonal"], 2)))
 
 
-def body_entry(name, relativistic=False, pole=None):
-    """A body's entry of the Bodies section: relativistic or not, its zonal harmonics with their
-    radius if ZONAL_HARMONICS has them, and its spin axis (`pole`, else from SPIN_AXES turned into
-    the ecliptic of J2000), which the harmonics turn about and the inspector measures satellites'
-    inclinations from."""
+def body_entry(name, relativistic=False, pole=None, epoch=J2000_EPOCH):
+    """A body's entry of the Bodies section: relativistic or not, its zonal and tesseral harmonics
+    with their radius if ZONAL_HARMONICS and TESSERAL_HARMONICS have them, its moment of inertia
+    and its tides (MOMENTS_OF_INERTIA, TIDES), and its spin axis (`pole`, else IAU_ROTATION's at
+    `epoch`), which the harmonics turn about and the inspector measures satellites' inclinations
+    from, with the spin rate that its moment of inertia and its tides need and the prime meridian
+    that its tesseral harmonics' frame starts from."""
     entry = {"relativistic": True} if relativistic else {}
     if name in ZONAL_HARMONICS:
         radius, zonal = ZONAL_HARMONICS[name]
         entry.update(radius_m=radius * KM, zonal=zonal)
-    if pole is not None or name in SPIN_AXES:
-        entry["pole"] = list(pole) if pole is not None else icrf_to_ecliptic(*SPIN_AXES[name])
+    if name in TESSERAL_HARMONICS:
+        entry["tesseral"] = TESSERAL_HARMONICS[name]
+    if pole is not None:
+        entry["pole"] = list(pole)
+    elif name in IAU_ROTATION:
+        axis, meridian, spin_rate = rotation(name, epoch)
+        entry["pole"] = axis
+        if name in TESSERAL_HARMONICS:
+            entry["prime_meridian"] = meridian
+        if name in TESSERAL_HARMONICS or name in MOMENTS_OF_INERTIA or name in TIDES:
+            entry["spin_rate_rad_s"] = spin_rate
+        if name in MOMENTS_OF_INERTIA:
+            entry["moment_of_inertia"] = MOMENTS_OF_INERTIA[name]
+        if name in TIDES:
+            entry["love_number"], entry["time_lag_s"] = TIDES[name]
     return entry
 
 
@@ -1965,7 +2104,16 @@ def solar_system_at(states, barycentres, moons=True):
 # 36 s), where the leapfrog's at 12 s are Phobos' 174 km, Mimas' 125 and Io's 41: Mimas is then
 # 174 km from JPL, not 300, and Io 147, not 188. In the J2000 scenario at its 92 s step limit, the
 # leapfrog leaves Phobos 9,100 km off after a year, 1,056 at 31 s, as fast as the fourth order at
-# 92 s, which leaves 12 km.
+# 92 s, which leaves 12 km. Precessing poles cost a tenth more than oblateness alone (the torques
+# of the Earth's and Mars' harmonics and tides), Mars' tesseral harmonics (degrees 2 to 6) as much
+# as the seven bodies' zonal ones, the tides of the Earth and Mars a third of a step; all of them
+# together with relativity and oblateness 0.250 (the model's 0.263). With them, the Earth's pole
+# precesses by 1,002.5" in 50 years (the IAU's model 1,002.6"), ending 15" from its mean pole
+# (nutation, which it leaves out), Mars' within 0.1"; Phobos ends a year on 223 km from JPL (50 km
+# with the fourth-order integrator, whose step errors are smaller than the leapfrog's 174 km) and
+# Deimos 4 (840 without); in 50 years the tides move Phobos 1.8 degrees further round its orbit
+# (Jacobson's secular acceleration makes 1.6) and the Moon by 6 km. With all seven options,
+# Mercury ends 0.05 km from JPL, Venus 0.4, the Moon 41, Deimos 64 (the leapfrog's 218).
 SOLAR_SYSTEM_PHYSICS_OPTIONS = [
         RealismOption("relativity", "General relativity",
                 0.87, "From 1976: Mercury within 10 km of JPL after 50 years, not 12,900",
@@ -1974,23 +2122,31 @@ SOLAR_SYSTEM_PHYSICS_OPTIONS = [
                 0.25, "From 1976: the Moon 38 km from JPL after 50 years, not 204",
                 interval_speed=0.17),
         RealismOption("oblateness", "Oblateness",
-                0.46, "From 1976: Io 190 km from JPL a year on, not 586,000 km")]
+                0.46, "From 1976: Io 190 km from JPL a year on, not 586,000 km"),
+        RealismOption("precessing_poles", "Precessing poles",
+                0.90, "From 1976: the Earth's pole 15\" from the IAU's in 2026, not 1,003\""),
+        RealismOption("tesseral", "Tesseral harmonics",
+                0.45, "From 1976: Phobos 223 km from JPL a year on, not 5,750; Deimos 4"),
+        RealismOption("tides", "Tides",
+                0.76, "From 1976: Phobos 1.8° further round its orbit in 2026")]
 SOLAR_SYSTEM_OPTIONS = SOLAR_SYSTEM_PHYSICS_OPTIONS + [
         RealismOption("fourth_order", "Fourth-order steps",
                 0.34, "3x the step, as fast: Phobos 12 km off a year at 92 s, not 1,056")]
 SOLAR_SYSTEM_1976_OPTIONS = SOLAR_SYSTEM_PHYSICS_OPTIONS + [
         RealismOption("fourth_order", "Fourth-order steps",
-                0.34, "From 1976: Mimas 174 km from JPL a year on, not 300")]
+                0.34, "From 1976: Phobos 50 km from JPL a year on, not 223; Mimas 174")]
 SOLAR_SYSTEM_INTERVALS = [(1, ""),
         (4, "From 1976: Mercury 0.7 km from JPL after 50 years, as every step"),
         (16, "From 1976: Mercury 0.8 km from JPL after 50 years, 0.7 every step")]
 
 
-def solar_system_data():
-    """The Solar System's Bodies section: the Sun relativistic, the zonal harmonics of the Sun and
-    the planets that have them in ZONAL_HARMONICS, and the spin axes of those and Pluto, which the
-    inspector measures their satellites' inclinations from."""
-    return {name: body_entry(name, relativistic=name == "Sun") for name in SPIN_AXES}
+def solar_system_data(epoch):
+    """The Solar System's Bodies section at `epoch`: the Sun relativistic, the zonal harmonics of
+    the Sun and the planets that have them in ZONAL_HARMONICS, Mars' tesseral ones, the Earth's and
+    Mars' moments of inertia and tides, and the spin axes of those and Pluto (IAU_ROTATION), which
+    the inspector measures their satellites' inclinations from."""
+    return {name: body_entry(name, relativistic=name == "Sun", epoch=epoch)
+            for name in IAU_ROTATION}
 
 
 # The planets' and the Sun's colours (their moons are white)
@@ -2013,9 +2169,10 @@ def solar_system(rng, scale):
             "inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, "
             "Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, "
             "tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour "
-            "orbit. With relativity and oblateness (realism options), the Sun's general "
-            "relativity and the zonal harmonics of the Sun and the planets act too, as in "
-            "solar-system-1976, which is checked against JPL.", View(0.8 * a_jup, elevation=30),
+            "orbit. With the realism options, the Sun's general relativity, the zonal "
+            "harmonics of the Sun and the planets, Mars' tesseral ones, the tides of the Earth "
+            "and Mars and their precessing poles act too, as in solar-system-1976, which is "
+            "checked against JPL.", View(0.8 * a_jup, elevation=30),
             show_period=orbital_period(G * M_SUN, a_jup), show_seconds=30, pairs=pairs,
             trails=3, check_time=2 * orbital_period(G * M_SUN, a_jup),
             tips=["Right-drag around a planet to select it with its moons, press F to follow it "
@@ -2024,9 +2181,9 @@ def solar_system(rng, scale):
                     "(timestep_max_s) is set by Phobos.",
                     "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
                     "left-drag turns the view, T looks down on the ecliptic."],
-            styles=PLANET_STYLES, body_data=solar_system_data(),
+            styles=PLANET_STYLES, body_data=solar_system_data(J2000_EPOCH),
             realism_options=SOLAR_SYSTEM_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
-            epoch="2000-01-01T12:00:00",
+            epoch=J2000_EPOCH,
             # Without their planets' oblateness to hold them to the equators, Miranda's orbit
             # precesses about the plane of Uranus' other moons, 4.4 degrees from its own, and
             # Proteus' about Triton's, 22 degrees from its own: they tilt by degrees in decades
@@ -2046,6 +2203,22 @@ def horizons_states(states, barycentres=None):
     return out
 
 
+def pole_check(epoch, allowed):
+    """--verify check (a realism check) of the poles that precessed: each body of `allowed`, body
+    -> the angle allowed ["], has its pole (in the Bodies section that the simulator wrote) within
+    that angle of IAU_ROTATION's at `epoch` (TDB, "YYYY-MM-DDTHH:MM:SS"), the IAU's mean poles,
+    without nutations."""
+    def check(init, state, time, body_data):
+        angles = {body: math.acos(min(1.0, unit_pole(body_data[body]) @ np.array(
+                rotation(body, epoch)[0]))) / DEG * 3600 for body in allowed}
+        failed = [body for body, arcseconds in allowed.items() if not angles[body] < arcseconds]
+        return [(not failed, f"the poles from the IAU's of {epoch[:10]} (arcseconds, allowed): "
+                + ", ".join(f"{body} {angles[body]:.3g}{' FAILED' if body in failed else ''} "
+                        f"({arcseconds:g})" for body, arcseconds in allowed.items()))]
+
+    return check
+
+
 def horizons_check(label, states, when, allowed, barycentres=None):
     """--verify check (a realism check: (initial, state, time) -> results) against JPL Horizons'
     `states` `when` [s] after the start (the state at that time only): each body of `allowed`,
@@ -2053,7 +2226,7 @@ def horizons_check(label, states, when, allowed, barycentres=None):
     where JPL has it relative to that body."""
     jpl = horizons_states(states, barycentres)
 
-    def check(init, state, time):
+    def check(init, state, time, body_data):
         if abs(time - when) > 1e-6 * when:
             return [(False, f"{label}: needs the state after {fmt_time(when)}, not "
                     f"{fmt_time(time)}")]
@@ -2068,13 +2241,14 @@ def horizons_check(label, states, when, allowed, barycentres=None):
     return check
 
 
-# solar-system-1976's 50 years, 1976-10-23 to 2026-10-23, and first year
+# solar-system-1976's start, its 50 years, 1976-10-23 to 2026-10-23, and first year
+EPOCH_1976 = "1976-10-23T00:00:00"
 FIFTY_YEARS = 18_262 * DAY
 FIRST_YEAR = 365 * DAY
 
 
 @scenario("solar-system-1976", "systems",
-        "The Solar System of 1976 run to 2026 with general relativity and oblate planets")
+        "The Solar System of 1976 run to 2026 with relativity, oblate planets and tides")
 def solar_system_1976(rng, scale):
     bodies, pairs = solar_system_at(HORIZONS_1976, BARYCENTRES_1976)
     a_jup = next(p.a for p in pairs if p.secondary == "Jupiter")
@@ -2087,8 +2261,11 @@ def solar_system_1976(rng, scale):
     # moved Jupiter from 13 km to 6, Saturn from 30 to 2 and Uranus from 7 to 70). After a year the
     # moons' are 1.5-3 times theirs: those of the research's reference integrator with the Sun's 1PN
     # term and the planets' J2 and J4, but Mimas', Enceladus' and Tethys', which J6 brings down
-    # (from 490, 140 and 150 km). Phobos (5,750 km, 35 degrees round its orbit) needs Mars' tesseral
-    # harmonics and its tides, Titania's (1,940 km) and Deimos' (840 km) are the research's too.
+    # (from 490, 140 and 150 km), and Triton's, which the 1976 pole of Neptune's IAU model (0.11
+    # degrees from J2000's) brought from 16 km to 10. Phobos (5,750 km, 35 degrees round its orbit)
+    # and Deimos (840 km) need Mars' tesseral harmonics: with them 223 and 4 km (Phobos' leapfrog
+    # step error is 174 km), checked apart. Titania's (1,940 km) is the research's too. The poles
+    # that precess end within 15" (the Earth's: nutation) and 0.1" of the IAU's.
     planets = {"Mercury": 3, "Venus": 4, "Earth": 4, "Mars": 30, "Jupiter": 30, "Saturn": 60,
             "Uranus": 150, "Neptune": 300, "Pluto": 400}
     moons = {"Moon": 10, "Phobos": 10_000, "Deimos": 1500, "Io": 300, "Europa": 50,
@@ -2100,34 +2277,43 @@ def solar_system_1976(rng, scale):
     return Scenario(bodies, "The Solar System of 1976-10-23 from JPL Horizons' positions and "
             "velocities, the same 44 bodies as the J2000 one, run for 50 years to 2026-10-23 "
             "with the realism options on: the Sun's general relativity, the zonal harmonics "
-            "of the Sun, the Earth, Mars and the giant planets, and 12-second steps. Where does "
-            "it land? The planets end within kilometres of where JPL's ephemeris puts them "
+            "of the Sun, the Earth, Mars and the giant planets, Mars' tesseral harmonics, the "
+            "tides of the Earth and Mars and their precessing poles, and 12-second steps. Where "
+            "does it land? The planets end within kilometres of where JPL's ephemeris puts them "
             "today (Newtonian point masses miss Mercury by 12,900 km), the Moon within 210 km, "
             "Pluto within 200 (the moons' phases, which arithmetic noise steers, move it "
-            "round its barycentre).", View(0.8 * a_jup, elevation=30),
+            "round its barycentre), and the Earth's pole, which precesses by 0.28 degrees, "
+            "within 15 arcseconds of where it points today.", View(0.8 * a_jup, elevation=30),
             show_period=FIFTY_YEARS, show_seconds=60, dt_max=12.0,
             dt_max_reason="the JPL accuracy (50 years in whole steps)", pairs=pairs, trails=3,
             check_time=FIFTY_YEARS, end_time=FIFTY_YEARS, early_time=FIRST_YEAR,
-            tips=["It runs for about 4 minutes to 2026-10-23 00:00 TDB (the stats panel shows the "
+            tips=["It runs for about 7 minutes to 2026-10-23 00:00 TDB (the stats panel shows the "
                     "date), then stops, closing the window, and writes its final state to "
                     "output.csv. Speeding it up (Right arrow) costs accuracy, and it then stops "
                     "later.",
                     "The scenario generator's --verify compares the end with JPL Horizons' "
-                    "states of 2026-10-23, and the moons after a year with those of 1977.",
+                    "states of 2026-10-23, and the moons after a year with those of 1977; "
+                    "output.bodies.json has the poles that precessed.",
                     "Right-drag around a planet to select it with its moons, F to follow it, C to "
                     "centre it, then zoom in."],
-            styles=PLANET_STYLES, body_data=solar_system_data(), realism=SOLAR_SYSTEM_PHYSICS,
+            styles=PLANET_STYLES, body_data=solar_system_data(EPOCH_1976),
+            realism=SOLAR_SYSTEM_1976_REALISM,
             realism_options=SOLAR_SYSTEM_1976_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
-            epoch="1976-10-23T00:00:00",
+            epoch=EPOCH_1976,
             precessing=("Miranda", "Proteus"),
             realism_checks=[(SOLAR_SYSTEM_PHYSICS, horizons_check("the planets' heliocentric "
                     "positions in 2026", HORIZONS_2026, FIFTY_YEARS,
                     {name: ("Sun", km) for name, km in planets.items()}, BARYCENTRES_2026)),
                     (SOLAR_SYSTEM_PHYSICS, horizons_check("the Moon's position around the Earth "
-                            "in 2026", HORIZONS_2026, FIFTY_YEARS, {"Moon": ("Earth", 400)}))],
+                            "in 2026", HORIZONS_2026, FIFTY_YEARS, {"Moon": ("Earth", 400)})),
+                    (("oblateness", "precessing_poles"), pole_check("2026-10-23T00:00:00",
+                            {"Earth": 40, "Mars": 2}))],
             realism_early_checks=[(SOLAR_SYSTEM_PHYSICS, horizons_check("the moons' positions "
                     "around their planets in 1977", HORIZONS_1977, FIRST_YEAR,
-                    {name: (primary[name], km) for name, km in moons.items()}))])
+                    {name: (primary[name], km) for name, km in moons.items()})),
+                    (("oblateness", "tesseral"), horizons_check("Mars' moons' positions around "
+                            "it in 1977, in its tesseral field", HORIZONS_1977, FIRST_YEAR,
+                            {"Phobos": ("Mars", 500), "Deimos": ("Mars", 15)}))])
 
 
 @scenario("sgr-a-star", "systems",
@@ -2346,7 +2532,7 @@ def precession_check(body, center, allowed=0.03):
     vector's, about its orbit's pole) per orbit, within `allowed` of general relativity's 6 pi G
     (m1 + m2) / (c^2 a (1 - e^2)) from its initial elements. Compared at the same phase, after
     whole orbits, it leaves out the term's oscillations along the orbit."""
-    def check(init, final, duration):
+    def check(init, final, duration, body_data):
         e0, h0, mu = relative_orbit(init, body, center)
         e1, _, _ = relative_orbit(final, body, center)
         e = np.linalg.norm(e0)
@@ -2383,7 +2569,7 @@ def nodal_regression_check(body, center, entry, allowed=0.01):
         return math.sqrt(mu / r ** 3 * (1 - sum((n + 1) * t for n, t in terms))), math.sqrt(
                 mu / r ** 3 * (1 - sum((n + 1) ** 2 * t for n, t in terms)))
 
-    def check(init, final, duration):
+    def check(init, final, duration, body_data):
         def node(b):
             h = relative_orbit(b, body, center)[1]
             return math.atan2(h @ x, -(h @ y))
@@ -3633,32 +3819,50 @@ def angular_momentum(b, relativistic=(), all_pairs=False):
 def acting_realism(sc):
     """The realism options that act in the scenario: on in its config with the option they refine
     (REALISM_NEEDS), and with bodies to act through (relativistic ones, or between all pairs any
-    with a mass; oblate ones), as the simulator builds its extra forces; the integrator always."""
+    with a mass; oblate ones; ones with tesseral harmonics; tidal ones; for precessing poles,
+    oblate ones with a moment of inertia), as the simulator builds its extra forces; the integrator
+    always."""
     massive = bool((sc.bodies.mass > 0).any())
     all_pairs = {"relativity", "all_pairs_relativity"} <= set(sc.realism) and massive
+    has = {"relativity": lambda e: e.get("relativistic", False),
+            "oblateness": lambda e: any(e.get("zonal", [])),
+            "precessing_poles": lambda e: any(e.get("zonal", [])) and "moment_of_inertia" in e,
+            "tesseral": lambda e: any(c or s for orders in e.get("tesseral", [])
+                    for c, s in orders),
+            "tides": lambda e: e.get("love_number", 0.0) > 0}
 
     def acts(option):
         if option in INTEGRATOR_OPTIONS:
             return True
         if option == "all_pairs_relativity":
             return all_pairs
-        has = (lambda e: e.get("relativistic", False)) if option == "relativity" else (
-                lambda e: any(e.get("zonal", [])))
+        if option in REALISM_NEEDS and REALISM_NEEDS[option] not in sc.realism:
+            return False
         return (option == "relativity" and all_pairs) or any(
-                has(entry) for entry in sc.body_data.values())
+                has[option](entry) for entry in sc.body_data.values())
     return {option for option in sc.realism if acts(option)}
 
 
 def extra_sources(sc, b, acting):
-    """The indices in `b` of the relativistic bodies and of the oblate bodies whose extra forces
-    act (with a mass, as the simulator's sources): no relativistic ones between all pairs, which
-    replaces their terms."""
+    """The indices in `b` of the relativistic bodies, of the oblate bodies whose extra forces act
+    (with a mass, as the simulator's sources) and of those of them whose spins take their torques
+    (precessing poles): no relativistic ones between all pairs, which replaces their terms."""
     def sources(option, has):
         return [b.index(i) for i, e in sc.body_data.items() if option in acting and has(e)
                 and i in b.ids and b.mass[b.index(i)] > 0]
     relativistic = [] if "all_pairs_relativity" in acting else sources(
             "relativity", lambda e: e.get("relativistic", False))
-    return relativistic, sources("oblateness", lambda e: any(e.get("zonal", [])))
+    oblate = sources("oblateness", lambda e: any(e.get("zonal", [])))
+    spinning = sources("precessing_poles",
+            lambda e: any(e.get("zonal", [])) and "moment_of_inertia" in e)
+    return relativistic, oblate, spinning
+
+
+def spin_momentum(b, k, entry):
+    """The angular momentum of body k's spin [kg m^2/s]: its moment of inertia C = c M R^2 times
+    its spin rate, along its pole."""
+    moment = entry["moment_of_inertia"] * b.mass[k] * entry["radius_m"] ** 2
+    return moment * entry["spin_rate_rad_s"] * unit_pole(entry)
 
 
 def unit_pole(entry):
@@ -3752,30 +3956,32 @@ def zonal_terms(b, k, entry):
     return energy, torque
 
 
-def extra_energy(sc, b, acting):
-    """The energy terms of the extra forces that act: the oblate bodies' zonal potential and the
-    relativistic bodies' 1PN terms, or those between all pairs [J]."""
-    relativistic, oblate = extra_sources(sc, b, acting)
+def extra_energy(sc, b, acting, body_data):
+    """The energy terms of the extra forces that act: the oblate bodies' zonal potential about
+    their poles in `body_data` (the Bodies section of the state `b`), and the relativistic bodies'
+    1PN terms, or those between all pairs [J]. The tesseral harmonics turn with their bodies, which
+    trade energy with the orbits, and tides dissipate it, by far less than the tolerance."""
+    relativistic, oblate, _ = extra_sources(sc, b, acting)
     all_pairs = all_pairs_relativistic_terms(b)[0] if "all_pairs_relativity" in acting else 0.0
     return all_pairs + sum(relativistic_terms(b, k)[0] for k in relativistic) + sum(
-            zonal_terms(b, k, sc.body_data[b.ids[k]])[0] for k in oblate)
+            zonal_terms(b, k, body_data[b.ids[k]])[0] for k in oblate)
 
 
-def laplace_pole(sc, b, bp, oblate):
-    """The pole of the plane that the orbit of a BoundPair's secondary precesses about, in state
-    `b`, for --verify's inclination check. If its primary is oblate (in `oblate`, ids) and itself
-    orbits a primary, the classical Laplace plane (Tremaine et al. 2009): the primary's J2 and its
-    satellites inside the orbit, as rings in its equator, turn the orbit about its pole, and its
-    own primary's tide about the normal of its orbit, with rates 2 (r_L / a)^5 apart, r_L^5 = J2
-    R^2 a_p^3 (1 - e_p^2)^(3/2) m_p / m_*. The plane's pole lies between, at phi from the
-    primary's, tan 2 phi = sin 2 eps / (cos 2 eps + 2 (r_L / a)^5), eps the angle between them: the
-    equator for close satellites, the primary's orbital plane for far ones. Otherwise the x-y
-    plane's (+z)."""
+def laplace_pole(sc, b, bp, oblate, body_data):
+    """The pole of the plane that the orbit of a BoundPair's secondary precesses about, in state `b`
+    with its Bodies section, for --verify's inclination check. If its primary is oblate (in
+    `oblate`, ids) and itself orbits a primary, the classical Laplace plane (Tremaine et al. 2009):
+    the primary's J2 and its satellites inside the orbit, as rings in its equator, turn the orbit
+    about its pole, and its own primary's tide about the normal of its orbit, with rates 2 (r_L /
+    a)^5 apart, r_L^5 = J2 R^2 a_p^3 (1 - e_p^2)^(3/2) m_p / m_*. The plane's pole lies between, at
+    phi from the primary's, tan 2 phi = sin 2 eps / (cos 2 eps + 2 (r_L / a)^5), eps the angle
+    between them: the equator for close satellites, the primary's orbital plane for far ones.
+    Otherwise the x-y plane's (+z)."""
     z = np.array([0.0, 0.0, 1.0])
     orbit = next((q for q in sc.pairs if q.secondary == bp.primary), None)
     if bp.primary not in oblate or orbit is None:
         return z
-    entry = sc.body_data[bp.primary]
+    entry = body_data[bp.primary]
     pole = unit_pole(entry)
     inner = [i for i in (bp.inner or (bp.primary,)) if i != bp.primary]
     m_inner = sum(b.mass[b.index(i)] for i in (bp.inner or (bp.primary,)))
@@ -3819,12 +4025,15 @@ def verify(sc, p, cfg, csv_path, simulator, duration=None):
     print(f"  verify: {iterations:,} iterations of {fmt_time(dt)} = {fmt_time(iterations * dt)} "
             f"simulated, ~{fmt_time(iterations / p.ips)} of wall time on the reference machine")
     with tempfile.TemporaryDirectory(prefix="scenario-verify-") as tmp:
-        def simulate(infile, steps, outfile):
+        # From the bodies and their Bodies section, to their state and that section's then (the
+        # simulator's .bodies.json: the frames turned, the poles precessed)
+        def simulate(infile, body_data, steps, outfile):
             test_cfg = json.loads(json.dumps(cfg))
             test_cfg["IO"].update(universe_infile=str(infile),
                     universe_outfile=str(Path(tmp) / outfile), echo_config=False)
             test_cfg["Simulation"].update(iterations=steps, timestep=dt)
             test_cfg["Graphics"]["enabled"] = False  # headless
+            test_cfg["Bodies"] = body_data
             cfg_path = Path(tmp) / "config.json"
             cfg_path.write_text(json.dumps(test_cfg, indent=4))
             run = subprocess.run([str(simulator), str(cfg_path), "--verbosity", "INFO"],
@@ -3833,37 +4042,45 @@ def verify(sc, p, cfg, csv_path, simulator, duration=None):
             if run.returncode != 0 or not out_path.exists():
                 print(run.stdout[-2000:], run.stderr[-2000:])
                 raise RuntimeError(f"simulator failed (exit code {run.returncode})")
-            return out_path
+            bodies_path = out_path.with_suffix(".bodies.json")
+            return out_path, (json.loads(bodies_path.read_text()) if bodies_path.exists()
+                    else body_data)
 
         t0 = time.time()
-        state, midway = csv_path.resolve(), None
+        state, body_data, midway = csv_path.resolve(), cfg["Bodies"], None
         if early:
-            state = simulate(state, early, "early.csv")
-            midway = (early * dt, read_csv(state))
-        final = midway[1] if early == iterations else read_csv(simulate(state, iterations - early,
-                "out.csv"))
+            state, body_data = simulate(state, body_data, early, "early.csv")
+            midway = (early * dt, read_csv(state), body_data)
+        if early == iterations:
+            final = midway[1]
+        else:
+            out_path, body_data = simulate(state, body_data, iterations - early, "out.csv")
+            final = read_csv(out_path)
         wall = time.time() - t0
     print(f"  verify: simulator finished in {wall:.1f} s ({iterations / wall:,.0f} it/s incl. "
             f"startup)")
-    return compare(sc, final, p, iterations * dt, midway)
+    return compare(sc, final, p, iterations * dt, midway, body_data)
 
 
-def compare(sc, final, p, duration, midway=None):
+def compare(sc, final, p, duration, midway=None, final_data=None):
     """Scenario health checks between the initial conditions and the simulator's output after
-    `duration` [s], and the early check on the state `midway` (its time and bodies), with what the
-    realism options that act add to what is conserved."""
+    `duration` [s] with its Bodies section then (`final_data`, the config's by default), and the
+    early check on the state `midway` (its time, bodies and Bodies section), with what the realism
+    options that act add to what is conserved."""
     init = sc.bodies
+    final_data = final_data if final_data is not None else sc.body_data
     ok = True
     if not np.isfinite(final.pos).all() or not np.isfinite(final.vel).all():
         print("  FAIL: non-finite positions/velocities")
         return False
     acting = acting_realism(sc)
-    relativistic, oblate = extra_sources(sc, init, acting)
+    relativistic, oblate, spinning = extra_sources(sc, init, acting)
     oblate_ids = [init.ids[k] for k in oblate]
+    spinning_ids = [init.ids[k] for k in spinning]
     eps = sc.softening
     if len(init) <= 20_000:
-        e0 = total_energy(init, eps) + extra_energy(sc, init, acting)
-        e1 = total_energy(final, eps) + extra_energy(sc, final, acting)
+        e0 = total_energy(init, eps) + extra_energy(sc, init, acting, sc.body_data)
+        e1 = total_energy(final, eps) + extra_energy(sc, final, acting, final_data)
         drift = abs(e1 / e0 - 1)
         tol = 1e-3 if p.algorithm == ALL_PAIRS else 1e-2
         terms = [term for option, term in (("oblateness", "the zonal harmonics' potential"),
@@ -3879,21 +4096,35 @@ def compare(sc, final, p, duration, midway=None):
         print(f"  info: 10/50/90% mass radii{label} " + ", ".join(
                 f"{fmt_dist(a)} -> {fmt_dist(b)}" for a, b in zip(r0, r1)))
     # Exact for All Pairs (pairwise central forces), up to the force errors for the trees, and the
-    # 1PN terms to first order. The oblate bodies' fixed poles don't take up the torques of their
-    # zonal harmonics: a single body's conserve the component along its pole, several bodies' are
-    # allowed what their torques could change in the run.
+    # 1PN terms to first order, with the spins of the bodies whose poles precess. The other oblate
+    # bodies' fixed poles don't take up the torques of their zonal harmonics: a single body's
+    # conserve the component along its pole, several bodies' are allowed what their torques could
+    # change in the run.
     all_pairs = "all_pairs_relativity" in acting
     l0, scale = angular_momentum(init, relativistic, all_pairs)
     l1, _ = angular_momentum(final, [final.index(init.ids[k]) for k in relativistic], all_pairs)
+    l0 = l0 + sum((spin_momentum(init, k, sc.body_data[init.ids[k]]) for k in spinning),
+            np.zeros(3))
+    l1 = l1 + sum((spin_momentum(final, final.index(i), final_data[i]) for i in spinning_ids),
+            np.zeros(3))
+    if spinning:
+        turned = [math.acos(min(1.0, unit_pole(sc.body_data[i]) @ unit_pole(final_data[i])))
+                for i in spinning_ids]
+        print(f"  info: the poles of {' and '.join(spinning_ids)} precessed by " + ", ".join(
+                f'{t / DEG * 3600:.4g}"' for t in turned))
+    all_oblate_ids = oblate_ids
+    oblate_ids = [i for i in oblate_ids if i not in spinning_ids]  # whose fixed poles don't turn
     tol = 1e-9 if p.algorithm == ALL_PAIRS else 1e-3
     allowed, why = tol, ""
     if relativistic:
         second_order = sum(relativistic_allowance(init, k, duration) for k in relativistic) / scale
         allowed += second_order
         why += f" + {second_order:.2g} for the 1PN terms' second order"
-    terms = " (with the 1PN terms)" if relativistic or all_pairs else ""
+    terms = [term for term, with_it in (("the 1PN terms", relativistic or all_pairs),
+            ("the spins", spinning)) if with_it]
+    terms = f" (with {' and '.join(terms)})" if terms else ""
     change = float(np.linalg.norm(l1 - l0)) / scale
-    if len(oblate) == 1:
+    if len(oblate_ids) == 1:
         pole = unit_pole(sc.body_data[oblate_ids[0]])
         along = abs(float((l1 - l0) @ pole)) / scale
         print(f"  {'ok' if along < allowed else 'FAIL'}: angular momentum{terms} along "
@@ -3902,7 +4133,7 @@ def compare(sc, final, p, duration, midway=None):
                 f"the torques of its zonal harmonics")
         ok &= along < allowed
     else:
-        if oblate:
+        if oblate_ids:
             torque = sum(max(np.linalg.norm(zonal_terms(b, b.index(i), sc.body_data[i])[1])
                     for b in (init, final)) for i in oblate_ids)
             allowed += duration * torque / scale
@@ -3915,7 +4146,8 @@ def compare(sc, final, p, duration, midway=None):
     worst, worst_tilt, failed, tilted, laplace = 0.0, 0.0, [], [], False
     unchecked = [] if "oblateness" in acting else list(sc.precessing)
     for bp in sc.pairs:
-        poles = [laplace_pole(sc, b, bp, oblate_ids) for b in (init, final)]
+        poles = [laplace_pole(sc, b, bp, all_oblate_ids, data)
+                for b, data in ((init, sc.body_data), (final, final_data))]
         laplace |= poles[0][2] != 1.0
         a0, _, i0 = pair_elements(init, bp, poles[0])
         a1, _, i1 = pair_elements(final, bp, poles[1])
@@ -3941,7 +4173,7 @@ def compare(sc, final, p, duration, midway=None):
                 f"{unchecked})")
     ok &= not failed and not tilted
 
-    def run_checks(check, realism_checks, state, time, when=""):
+    def run_checks(check, realism_checks, state, time, body_data, when=""):
         passed_all = True
         for passed, message in check(init, state) if check else []:
             print(f"  {'ok' if passed else 'FAIL'}: {when}{message}")
@@ -3951,14 +4183,14 @@ def compare(sc, final, p, duration, midway=None):
                 print(f"  skipped: {when}a check of {' and '.join(options)}, which "
                         f"{'do' if len(options) > 1 else 'does'} not act")
                 continue
-            for passed, message in realism_check(init, state, time):
+            for passed, message in realism_check(init, state, time, body_data):
                 print(f"  {'ok' if passed else 'FAIL'}: {when}{message}")
                 passed_all &= passed
         return passed_all
     if midway:
         ok &= run_checks(sc.early_check, sc.realism_early_checks, midway[1], midway[0],
-                f"after {fmt_time(midway[0])}, ")
-    ok &= run_checks(sc.check, sc.realism_checks, final, duration)
+                midway[2], f"after {fmt_time(midway[0])}, ")
+    ok &= run_checks(sc.check, sc.realism_checks, final, duration, final_data)
     return ok
 
 

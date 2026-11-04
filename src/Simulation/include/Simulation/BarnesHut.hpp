@@ -75,7 +75,8 @@ private:
     std::vector<Interactions> interactions;  // per thread
     // The extra forces' accelerations of the bodies (by index in `bodies`), and reactions on their
     // sources per thread, if any
-    std::vector<sf::Vector3<double>> extra_acc, extra_reactions;
+    std::vector<sf::Vector3<double>> extra_acc;
+    std::vector<ExtraForces::Reaction> extra_reactions;
 
     StopWatch sw_extra{StopWatch::State::PAUSED};
     StopWatch sw_sort{StopWatch::State::PAUSED};

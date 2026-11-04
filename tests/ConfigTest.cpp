@@ -34,6 +34,7 @@ json valid_config() {
             "softening_length_m": 1000,
             "threads": 4,
             "realism": {"relativity": true, "all_pairs_relativity": false, "oblateness": false,
+                    "precessing_poles": false, "tesseral": false, "tides": false,
                     "fourth_order": false, "extra_force_interval": 8}
         },
         "Graphics": {
@@ -68,7 +69,10 @@ json valid_config() {
         "Bodies": {
             "Sun": {"radius_m": 695700000.0, "relativistic": true},
             "Jupiter": {"radius_m": 71492000.0, "zonal": [0.0146965, 0.0, -0.0005866],
-                    "pole": [3.0, 0.0, 4.0]},
+                    "tesseral": [[[1e-8, -2e-8], [3e-8, 4e-8]], [[0, 0], [5e-9, 0], [0, -6e-9]]],
+                    "pole": [3.0, 0.0, 4.0], "prime_meridian": [1.0, 2.0, 0.0],
+                    "spin_rate_rad_s": 1.76e-4, "moment_of_inertia": 0.254,
+                    "love_number": 0.565, "time_lag_s": 1.5},
             "Io": {}
         }
     })");
@@ -154,8 +158,19 @@ void test_body_data(const fs::path& dir) {
     CHECK(jupiter.radius_m == 71492000.0 && !jupiter.relativistic);
     CHECK(jupiter.zonal == std::vector<double>({0.0146965, 0.0, -0.0005866}));
     CHECK(jupiter.pole && (*jupiter.pole - sf::Vector3<double>(0.6, 0.0, 0.8)).length() < 1e-15);
+    const auto tesseral = std::vector<std::vector<std::array<double, 2>>>{
+            {{1e-8, -2e-8}, {3e-8, 4e-8}}, {{0.0, 0.0}, {5e-9, 0.0}, {0.0, -6e-9}}};
+    CHECK(jupiter.tesseral == tesseral);
+    // The prime meridian made normal to the pole, then a unit vector
+    CHECK(jupiter.prime_meridian
+            && (*jupiter.prime_meridian - sf::Vector3<double>(0.64, 2.0, -0.48) / std::sqrt(4.64))
+                               .length() < 1e-15);
+    CHECK(jupiter.spin_rate_rad_s == 1.76e-4 && jupiter.moment_of_inertia == 0.254);
+    CHECK(jupiter.love_number == 0.565 && jupiter.time_lag_s == 1.5);
     const Config::BodyData& io = cfg.body_data.at("Io");
     CHECK(!io.radius_m && !io.relativistic && io.zonal.empty() && !io.pole);
+    CHECK(io.tesseral.empty() && !io.prime_meridian && !io.spin_rate_rad_s);
+    CHECK(!io.moment_of_inertia && !io.love_number && !io.time_lag_s);
     CHECK(parse(dir, with("/Bodies", json::object())).body_data.empty());
 
     // J2 to J8, a coefficient just below 1, and poles whose lengths would overflow or underflow
@@ -173,6 +188,26 @@ void test_body_data(const fs::path& dir) {
     std::ofstream(dir / "bodies.json") << valid_config().dump(4);
     const auto read = Config::read_body_data(dir / "bodies.json");
     CHECK(read.size() == 3 && read.at("Sun").relativistic && read.at("Jupiter").pole);
+    // Written as a config's Bodies section, which reads back exactly, but for the directions,
+    // which their validation may round again
+    Config::write_body_data(dir / "written.json", cfg.body_data);
+    json rewritten = valid_config();
+    rewritten["Bodies"] = json::parse(std::ifstream(dir / "written.json"));
+    const Config reread = parse(dir, rewritten);
+    CHECK(reread.body_data.size() == 3);
+    for (const auto& [id, data] : cfg.body_data) {
+        const Config::BodyData& again = reread.body_data.at(id);
+        CHECK(again.radius_m == data.radius_m && again.relativistic == data.relativistic);
+        CHECK(again.zonal == data.zonal && again.tesseral == data.tesseral);
+        const auto near = [](const auto& a, const auto& b) {
+            return a.has_value() == b.has_value() && (!a || (*a - *b).length() < 1e-15);
+        };
+        CHECK(near(again.pole, data.pole) && near(again.prime_meridian, data.prime_meridian));
+        CHECK(again.spin_rate_rad_s == data.spin_rate_rad_s);
+        CHECK(again.moment_of_inertia == data.moment_of_inertia);
+        CHECK(again.love_number == data.love_number && again.time_lag_s == data.time_lag_s);
+    }
+    CHECK(json::parse(std::ifstream(dir / "written.json")).at("Io") == json::object());
     json invalid = with("/Bodies/Sun/radius_m", -1.0);
     invalid.erase("Graphics");  // which isn't read
     std::ofstream(dir / "bodies.json") << invalid.dump(4);
@@ -219,7 +254,8 @@ void test_algorithm_case(const fs::path& dir) {
 // them, or an interval without an extra force, are only warned about
 void test_realism(const fs::path& dir) {
     json j = with("/Simulation/realism", {{"relativity", false}, {"all_pairs_relativity", false},
-            {"oblateness", true}, {"fourth_order", false}, {"extra_force_interval", 1}});
+            {"oblateness", true}, {"precessing_poles", false}, {"tesseral", false},
+            {"tides", false}, {"fourth_order", false}, {"extra_force_interval", 1}});
     const Config::Simulation::Realism realism = parse(dir, j).sim.realism;
     CHECK(!realism.relativity && realism.oblateness && realism.extra_force_interval == 1);
     j["Bodies"] = json::object();
@@ -227,7 +263,8 @@ void test_realism(const fs::path& dir) {
     j["Simulation"]["realism"]["relativity"] = true;
     CHECK(parse(dir, j).sim.realism.relativity);
     j["Simulation"]["realism"] = {{"relativity", false}, {"all_pairs_relativity", false},
-            {"oblateness", false}, {"fourth_order", true}, {"extra_force_interval", 1000}};
+            {"oblateness", false}, {"precessing_poles", false}, {"tesseral", false},
+            {"tides", false}, {"fourth_order", true}, {"extra_force_interval", 1000}};
     CHECK(parse(dir, j).sim.realism.extra_force_interval == 1000);
     CHECK(parse(dir, j).sim.realism.fourth_order);
     // Between all pairs, with or without relativity (which it refines), on All Pairs only
@@ -239,6 +276,22 @@ void test_realism(const fs::path& dir) {
     CHECK_THROWS(parse(dir, j));
     j["Simulation"]["realism"]["all_pairs_relativity"] = false;
     CHECK(parse(dir, j).sim.realism.relativity);
+    // Precessing poles (with or without oblateness, which they refine), tesseral harmonics and
+    // tides on the CPU algorithms only
+    for (const char* name : {"precessing_poles", "tesseral", "tides"}) {
+        for (const char* algorithm : {"All Pairs", "Barnes-Hut"}) {
+            j["Simulation"]["algorithm"] = algorithm;
+            j["Simulation"]["realism"][name] = true;
+            CHECK(parse(dir, j).sim.realism.*Config::Simulation::Realism::option(name)->on);
+        }
+        j["Simulation"]["algorithm"] = "Barnes-Hut GPU";
+        CHECK_THROWS(parse(dir, j));
+        j["Simulation"]["realism"][name] = false;
+#ifdef NBODY_CUDA
+        CHECK(!(parse(dir, j).sim.realism.*Config::Simulation::Realism::option(name)->on));
+#endif
+    }
+    j["Simulation"]["algorithm"] = "All Pairs";
     // Harmonics that are all 0 make no body oblate
     j = with("/Bodies/Jupiter/zonal", std::vector<double>{0.0, 0.0});
     j["Simulation"]["realism"]["oblateness"] = true;
@@ -251,8 +304,9 @@ void test_realism_overrides(const fs::path& dir) {
     // The options' names are the config's keys
     for (const auto& [name, on, needs, extra_force] : Realism::OPTIONS) {
         json j = with("/Simulation/realism", {{"relativity", false},
-                {"all_pairs_relativity", false}, {"oblateness", false}, {"fourth_order", false},
-                {"extra_force_interval", 1}});
+                {"all_pairs_relativity", false}, {"oblateness", false},
+                {"precessing_poles", false}, {"tesseral", false}, {"tides", false},
+                {"fourth_order", false}, {"extra_force_interval", 1}});
         j["Simulation"]["realism"][std::string(name)] = true;
         CHECK(parse(dir, j).sim.realism.*on);
         CHECK(parse(dir, j).sim.realism.options_on() == name);
@@ -263,7 +317,7 @@ void test_realism_overrides(const fs::path& dir) {
         j["Simulation"]["realism"][std::string(needs.empty() ? name : needs)] = true;
         CHECK(parse(dir, j).sim.realism.acts(*Realism::option(name)));
     }
-    CHECK(!Realism::option("tides") && !Realism::option("") && !Realism::option("Relativity"));
+    CHECK(!Realism::option("tide") && !Realism::option("") && !Realism::option("Relativity"));
 
     // Each option and the interval alone, the others as the config has them
     const Realism own = parse(dir, valid_config()).sim.realism;
@@ -283,7 +337,8 @@ void test_realism_overrides(const fs::path& dir) {
     using Overrides = Config::RealismOverrides;
     using Options = std::map<std::string, bool>;
     const Options none{{"all_pairs_relativity", false}, {"fourth_order", false},
-            {"oblateness", false}, {"relativity", false}};
+            {"oblateness", false}, {"precessing_poles", false}, {"relativity", false},
+            {"tesseral", false}, {"tides", false}};
     const auto with_on = [&none](const std::vector<std::string>& names) {
         Options options = none;
         for (const std::string& name : names) {
@@ -298,6 +353,10 @@ void test_realism_overrides(const fs::path& dir) {
     CHECK(Overrides::options_from_list(" relativity , oblateness")
             == with_on({"oblateness", "relativity"}));
     CHECK(Overrides::options_from_list("tides,relativity") == with_on({"relativity", "tides"}));
+    // Names that aren't options are kept, for the validation to refuse
+    Options unknown = with_on({"relativity"});
+    unknown["tide"] = true;
+    CHECK(Overrides::options_from_list("tide,relativity") == unknown);
     CHECK(Overrides::options_from_list("fourth_order,relativity,all_pairs_relativity")
             == with_on({"all_pairs_relativity", "fourth_order", "relativity"}));
     realism = parse(dir, valid_config(), {.options = Overrides::options_from_list("oblateness"),
@@ -308,7 +367,8 @@ void test_realism_overrides(const fs::path& dir) {
 
     // Bench's parser
     Realism bench{.relativity = true, .all_pairs_relativity = false, .oblateness = true,
-            .fourth_order = true, .extra_force_interval = 4};
+            .precessing_poles = false, .tesseral = false, .tides = false, .fourth_order = true,
+            .extra_force_interval = 4};
     CHECK(bench.override_with({.options = Overrides::options_from_list("relativity")}));
     CHECK(bench.relativity && !bench.oblateness && !bench.fourth_order
             && bench.extra_force_interval == 4);
@@ -368,7 +428,8 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 0.0)));
     CHECK_THROWS(parse(dir, with("/Simulation/timestep", 1e20)));
     CHECK_THROWS(parse(dir, without("/Simulation/realism")));
-    for (const char* key : {"relativity", "all_pairs_relativity", "oblateness", "fourth_order",
+    for (const char* key : {"relativity", "all_pairs_relativity", "oblateness",
+                 "precessing_poles", "tesseral", "tides", "fourth_order",
                  "extra_force_interval"}) {
         CHECK_THROWS(parse(dir, without(fmt::format("/Simulation/realism/{}", key).c_str())));
     }
@@ -378,11 +439,11 @@ void test_invalid(const fs::path& dir) {
         CHECK_THROWS(parse(dir, with("/Simulation/realism/extra_force_interval", interval)));
     }
     // Overrides as the file's options
-    CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tides", true}}}));
-    CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tides", false}}}));
+    CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tide", true}}}));
+    CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tide", false}}}));
     CHECK_THROWS(parse(dir, valid_config(), {.options = {{"Relativity", true}}}));
     CHECK_THROWS(parse(dir, valid_config(),
-            {.options = Config::RealismOverrides::options_from_list("relativity,tides")}));
+            {.options = Config::RealismOverrides::options_from_list("relativity,tide")}));
     CHECK_THROWS(parse(dir, valid_config(),
             {.options = Config::RealismOverrides::options_from_list("none,relativity")}));
     for (const uint32_t interval : {0u, 1001u}) {
@@ -448,6 +509,66 @@ void test_invalid(const fs::path& dir) {
                  json::array({1.0, 2.0, 3.0, 4.0}), json("north")}) {
         CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/pole", pole)));
     }
+    // Tesseral harmonics: n orders of degree n, at most to the 8th, each below 1, with the radius,
+    // the pole, the prime meridian and the spin rate
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/1", json::array({{0, 0}, {0, 0}}))));
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/1", json::array({1e-8}))));
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/1", 1e-8)));
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/1/1", 1.0)));
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/0/0", -1.0)));
+    json degrees = json::array();
+    for (int n = 2; n <= 9; n++) {
+        degrees.push_back(json(std::vector<std::array<double, 2>>(n, {0.0, 0.0})));
+    }
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral", degrees)));
+    degrees.erase(degrees.end() - 1);
+    CHECK(parse(dir, with("/Bodies/Jupiter/tesseral", degrees)).body_data.at("Jupiter")
+                    .tesseral.size() == 7);
+    for (const char* key : {"radius_m", "pole", "prime_meridian", "spin_rate_rad_s"}) {
+        json j = without(fmt::format("/Bodies/Jupiter/{}", key).c_str());
+        j["Bodies"]["Jupiter"].erase("zonal");  // which needs the radius and the pole too
+        j["Bodies"]["Jupiter"].erase("moment_of_inertia");  // which needs the radius and spin
+        j["Bodies"]["Jupiter"].erase("love_number");        // which needs the radius
+        j["Bodies"]["Jupiter"].erase("time_lag_s");
+        if (std::string_view(key) == "pole") {
+            j["Bodies"]["Jupiter"].erase("prime_meridian");  // which needs the pole too
+            j["Bodies"]["Jupiter"].erase("spin_rate_rad_s");
+        }
+        CHECK_THROWS(parse(dir, j));
+        j["Bodies"]["Jupiter"].erase("tesseral");
+        CHECK(parse(dir, j).body_data.at("Jupiter").tesseral.empty());
+    }
+    // The prime meridian: a direction away from the pole, with a pole
+    for (const json& meridian : {json::array({0.0, 0.0, 0.0}), json::array({3.0, 0.0, 4.0}),
+                 json::array({-3e-7, 0.0, -4e-7}), json::array({1.0, 2.0})}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/prime_meridian", meridian)));
+    }
+    CHECK_THROWS(parse(dir, with("/Bodies/Sun/prime_meridian", json::array({1.0, 0.0, 0.0}))));
+    // The spin: a rate of at least 0 about a pole, a moment of inertia in (0, 1] with a radius
+    // and a rate above 0
+    for (const double rate : {-1e-5, std::numeric_limits<double>::infinity()}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/spin_rate_rad_s", rate)));
+    }
+    CHECK_THROWS(parse(dir, with("/Bodies/Sun/spin_rate_rad_s", 2.9e-6)));  // no pole
+    for (const double moment : {0.0, -0.3, 1.01}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/moment_of_inertia", moment)));
+    }
+    CHECK(parse(dir, with("/Bodies/Jupiter/moment_of_inertia", 1.0)).body_data.at("Jupiter")
+                    .moment_of_inertia == 1.0);
+    json still = with("/Bodies/Jupiter/spin_rate_rad_s", 0.0);
+    CHECK_THROWS(parse(dir, still));  // a moment of inertia needs a spin
+    still["Bodies"]["Jupiter"].erase("moment_of_inertia");
+    CHECK(parse(dir, still).body_data.at("Jupiter").spin_rate_rad_s == 0.0);
+    // Tides: a Love number in [0, 1.5] with a radius, a time lag of at least 0 with a Love number
+    for (const double k2 : {-0.1, 1.6}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/love_number", k2)));
+    }
+    CHECK(parse(dir, with("/Bodies/Jupiter/love_number", 0.0)).body_data.at("Jupiter")
+                    .love_number == 0.0);
+    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/time_lag_s", -1.0)));
+    CHECK_THROWS(parse(dir, with("/Bodies/Io/love_number", 0.03)));  // no radius
+    CHECK_THROWS(parse(dir, with("/Bodies/Sun/time_lag_s", 600.0)));  // no Love number
+    CHECK(parse(dir, with("/Bodies/Sun/love_number", 0.03)).body_data.at("Sun").love_number);
 }
 }  // namespace
 

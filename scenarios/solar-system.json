@@ -16,6 +16,9 @@
             "relativity": false,
             "all_pairs_relativity": false,
             "oblateness": false,
+            "precessing_poles": false,
+            "tesseral": false,
+            "tides": false,
             "fourth_order": false,
             "extra_force_interval": 1
         }
@@ -110,17 +113,58 @@
         "Earth": {
             "radius_m": 6378136.6,
             "zonal": [0.00108262539, -2.53241e-06, -1.619898e-06],
-            "pole": [6.123233995736766e-17, 0.3977771559319137, 0.9174820620691818]
+            "pole": [6.123233995736766e-17, 0.3977771559319137, 0.9174820620691818],
+            "spin_rate_rad_s": 7.292115373194001e-05,
+            "moment_of_inertia": 0.3306943235814803,
+            "love_number": 0.3,
+            "time_lag_s": 599.616
         },
         "Mars": {
             "radius_m": 3396000.0,
             "zonal": [0.001956608634, 3.1476119e-05, -1.5387645e-05],
-            "pole": [0.4461559982232225, -0.05551666621981716, 0.8932316189103906]
+            "tesseral": [
+                [
+                    [4.847215941870359e-10, 2.8402989299881885e-11],
+                    [-5.463026057285782e-05, 3.1590478603428415e-05]
+                ],
+                [
+                    [4.109945448876948e-06, 2.7194380491474883e-05],
+                    [-5.447069396462353e-06, 2.8563209756350456e-06],
+                    [4.888387911527159e-06, 3.5657233752880427e-06]
+                ],
+                [
+                    [4.000043786066994e-06, 3.5701341535913273e-06],
+                    [-2.1312216364197935e-07, -2.008165545056164e-06],
+                    [3.8587027677071803e-07, -1.1582157348741617e-08],
+                    [6.510835233444724e-09, -2.7199305127451744e-07]
+                ],
+                [
+                    [4.143365443287509e-07, 1.8181426479215983e-06],
+                    [-6.955958442252955e-07, -1.886463499215744e-07],
+                    [1.0943201180999558e-07, 8.966340765610343e-09],
+                    [-3.6134428461102636e-08, -2.6329421441225966e-08],
+                    [-1.0955053936463452e-08, 9.308554408402763e-09]
+                ],
+                [
+                    [1.4180886601640019e-06, -1.1947522120168033e-06],
+                    [1.0720065973865115e-07, 1.8276128336443566e-07],
+                    [1.9814907959970685e-08, 6.902895528842675e-09],
+                    [3.818696930161275e-09, 9.988507198397148e-09],
+                    [1.3380378663847253e-09, 1.3095914886408757e-09],
+                    [6.435460418712447e-10, 1.9135208923910434e-10]
+                ]
+            ],
+            "pole": [0.44615527077685735, -0.05551648976641482, 0.8932319932257491],
+            "prime_meridian": [-0.7067364464274368, -0.6341815887229394, 0.3135877992141388],
+            "spin_rate_rad_s": 7.088218070006562e-05,
+            "moment_of_inertia": 0.3644,
+            "love_number": 0.169,
+            "time_lag_s": 17.34
         },
         "Jupiter": {
             "radius_m": 71492000.0,
             "zonal": [0.0146965722, -4.24e-08, -0.0005866092, -6.9e-08, 3.4198e-05],
-            "pole": [-0.014597326581091134, -0.035804573014851515, 0.9992521956983177]
+            "pole": [-0.014597290902157927, -0.03580440043579436, 0.9992522024032526]
         },
         "Saturn": {
             "radius_m": 60330000.0,
@@ -130,12 +174,12 @@
         "Uranus": {
             "radius_m": 25559000.0,
             "zonal": [0.0035107, 0.0, -3.42e-05],
-            "pole": [0.2119995815377976, 0.9679890018799521, -0.1343632005693996]
+            "pole": [0.21199958153779855, 0.9679890018799518, -0.13436320056939954]
         },
         "Neptune": {
             "radius_m": 25225000.0,
             "zonal": [0.0034084, 0.0, -3.34e-05],
-            "pole": [0.35857583629710466, -0.31440921856065757, 0.8789597333825416]
+            "pole": [0.3585765089087283, -0.31440959287033216, 0.878959325094137]
         },
         "Pluto": {
             "pole": [-0.677967909916917, 0.624497537629506, -0.3877658296157241]
@@ -143,7 +187,7 @@
     },
     "Scenario": {
         "name": "solar-system",
-        "description": "The Solar System at J2000 from JPL Horizons' positions and velocities: Sun, eight planets with their major moons (Moon, Phobos, Deimos, the Galilean moons in their Laplace resonance, Saturn's eight major moons, Uranus' five, Proteus, retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, Vesta, Pallas, Hygiea, Eris, Haumea, Makemake and Halley's comet, at their real inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour orbit. With relativity and oblateness (realism options), the Sun's general relativity and the zonal harmonics of the Sun and the planets act too, as in solar-system-1976, which is checked against JPL.",
+        "description": "The Solar System at J2000 from JPL Horizons' positions and velocities: Sun, eight planets with their major moons (Moon, Phobos, Deimos, the Galilean moons in their Laplace resonance, Saturn's eight major moons, Uranus' five, Proteus, retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, Vesta, Pallas, Hygiea, Eris, Haumea, Makemake and Halley's comet, at their real inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour orbit. With the realism options, the Sun's general relativity, the zonal harmonics of the Sun and the planets, Mars' tesseral ones, the tides of the Earth and Mars and their precessing poles act too, as in solar-system-1976, which is checked against JPL.",
         "bodies": 44,
         "timestep_max_s": 91.92,
         "timestep_limited_by": "Phobos around Mars",
@@ -221,6 +265,24 @@
                     "label": "Oblateness",
                     "speed": 0.46,
                     "effect": "From 1976: Io 190 km from JPL a year on, not 586,000 km"
+                },
+                {
+                    "name": "precessing_poles",
+                    "label": "Precessing poles",
+                    "speed": 0.9,
+                    "effect": "From 1976: the Earth's pole 15\" from the IAU's in 2026, not 1,003\""
+                },
+                {
+                    "name": "tesseral",
+                    "label": "Tesseral harmonics",
+                    "speed": 0.45,
+                    "effect": "From 1976: Phobos 223 km from JPL a year on, not 5,750; Deimos 4"
+                },
+                {
+                    "name": "tides",
+                    "label": "Tides",
+                    "speed": 0.76,
+                    "effect": "From 1976: Phobos 1.8° further round its orbit in 2026"
                 },
                 {
                     "name": "fourth_order",
