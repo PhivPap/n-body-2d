@@ -29,6 +29,10 @@ public:
     void close();
     // That a config failed to load, with why, or loaded (nullopt)
     void set_load_error(const fs::path& config, std::optional<std::string> error);
+    // The realism options that runs of `config` take instead of its own: those chosen in the hub
+    // or by choose_realism(), for the session
+    Config::RealismOverrides realism(const fs::path& config) const;
+    void choose_realism(const fs::path& config, Config::RealismOverrides realism);
     // Reads what the generator wrote: every frame, open or not
     void poll();
     // Draws it if it is open, between Ui::Context::new_frame() and render(), over a window of
@@ -62,11 +66,13 @@ private:
     std::vector<std::string> list_notes;  // why the generator didn't list its scenarios
     std::vector<Entry> entries;
     std::map<fs::path, std::string> load_errors;
+    std::map<fs::path, Config::RealismOverrides> realism_choices;
     fs::path selected;      // a config
     bool chosen = false;    // whether the selection is the user's or the running scenario's
     char search[128] = {};
     bool focus_search = false;
     bool scroll_to_selected = false;
+    float actions_height = 0.f;  // of the details' part below what the entry is, last drawn
     std::optional<Generation> generation;  // the last one
 
     void ask_generator();
@@ -82,6 +88,11 @@ private:
             const std::optional<fs::path>& running);
     std::optional<fs::path> draw_details(const Entry& entry,
             const std::optional<fs::path>& running);
+    // What the entry is: what draw_details() shows above what can be done with it
+    void draw_about(const Entry& entry);
+    // The entry's realism options and its extra forces' intervals, with their costs and effects,
+    // which the user sets here for its runs
+    void draw_realism(const Entry& entry);
     std::vector<std::string> notes() const;
 };
 }  // namespace Hub

@@ -9,10 +9,30 @@
 #include <string_view>
 #include <vector>
 
+#include "Config/Config.hpp"
+
 
 // The scenarios that the hub offers: those the generator makes, and the configs in a folder
 namespace Hub {
 namespace fs = std::filesystem;
+
+// A realism option that changes a scenario measurably, as its Scenario block offers it: one of
+// Config::Simulation::Realism::OPTIONS, with what it costs and does there
+struct RealismOffer {
+    std::string option{};  // its name
+    std::string label{};
+    double speed = 1.0;    // with it alone, against without it, every step, on the reference PC
+    std::string effect{};
+    // Why setting it unlike the config may not do what it says: its bodies were built for the
+    // config's options
+    std::string caveat{};
+};
+
+// An interval of the extra forces that a scenario offers, with what it does there
+struct IntervalOffer {
+    uint32_t interval = 1;
+    std::string effect{};
+};
 
 // A config's Scenario block, which the generator writes and the simulator ignores
 struct ScenarioInfo {
@@ -27,7 +47,17 @@ struct ScenarioInfo {
     std::optional<double> simulated_s_per_s{};
     // When it starts, for a scenario with a real date: "epoch", "YYYY-MM-DDTHH:MM:SS" in TDB
     std::optional<std::chrono::sys_seconds> epoch{};
+    // Its "realism": the options that change it measurably, but those this build doesn't know,
+    // and the extra forces' intervals, by increasing interval
+    std::vector<RealismOffer> realism{};
+    std::vector<IntervalOffer> intervals{};
 };
+
+// A run's speed with the `realism` options against the plain simulation's, from the speeds that
+// `offers` give the options alone: their extra forces add their time to a step's, every
+// `extra_force_interval` steps. Options that aren't offered count as free.
+double realism_speed(std::span<const RealismOffer> offers,
+        const Config::Simulation::Realism& realism);
 
 // A date and time "YYYY-MM-DDTHH:MM:SS", of a year 1 to 9999 (TDB, uniform days); nullopt if it
 // isn't one
@@ -63,6 +93,7 @@ struct Entry {
     std::optional<double> timestep_s{};
     std::optional<double> softening_length_m{};
     std::optional<double> softening_factor{};
+    std::optional<Config::Simulation::Realism> realism{};  // its own options
     fs::path csv{};  // its bodies
     uintmax_t csv_bytes = 0;
 };

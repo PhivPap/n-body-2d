@@ -91,6 +91,7 @@ void apply_theme() {
     colors[ImGuiCol_ScrollbarGrab] = white(26);
     colors[ImGuiCol_ScrollbarGrabHovered] = white(46);
     colors[ImGuiCol_ScrollbarGrabActive] = white(64);
+    colors[ImGuiCol_CheckMark] = ACCENT;
     colors[ImGuiCol_TextSelectedBg] = accent(90);
     colors[ImGuiCol_NavCursor] = ACCENT;
 }

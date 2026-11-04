@@ -197,6 +197,36 @@
             ["Sun", "Makemake"],
             ["Sun", "Eris"]
         ],
-        "epoch": "2000-01-01T12:00:00"
+        "epoch": "2000-01-01T12:00:00",
+        "realism": {
+            "options": [
+                {
+                    "name": "relativity",
+                    "label": "General relativity",
+                    "speed": 0.87,
+                    "effect": "From 1976: Mercury within 10 km of JPL after 50 years, not 12,900"
+                },
+                {
+                    "name": "oblateness",
+                    "label": "Oblateness",
+                    "speed": 0.46,
+                    "effect": "From 1976: Io 190 km from JPL a year on, not 586,000 km"
+                }
+            ],
+            "intervals": [
+                {
+                    "interval": 1,
+                    "effect": ""
+                },
+                {
+                    "interval": 4,
+                    "effect": "From 1976: Mercury 0.8 km from JPL after 50 years, 0.7 every step"
+                },
+                {
+                    "interval": 16,
+                    "effect": "From 1976: Mercury 0.9 km from JPL after 50 years, 0.7 every step"
+                }
+            ]
+        }
     }
 }

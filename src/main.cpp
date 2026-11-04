@@ -86,6 +86,10 @@ int main(int argc, const char* argv[]) {
         std::optional<sf::RenderWindow> window;
         std::optional<Ui::Context> ui;
         std::optional<fs::path> config_path = clargs.config;
+        // The command line's realism options for its config, which the hub then shows and keeps
+        if (config_path && !clargs.realism.empty()) {
+            hub.choose_realism(*config_path, clargs.realism);
+        }
         if (!config_path) {
             signal(SIGINT, sigint_handler);  // which ends the hub too
             window.emplace(sf::VideoMode(Constants::Ui::HUB_RESOLUTION), "N-Body Sim");
@@ -99,10 +103,7 @@ int main(int argc, const char* argv[]) {
         while (config_path) {
             std::optional<Session> session;
             try {
-                // The command line's realism options are its config's
-                session.emplace(*config_path, *config_path == clargs.config
-                                                      ? clargs.realism
-                                                      : Config::RealismOverrides{});
+                session.emplace(*config_path, hub.realism(*config_path));
                 if (window || session->cfg.graphics.enabled) {
                     if (!window) {
                         window.emplace(

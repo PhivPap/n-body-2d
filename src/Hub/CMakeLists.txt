@@ -13,7 +13,7 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE NBODY_SOURCE_DIR="${CMAKE_SOU
 # Link libraries & Set include paths
 target_link_libraries(${PROJECT_NAME} PUBLIC sfml-system)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-ui)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-config)
+target_link_libraries(${PROJECT_NAME} PUBLIC lib-config)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-constants)
 target_link_libraries(${PROJECT_NAME} PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-logger)

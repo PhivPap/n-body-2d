@@ -60,7 +60,11 @@ Physics notes:
     about their spin axes (ZONAL_HARMONICS, SPIN_AXES, which also give Pluto the axis the
     inspector measures its moons' inclinations from), saturn-rings' Saturn its J2 to J6 about +z,
     and Sgr A* its relativity. The options are off in every config but solar-system-1976's, which
-    is about accuracy; --realism sets them instead. With them on, --verify adds the extra forces'
+    is about accuracy; --realism sets them instead. The scenarios that they change measurably list
+    them in their configs' Scenario block (realism: each option's label, its speed alone and its
+    effect there, and the extra forces' intervals with their effects), which the simulator's hub
+    offers for a run, with the speed they make together (realism_speed(): their extra forces add
+    their time to a step's). With them on, --verify adds the extra forces'
     terms to the energy (the zonal potential, the 1PN terms) and to the angular momentum (the 1PN
     terms), allows for the torques that the bodies' fixed poles don't take up, measures the
     satellites of oblate planets against their Laplace planes, and checks what the forces do: S2's
@@ -1142,11 +1146,43 @@ class Scenario:
     # (REALISM_OPTIONS) that its config turns on: none, but where accuracy is the point
     body_data: dict = field(default_factory=dict)
     realism: tuple = ()
-    # Its speed with realism options against the default simulation's on the reference machine
-    # (bench), by the set of options that act, which the expected speed of its config takes
-    realism_speed: dict = field(default_factory=dict)
+    # The realism options that change it measurably (RealismOption), which the hub offers with
+    # their costs and effects: every option that can act in it, as the expected speed of its
+    # config takes their costs (realism_speed()); and the extra forces' intervals that the hub
+    # offers, (interval, effect) by increasing interval, from 1
+    realism_options: list = field(default_factory=list)
+    realism_intervals: list = field(default_factory=list)
     epoch: str | None = None  # the start (TDB, "YYYY-MM-DDTHH:MM:SS"), for a real date
     end_time: float = math.inf  # [s] the simulated time after which the simulator stops
+
+
+@dataclass
+class RealismOption:
+    """A realism option (REALISM_OPTIONS) as the hub offers it in a scenario: a label, its speed
+    alone against the default simulation's on the reference machine (bench, its extra forces every
+    step), and its effect in the scenario's terms, measured, in a line of the hub (EFFECT_MAX
+    characters, as the intervals' effects). `caveat` says why setting it unlike the config may not
+    do what the effect says (the bodies were built for the config's options); the hub shows it
+    then."""
+    option: str
+    label: str
+    speed: float
+    effect: str
+    caveat: str = ""
+
+
+EFFECT_MAX = 66  # a realism option's or interval's effect, on a line of the hub at 1600x900
+
+
+def realism_speed(options, acting, interval=1):
+    """The speed with the `acting` realism options of `options` (RealismOptions) and the extra
+    forces every `interval` steps, against the default simulation's: the options' extra forces add
+    their time to a step's (1 / speed - 1 of it each, measured alone), every `interval` steps.
+    Measured (bench, the Solar System on All Pairs, relativity 0.87 and oblateness 0.46 alone):
+    both 0.43, against the ratios' product's 0.40; every 4 steps 0.75 (0.75), every 16 steps 0.92
+    (0.92); the hub's Hub::realism_speed() is the same."""
+    extra = sum(1 / o.speed - 1 for o in options if o.option in acting)
+    return 1 / (1 + extra / interval)
 
 
 def style(color, brightness=1.0):
@@ -1890,11 +1926,20 @@ def solar_system_at(states, barycentres, moons=True):
     return b, pairs
 
 
-# The Solar System's speed with its realism options (bench, All Pairs, 1.31M steps/s without):
+# The Solar System's realism options. Their speeds (bench, All Pairs, 1.31M steps/s without):
 # relativity's pass over the 43 lighter bodies costs a seventh, the harmonics' of seven bodies
-# (degrees 2 to 6) as much as the 946 Newtonian pairs
-SOLAR_SYSTEM_SPEED = {frozenset({"relativity"}): 0.87, frozenset({"oblateness"}): 0.46,
-        frozenset(REALISM_OPTIONS): 0.43}
+# (degrees 2 to 6) as much as the 946 Newtonian pairs. Their effects, solar-system-1976's against
+# JPL Horizons (12 s steps): Newtonian point masses miss Mercury by 12,900 km after 50 years, Io
+# by 586,000 after one; relativity alone Mercury by 8.3 km, both 0.7 km and Io 190 km. Every 4
+# or 16 steps, the planets end within 0.2 km of where every step puts them, the moons within 1%.
+SOLAR_SYSTEM_OPTIONS = [
+        RealismOption("relativity", "General relativity",
+                0.87, "From 1976: Mercury within 10 km of JPL after 50 years, not 12,900"),
+        RealismOption("oblateness", "Oblateness",
+                0.46, "From 1976: Io 190 km from JPL a year on, not 586,000 km")]
+SOLAR_SYSTEM_INTERVALS = [(1, ""),
+        (4, "From 1976: Mercury 0.8 km from JPL after 50 years, 0.7 every step"),
+        (16, "From 1976: Mercury 0.9 km from JPL after 50 years, 0.7 every step")]
 
 
 def solar_system_data():
@@ -1935,7 +1980,8 @@ def solar_system(rng, scale):
                     "(timestep_max_s) is set by Phobos.",
                     "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
                     "left-drag turns the view, T looks down on the ecliptic."],
-            styles=PLANET_STYLES, body_data=solar_system_data(), realism_speed=SOLAR_SYSTEM_SPEED,
+            styles=PLANET_STYLES, body_data=solar_system_data(),
+            realism_options=SOLAR_SYSTEM_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
             epoch="2000-01-01T12:00:00",
             # Without their planets' oblateness to hold them to the equators, Miranda's orbit
             # precesses about the plane of Uranus' other moons, 4.4 degrees from its own, and
@@ -2026,7 +2072,8 @@ def solar_system_1976(rng, scale):
                     "Right-drag around a planet to select it with its moons, F to follow it, C to "
                     "centre it, then zoom in."],
             styles=PLANET_STYLES, body_data=solar_system_data(), realism=REALISM_OPTIONS,
-            realism_speed=SOLAR_SYSTEM_SPEED, epoch="1976-10-23T00:00:00",
+            realism_options=SOLAR_SYSTEM_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
+            epoch="1976-10-23T00:00:00",
             precessing=("Miranda", "Proteus"),
             realism_checks=[(REALISM_OPTIONS, horizons_check("the planets' heliocentric "
                     "positions in 2026", HORIZONS_2026, FIFTY_YEARS,
@@ -2112,7 +2159,12 @@ def sgr_a_star(rng, scale):
                     "Zoom out to see the outer S-stars (periods up to ~3600 years)."],
             styles={"S": style("#a8c4ff")},  # young blue stars
             body_data={"Sgr A*": body_entry("Sgr A*", relativistic=True)},
-            realism_speed={frozenset({"relativity"}): 0.86},  # bench, All Pairs
+            # bench, All Pairs, 1.64M steps/s without; S2 turns by 12.11' an orbit at every
+            # interval (the --verify check)
+            realism_options=[RealismOption("relativity", "General relativity", 0.86,
+                    "S2 turns 12.1' an orbit, as GRAVITY measured; Newtonian \u22120.1'")],
+            realism_intervals=[(1, ""), (4, "S2 turns 12.1' an orbit, as every step"),
+                    (16, "S2 turns 12.1' an orbit, as every step")],
             # After 4 of S2's orbits, as at the start: its relativistic precession, 1% less by the
             # other stars' pulls
             realism_checks=[(("relativity",), precession_check("S2", "Sgr A*"))],
@@ -2414,7 +2466,23 @@ def saturn_rings(rng, scale, realism=()):
             styles={"ring": style("#e8dcc0"), "Saturn": style("#ead39a"),
                     "Titan": style("#e8a85c")},
             body_data={"Saturn": data}, realism=realism,
-            realism_speed={frozenset({"oblateness"}): 0.77})  # bench, GPU, 3.1k steps/s without
+            # bench, GPU, 3.1k steps/s without; Mimas' node 1.004 of the theory at every
+            # interval (the --verify check). Rings and moons placed for the other field are 60 to
+            # 90 times thicker after 20 days (0.0003-0.00044 degrees against 5e-6).
+            realism_options=[RealismOption("oblateness", "Oblateness", 0.77, "Mimas' node "
+                    "regresses 20\u00b0 in 20 days, not 0.02\u00b0, as theory says",
+                    caveat=(
+                            "Its rings and moons were placed on the circles of Saturn's oblate "
+                            "field, which are epicycles ~1,000 km wide without it: they fill the "
+                            "gaps. For rings built without it, generate it again without "
+                            "--realism." if "oblateness" in realism else
+                            "Its rings and moons were placed on Newton's circles, which are "
+                            "epicycles ~1,000 km wide in Saturn's oblate field: they fill the "
+                            "gaps. For rings built for it, generate it with --realism "
+                            "oblateness."))],
+            realism_intervals=[(1, ""),
+                    (4, "Mimas' node regresses 20\u00b0 in 20 days, as every step"),
+                    (16, "Mimas' node regresses 20\u00b0 in 20 days, as every step")])
 
 
 @scenario("binary-black-hole", "disks",
@@ -3290,8 +3358,15 @@ def plan(sc):
     n = len(sc.bodies)
     algorithm = sc.algorithm or choose_algorithm(n)
     flatness = massive_flatness(sc.bodies) if algorithm != ALL_PAIRS else 1.0
+    acting = acting_realism(sc)
+    for effect in [o.effect for o in sc.realism_options] + [e for _, e in sc.realism_intervals]:
+        assert len(effect) <= EFFECT_MAX, f"realism effect longer than {EFFECT_MAX}: {effect!r}"
+    unmeasured = acting - {o.option for o in sc.realism_options}
+    if unmeasured:
+        raise ValueError(f"realism options {', '.join(sorted(unmeasured))} act without a "
+                "measured cost (Scenario.realism_options)")
     ips = estimate_ips(algorithm, n, sc.theta, int((sc.bodies.mass > 0).sum()), flatness) * (
-            sc.realism_speed.get(frozenset(acting_realism(sc)), 1.0))
+            realism_speed(sc.realism_options, acting))
     limits = [(sc.dt_max, sc.dt_max_reason)]
     limits += [(p.dt_limit, f"{p.secondary} around {p.primary}") for p in sc.pairs]
     dt_max, limiter = min(limits, key=lambda lim: lim[0])
@@ -3373,6 +3448,15 @@ def make_config(name, sc, p, csv_path):
             "tips": sc.tips,
             "bound_pairs": [[bp.primary, bp.secondary] for bp in sc.pairs],
             "epoch": sc.epoch,
+            # What the hub offers: the realism options with their costs and effects, and the
+            # extra forces' intervals
+            "realism": {
+                "options": [{"name": o.option, "label": o.label, "speed": o.speed,
+                        "effect": o.effect, **({"caveat": o.caveat} if o.caveat else {})}
+                        for o in sc.realism_options],
+                "intervals": [{"interval": k, "effect": effect}
+                        for k, effect in sc.realism_intervals],
+            } if sc.realism_options else None,
         },
     }
 

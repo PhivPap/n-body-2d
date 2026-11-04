@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <system_error>
 
+#include "Constants/Constants.hpp"
 #include "fmt/format.h"
 #include "fmt/std.h"
 #include "nlohmann/json.hpp"
@@ -53,6 +54,76 @@ int digits_at(std::string_view text, size_t start, size_t digits) {
     return value;
 }
 
+bool in_interval_range(uint64_t interval) {
+    const auto [lowest, highest] = Constants::Simulation::EXTRA_FORCE_INTERVAL_RANGE;
+    return interval >= lowest && interval <= highest;
+}
+
+// The block's realism options that this build knows, each once, and its intervals in the
+// simulator's range, by increasing interval. What can't be read is left out.
+void read_realism(const json& block, ScenarioInfo& info) {
+    const auto realism = block.find("realism");
+    if (realism == block.end() || !realism->is_object()) {
+        return;
+    }
+    if (const auto options = realism->find("options");
+            options != realism->end() && options->is_array()) {
+        for (const json& item : *options) {
+            const std::string name = item.is_object() ? text(item, "name") : std::string();
+            const std::optional<double> speed = item.is_object() ? number(item, "speed")
+                                                                 : std::nullopt;
+            if (!Config::Simulation::Realism::option(name) || !(speed > 0.0)
+                    || std::ranges::find(info.realism, name, &RealismOffer::option)
+                               != info.realism.end()) {
+                continue;
+            }
+            const std::string label = text(item, "label");
+            info.realism.push_back({.option = name, .label = label.empty() ? name : label,
+                    .speed = *speed, .effect = text(item, "effect"),
+                    .caveat = text(item, "caveat")});
+        }
+    }
+    if (const auto intervals = realism->find("intervals");
+            intervals != realism->end() && intervals->is_array()) {
+        for (const json& item : *intervals) {
+            const auto interval = item.is_object() ? item.find("interval") : item.end();
+            if (interval == item.end() || !interval->is_number_unsigned()
+                    || !in_interval_range(interval->get<uint64_t>())
+                    || std::ranges::find(info.intervals, interval->get<uint32_t>(),
+                               &IntervalOffer::interval)
+                               != info.intervals.end()) {
+                continue;
+            }
+            info.intervals.push_back(
+                    {.interval = interval->get<uint32_t>(), .effect = text(item, "effect")});
+        }
+        std::ranges::sort(info.intervals, {}, &IntervalOffer::interval);
+    }
+}
+
+// A config's realism options, if it has them all
+std::optional<Config::Simulation::Realism> config_realism(const json& sim) {
+    const auto block = sim.find("realism");
+    if (block == sim.end() || !block->is_object()) {
+        return std::nullopt;
+    }
+    const auto interval = block->find("extra_force_interval");
+    if (interval == block->end() || !interval->is_number_unsigned()
+            || !in_interval_range(interval->get<uint64_t>())) {
+        return std::nullopt;
+    }
+    Config::Simulation::Realism realism{.relativity = false, .oblateness = false,
+            .extra_force_interval = interval->get<uint32_t>()};
+    for (const auto& [name, on] : Config::Simulation::Realism::OPTIONS) {
+        const auto value = block->find(std::string(name));
+        if (value == block->end() || !value->is_boolean()) {
+            return std::nullopt;
+        }
+        realism.*on = value->get<bool>();
+    }
+    return realism;
+}
+
 std::optional<ScenarioInfo> scenario_info(const json& config) {
     const auto block = config.find("Scenario");
     if (block == config.end() || !block->is_object()) {
@@ -78,6 +149,7 @@ std::optional<ScenarioInfo> scenario_info(const json& config) {
             bodies != block->end() && bodies->is_number_unsigned()) {
         info.bodies = bodies->get<uint64_t>();
     }
+    read_realism(*block, info);
     return info;
 }
 
@@ -94,6 +166,7 @@ void read_config(Entry& entry, const fs::path& folder) {
             entry.timestep_s = number(*sim, "timestep");
             entry.softening_length_m = number(*sim, "softening_length_m");
             entry.softening_factor = number(*sim, "softening_factor");
+            entry.realism = config_realism(*sim);
         }
     }
     catch (const std::exception& e) {
@@ -137,6 +210,19 @@ std::optional<std::chrono::sys_seconds> parse_epoch(std::string_view text) {
         return std::nullopt;
     }
     return sys_days(date) + hours(h) + minutes(mi) + seconds(s);
+}
+
+double realism_speed(std::span<const RealismOffer> offers,
+        const Config::Simulation::Realism& realism) {
+    double extra = 0.0;  // the extra forces' time, in plain steps
+    for (const RealismOffer& offer : offers) {
+        const Config::Simulation::Realism::Option* option =
+                Config::Simulation::Realism::option(offer.option);
+        if (option && realism.*option->on) {
+            extra += 1.0 / offer.speed - 1.0;
+        }
+    }
+    return 1.0 / (1.0 + extra / realism.extra_force_interval);
 }
 
 std::vector<GeneratorEntry> parse_generator_list(std::string_view list_json) {

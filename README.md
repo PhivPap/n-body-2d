@@ -97,6 +97,16 @@ lists another folder; started with a config, the hub lists that config's folder.
 scenario starts, a card shows its description and tips for 10 seconds; any key or click dismisses
 it.
 
+Scenarios that more physics changes measurably (the two Solar Systems, `sgr-a-star` and
+`saturn-rings`) show their **realism options** in a box above Run: general relativity and the
+bodies' oblateness, each with its cost (×0.87 runs at 0.87 times the speed without it, on the
+reference PC) and its effect in that scenario, and how often their forces are evaluated (every
+step, or every 4 or 16 steps: faster, and in these scenarios as accurate), each with the speed it
+gives the options chosen and its effect. Click them, or press Ctrl and a row's number, even while
+typing a search; the speed line below shows what they make together. Run and Restart use them
+instead of the config's options, without changing the file, and the hub keeps them for each
+scenario until you quit (`--realism` below sets them for the command line's config).
+
 The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
 moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
 look at a planet's moons, right-drag a box around the planet, press F to follow it and zoom in with
@@ -318,11 +328,11 @@ plane and the dwarf galaxy streams round its host, the star is shredded with hal
 to the black hole, and the toy universe grows a web while it expands to 3x its size as a closed
 Friedmann universe does, then falls back. `--realism relativity,oblateness` turns the realism
 options on in the configs it writes (`none` off; by default only `solar-system-1976` has them;
-the simulator's own `--realism` turns them on for a run instead), and `--verify` then checks what
-they do too: S2's orbit turns by general relativity's 12 arcminutes an orbit, Mimas' node regresses
-as Saturn's zonal harmonics make it, moons keep their inclinations to their Laplace planes, and
-`solar-system-1976` lands within kilometres of JPL Horizons' planets after 50 years (about 4
-minutes) and its moons after one.
+the hub and the simulator's own `--realism` turn them on for a run instead), and `--verify` then
+checks what they do too: S2's orbit turns by general relativity's 12 arcminutes an orbit, Mimas'
+node regresses as Saturn's zonal harmonics make it, moons keep their inclinations to their Laplace
+planes, and `solar-system-1976` lands within kilometres of JPL Horizons' planets after 50 years
+(about 4 minutes) and its moons after one.
 
 Scenarios with more than 600 bodies use the GPU algorithm. On a build without CUDA, set their
 `algorithm` to `"Barnes-Hut"` and `threads` to the number of threads your CPU runs.
@@ -408,10 +418,10 @@ and the S-stars from Earth.
   post-Newtonian term of general relativity to its pull on every lighter body (Mercury's perihelion
   advances by 43 arcseconds a century from it), or oblate, which adds its zonal harmonics about its
   pole, which stays fixed. These act where the realism options `relativity` and `oblateness` are on,
-  which only `solar-system-1976` does of the generated configs, and which `--realism` turns on for
-  a run: the Solar System has the Sun's relativity and the harmonics of the Sun and the planets,
-  `saturn-rings` Saturn's and `sgr-a-star` the black hole's relativity, for the options to turn on
-  (see Accuracy below). The other bodies
+  which only `solar-system-1976` does of the generated configs, and which the hub or `--realism`
+  turns on for a run: the Solar System has the Sun's relativity and the harmonics of the Sun and
+  the planets, `saturn-rings` Saturn's and `sgr-a-star` the black hole's relativity, for the
+  options to turn on (see Accuracy below). The other bodies
   pull it back, so momentum is conserved. Each
   such body costs a pass over all the bodies whenever these forces are evaluated, on every
   algorithm: every step, the Solar System with the Sun and six oblate planets runs at about half its

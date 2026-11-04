@@ -15,7 +15,7 @@ struct ConfigDisplayedData {
     std::optional<double> softening_length_m;
     uint32_t threads;
     bool show_threads;
-    std::string realism;  // the options on, or "none"
+    std::string realism;  // the realism options on, empty for none
     uint32_t extra_force_interval;
     std::string projection;
     double camera_distance_m;

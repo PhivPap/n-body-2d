@@ -91,6 +91,21 @@ void wrapped(std::string_view text, sf::Color color) {
     ImGui::PopTextWrapPos();
 }
 
+// The config's realism options, with those chosen for its runs instead
+Config::Simulation::Realism with_choice(Config::Simulation::Realism realism,
+        const Config::RealismOverrides& choice) {
+    realism.override_with(choice);  // the hub's choices are of the options that it knows
+    return realism;
+}
+
+// `realism` with the option called `name` on and every other off
+Config::Simulation::Realism only(std::string_view name, Config::Simulation::Realism realism) {
+    for (const Config::Simulation::Realism::Option& option : Config::Simulation::Realism::OPTIONS) {
+        realism.*option.on = option.name == name;
+    }
+    return realism;
+}
+
 // A turning arc, a line high, on a line of buttons
 void spinner() {
     const float size = ImGui::GetTextLineHeight();
@@ -132,6 +147,15 @@ void ScenarioHub::open(const std::optional<fs::path>& selection) {
 
 void ScenarioHub::close() {
     open_ = false;
+}
+
+Config::RealismOverrides ScenarioHub::realism(const fs::path& config) const {
+    const auto choice = realism_choices.find(config);
+    return choice != realism_choices.end() ? choice->second : Config::RealismOverrides{};
+}
+
+void ScenarioHub::choose_realism(const fs::path& config, Config::RealismOverrides realism) {
+    realism_choices[config] = std::move(realism);
 }
 
 void ScenarioHub::set_load_error(const fs::path& config, std::optional<std::string> error) {
@@ -363,7 +387,7 @@ std::optional<fs::path> ScenarioHub::draw(sf::Vector2u window_size,
         ImGui::EndChild();
         ImGui::SameLine(0.f, 2.f * WINDOW_PADDING.x);
         ImGui::BeginChild("##details", {0.f, 0.f}, ImGuiChildFlags_None,
-                ImGuiWindowFlags_NoNavInputs);
+                ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoScrollbar);
         if (current != shown.end()) {
             if (const auto details_pick = draw_details(entries[*current], running)) {
                 picked = details_pick;
@@ -451,9 +475,82 @@ std::optional<fs::path> ScenarioHub::draw_list(const std::vector<size_t>& shown,
     return picked;
 }
 
-// What the entry is, then what can be done with it
+// What the entry is, scrolled if need be, above what can be done with it, which always shows
 std::optional<fs::path> ScenarioHub::draw_details(const Entry& entry,
         const std::optional<fs::path>& running) {
+    using namespace Constants::Ui;
+    // As high as the part below it leaves, as tall as it was last drawn
+    ImGui::BeginChild("##about", {0.f, -actions_height}, ImGuiChildFlags_None,
+            ImGuiWindowFlags_NoNavInputs);
+    draw_about(entry);
+    ImGui::EndChild();
+
+    const float actions_top = ImGui::GetCursorPosY();
+    ImGui::Separator();
+    ImGui::Spacing();
+    const ScenarioInfo* info = entry.info ? &*entry.info : nullptr;
+    const bool realism_offered = entry.status == Entry::Status::READY && info && entry.realism
+                                 && !info->realism.empty();
+    if (realism_offered) {
+        draw_realism(entry);
+        ImGui::Spacing();
+    }
+    if (info && info->expected_steps_per_s && info->simulated_s_per_s) {
+        // The config's, at the realism options of the run
+        const double speed = realism_offered
+                                     ? realism_speed(info->realism,
+                                               with_choice(*entry.realism, realism(entry.config)))
+                                               / realism_speed(info->realism, *entry.realism)
+                                     : 1.0;
+        wrapped(fmt::format("About {} steps and {} simulated per second on the reference PC ({})",
+                        Ui::Format::si(speed * *info->expected_steps_per_s),
+                        Log::Time::from(speed * *info->simulated_s_per_s), REFERENCE_PC),
+                DIM_TEXT);
+        ImGui::Spacing();
+    }
+
+    std::optional<fs::path> picked;
+    if (const auto error = load_errors.find(entry.config); error != load_errors.end()) {
+        wrapped(fmt::format("{}: the terminal says why", error->second), ERROR_TEXT);
+    }
+    switch (entry.status) {
+    case Entry::Status::READY: {
+        const std::optional<std::string> why_not = unsupported(entry);
+        ImGui::BeginDisabled(why_not.has_value());
+        const char* action = entry.config == running ? "Restart" : "Run";
+        if (ImGui::Button(action, {HUB_BUTTON_WIDTH_PX, 0.f})) {
+            picked = entry.config;
+        }
+        ImGui::EndDisabled();
+        if (why_not) {
+            wrapped(*why_not, DIM_TEXT);
+        }
+        draw_generation(entry);
+        break;
+    }
+    case Entry::Status::NOT_GENERATED:
+        if (!generating() || generation->config != entry.config) {
+            ImGui::BeginDisabled(generating());
+            if (ImGui::Button("Generate", {HUB_BUTTON_WIDTH_PX, 0.f})) {
+                generate(entry);
+            }
+            ImGui::EndDisabled();
+            wrapped(generating() ? fmt::format("Generating {} first", generation->config.stem())
+                                 : fmt::format("Writes {0}.json and {0}.csv into {1}", entry.name,
+                                           folder),
+                    DIM_TEXT);
+        }
+        draw_generation(entry);
+        break;
+    case Entry::Status::BROKEN:
+        wrapped(entry.error, ERROR_TEXT);
+        break;
+    }
+    actions_height = ImGui::GetCursorPosY() - actions_top;
+    return picked;
+}
+
+void ScenarioHub::draw_about(const Entry& entry) {
     using namespace Constants::Ui;
     const ScenarioInfo* info = entry.info ? &*entry.info : nullptr;
     Ui::text(entry.name, Ui::fonts().heading, TEXT);
@@ -509,65 +606,127 @@ std::optional<fs::path> ScenarioHub::draw_details(const Entry& entry,
         }
         Ui::end_rows();
     }
-    if (info && info->expected_steps_per_s && info->simulated_s_per_s) {
+    // Never from here: configs may hold changes
+    if (entry.status == Entry::Status::READY && !entry.group.empty()) {
         ImGui::Spacing();
-        wrapped(fmt::format("About {} steps and {} simulated per second on the reference PC ({})",
-                        Ui::Format::si(*info->expected_steps_per_s),
-                        Log::Time::from(*info->simulated_s_per_s), REFERENCE_PC),
+        wrapped(fmt::format("To generate it again, losing any changes to its config, run in a "
+                            "terminal: python3 {} --out-dir {} {}",
+                        script, folder, entry.name),
                 DIM_TEXT);
     }
+}
 
-    // What can be done with it
-    ImGui::Spacing();
-    ImGui::Separator();
-    ImGui::Spacing();
-    std::optional<fs::path> picked;
-    if (const auto error = load_errors.find(entry.config); error != load_errors.end()) {
-        wrapped(fmt::format("{}: the terminal says why", error->second), ERROR_TEXT);
+// A row per option, with its cost at the chosen interval and its effect, then a row per interval,
+// with the chosen options' cost there and its effect; Ctrl and a row's number sets it too
+void ScenarioHub::draw_realism(const Entry& entry) {
+    using namespace Constants::Ui;
+    using Realism = Config::Simulation::Realism;
+    const ScenarioInfo& info = *entry.info;
+    const Realism& own = *entry.realism;
+    Config::RealismOverrides choice = realism(entry.config);
+    const Realism chosen = with_choice(own, choice);
+    // The intervals offered, and the config's
+    std::vector<IntervalOffer> intervals = info.intervals;
+    if (!intervals.empty() && std::ranges::find(intervals, own.extra_force_interval,
+                                      &IntervalOffer::interval) == intervals.end()) {
+        intervals.insert(std::ranges::upper_bound(intervals, own.extra_force_interval, {},
+                                 &IntervalOffer::interval),
+                {.interval = own.extra_force_interval});
     }
-    const std::string command =
-            fmt::format("python3 {} --out-dir {} {}", script, folder, entry.name);
-    switch (entry.status) {
-    case Entry::Status::READY: {
-        const std::optional<std::string> why_not = unsupported(entry);
-        ImGui::BeginDisabled(why_not.has_value());
-        const char* action = entry.config == running ? "Restart" : "Run";
-        if (ImGui::Button(action, {HUB_BUTTON_WIDTH_PX, 0.f})) {
-            picked = entry.config;
+    const bool any_force = std::ranges::any_of(Realism::OPTIONS,
+            [&chosen](const Realism::Option& option) { return chosen.*option.on; });
+    const size_t rows = info.realism.size() + intervals.size();
+
+    Ui::text("Realism", Ui::fonts().text, DIM_TEXT);
+    Ui::hint_right(rows > 1 ? fmt::format("Ctrl + 1–{}", std::min<size_t>(rows, 9))
+                            : std::string("Ctrl + 1"));
+    if (!ImGui::BeginTable("##realism", 4,
+                ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) {
+        return;
+    }
+    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("setting", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("cost", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("effect", ImGuiTableColumnFlags_WidthStretch);
+    bool changed = false;
+    size_t row = 0;
+    // Text in a row of checkboxes or radio buttons, on their labels' line
+    const auto frame_line = []() {
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetStyle().FramePadding.y);
+    };
+    // The next row's key (Ctrl + 1 to 9), and whether it was pressed
+    const auto key_cell = [&row, &frame_line]() {
+        const size_t index = row++;
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        if (index < 9) {
+            frame_line();
+            Ui::keycap(std::to_string(index + 1));
+        }
+        ImGui::TableNextColumn();
+        ImGui::PushID(static_cast<int>(index));
+        return index < 9 && ImGui::IsKeyChordPressed(
+                                    ImGuiMod_Ctrl | static_cast<ImGuiKey>(ImGuiKey_1 + index));
+    };
+    const auto cost_and_effect = [&frame_line](double speed, const std::string& effect) {
+        ImGui::PopID();
+        ImGui::TableNextColumn();
+        frame_line();
+        Ui::text(fmt::format("×{:.2f}", speed), Ui::fonts().mono, TEXT);
+        ImGui::TableNextColumn();
+        frame_line();
+        if (!effect.empty()) {
+            wrapped(effect, DIM_TEXT);
+        }
+    };
+    std::vector<std::string> labels;
+    for (const RealismOffer& offer : info.realism) {
+        bool Realism::*const member = Realism::option(offer.option)->on;
+        bool on = chosen.*member != key_cell();  // toggled by its key
+        ImGui::Checkbox(offer.label.c_str(), &on);
+        if (on != chosen.*member) {
+            choice.options[offer.option] = on;
+            changed = true;
+        }
+        cost_and_effect(realism_speed(info.realism, only(offer.option, chosen)), offer.effect);
+        if (on != own.*member && !offer.caveat.empty()) {
+            wrapped(offer.caveat, ERROR_TEXT);
+        }
+        labels.push_back(offer.label);
+    }
+    if (!intervals.empty()) {
+        ImGui::TableNextRow();
+        ImGui::TableSetColumnIndex(1);
+        Ui::text("Extra forces every", Ui::fonts().text, DIM_TEXT);
+        if (!any_force) {  // which no interval changes
+            ImGui::TableSetColumnIndex(3);
+            std::string needs;
+            for (size_t i = 0; i < labels.size(); i++) {
+                needs += fmt::format("{}{}", i == 0 ? "" : i + 1 < labels.size() ? ", " : " or ",
+                        labels[i]);
+            }
+            wrapped(fmt::format("Needs {} on", needs), DIM_TEXT);
+        }
+        ImGui::BeginDisabled(!any_force);
+        for (const IntervalOffer& offer : intervals) {
+            const bool key = key_cell() && any_force;
+            const std::string label =
+                    offer.interval == 1 ? "step" : fmt::format("{} steps", offer.interval);
+            if (ImGui::RadioButton(label.c_str(), chosen.extra_force_interval == offer.interval)
+                    || key) {
+                choice.extra_force_interval = offer.interval;
+                changed = true;
+            }
+            Realism at = chosen;
+            at.extra_force_interval = offer.interval;
+            cost_and_effect(realism_speed(info.realism, at), offer.effect);
         }
         ImGui::EndDisabled();
-        if (why_not) {
-            wrapped(*why_not, DIM_TEXT);
-        }
-        draw_generation(entry);
-        // Never from here: configs may hold changes
-        if (!entry.group.empty()) {
-            wrapped(fmt::format("To generate it again, losing any changes to its config, run "
-                                "in a terminal: {}",
-                            command),
-                    DIM_TEXT);
-        }
-        break;
     }
-    case Entry::Status::NOT_GENERATED:
-        if (!generating() || generation->config != entry.config) {
-            ImGui::BeginDisabled(generating());
-            if (ImGui::Button("Generate", {HUB_BUTTON_WIDTH_PX, 0.f})) {
-                generate(entry);
-            }
-            ImGui::EndDisabled();
-            wrapped(generating() ? fmt::format("Generating {} first", generation->config.stem())
-                                 : fmt::format("Writes {0}.json and {0}.csv into {1}", entry.name,
-                                           folder),
-                    DIM_TEXT);
-        }
-        draw_generation(entry);
-        break;
-    case Entry::Status::BROKEN:
-        wrapped(entry.error, ERROR_TEXT);
-        break;
+    ImGui::EndTable();
+    if (changed) {
+        choose_realism(entry.config, std::move(choice));
     }
-    return picked;
 }
 
 void ScenarioHub::draw_generation(const Entry& entry) {

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 #include <string>
@@ -18,11 +19,14 @@ void write(const fs::path& path, const std::string& text) {
     std::ofstream(path) << text;
 }
 
-// A config of the bodies in `csv`, with `scenario` as its Scenario block if not empty
-std::string config(const std::string& csv, const std::string& scenario = "") {
+// A config of the bodies in `csv`, with `scenario` as its Scenario block if not empty, and
+// `realism` as its realism options if not empty
+std::string config(const std::string& csv, const std::string& scenario = "",
+        const std::string& realism = "") {
     return R"({"IO": {"universe_infile": ")" + csv + R"(", "universe_outfile": "output.csv"},
             "Simulation": {"algorithm": "Barnes-Hut GPU", "timestep": 60, "theta": 0.3,
-            "softening_length_m": 1000})"
+            "softening_length_m": 1000)"
+           + (realism.empty() ? "" : R"(, "realism": )" + realism) + "}"
            + (scenario.empty() ? "" : R"(, "Scenario": )" + scenario) + "}";
 }
 
@@ -71,6 +75,108 @@ void test_catalogue() {
     // Without the generator, or the folder
     CHECK(Hub::build_catalogue(dir.path, {}).size() == 5);
     CHECK(Hub::build_catalogue(dir.path / "missing", generator).size() == 3);
+}
+
+// The config's own realism options, if it has them all
+void test_config_realism() {
+    const TempDir dir;
+    write(dir.path / "a.csv", "id,mass,x,y,vel_x,vel_y\n");
+    const std::vector<std::pair<std::string, std::string>> configs = {
+            {"on", R"({"relativity": true, "oblateness": false, "extra_force_interval": 16})"},
+            {"off", R"({"relativity": false, "oblateness": false, "extra_force_interval": 1})"},
+            {"partial", R"({"relativity": true, "extra_force_interval": 1})"},
+            {"string", R"({"relativity": "yes", "oblateness": false, "extra_force_interval": 1})"},
+            {"zero", R"({"relativity": true, "oblateness": false, "extra_force_interval": 0})"},
+            {"none", ""}};
+    for (const auto& [name, realism] : configs) {
+        write(dir.path / (name + ".json"), config("a.csv", "", realism));
+    }
+    const std::vector<Entry> entries = Hub::build_catalogue(dir.path, {});
+    CHECK(entries.size() == configs.size());
+    const auto realism = [&entries](const std::string& name) {
+        const auto entry = std::ranges::find(entries, name, &Entry::name);
+        return entry != entries.end() ? entry->realism : std::nullopt;
+    };
+    CHECK(realism("on") && realism("on")->relativity && !realism("on")->oblateness);
+    CHECK(realism("on") && realism("on")->extra_force_interval == 16);
+    CHECK(realism("off") && !realism("off")->relativity && !realism("off")->oblateness);
+    CHECK(realism("off") && realism("off")->extra_force_interval == 1);
+    for (const char* name : {"partial", "string", "zero", "none"}) {
+        CHECK(!realism(name));
+    }
+}
+
+// The options a scenario offers and the intervals, as far as this build can use them
+void test_scenario_realism() {
+    const TempDir dir;
+    write(dir.path / "offers.json", config("a.csv", R"({"name": "o", "realism": {
+            "options": [
+                {"name": "relativity", "label": "General relativity", "speed": 0.87,
+                    "effect": "Mercury turns."},
+                {"name": "tides", "label": "Tides", "speed": 0.5, "effect": "Unknown here."},
+                {"name": "oblateness", "speed": 0.46, "effect": "Moons precess.",
+                    "caveat": "Built without it."},
+                {"name": "relativity", "speed": 0.1, "effect": "Again."},
+                {"name": "oblateness", "speed": 0, "effect": "Free?"},
+                {"label": "No name", "speed": 0.5}, 7],
+            "intervals": [{"interval": 16, "effect": "Within 1 km."},
+                {"interval": 1, "effect": ""}, {"interval": 4, "effect": "Within 0.1 km."},
+                {"interval": 0}, {"interval": 1001}, {"interval": -4}, {"interval": 2.5},
+                {"interval": 4, "effect": "Again."}, {"effect": "No interval."}, "8"]}})"));
+    const auto info = Hub::read_scenario_info(dir.path / "offers.json");
+    CHECK(info.has_value());
+    if (!info) {
+        return;
+    }
+    CHECK(info->realism.size() == 2);
+    if (info->realism.size() == 2) {
+        const Hub::RealismOffer& relativity = info->realism[0];
+        CHECK(relativity.option == "relativity" && relativity.label == "General relativity");
+        CHECK(relativity.speed == 0.87 && relativity.effect == "Mercury turns.");
+        CHECK(relativity.caveat.empty());
+        const Hub::RealismOffer& oblateness = info->realism[1];
+        CHECK(oblateness.option == "oblateness" && oblateness.label == "oblateness");
+        CHECK(oblateness.speed == 0.46 && oblateness.caveat == "Built without it.");
+    }
+    CHECK(info->intervals.size() == 3);
+    if (info->intervals.size() == 3) {
+        CHECK(info->intervals[0].interval == 1 && info->intervals[0].effect.empty());
+        CHECK(info->intervals[1].interval == 4 && info->intervals[1].effect == "Within 0.1 km.");
+        CHECK(info->intervals[2].interval == 16 && info->intervals[2].effect == "Within 1 km.");
+    }
+    // Without a realism block, or with one that isn't an object
+    write(dir.path / "null.json", config("a.csv", R"({"name": "n", "realism": null})"));
+    const auto null = Hub::read_scenario_info(dir.path / "null.json");
+    CHECK(null && null->realism.empty() && null->intervals.empty());
+    write(dir.path / "plain.json", config("a.csv", SCENARIO));
+    const auto without = Hub::read_scenario_info(dir.path / "plain.json");
+    CHECK(without && without->realism.empty() && without->intervals.empty());
+}
+
+// The extra forces add their time to a step's, every interval steps
+void test_realism_speed() {
+    using Realism = Config::Simulation::Realism;
+    const std::vector<Hub::RealismOffer> offers = {{.option = "relativity", .speed = 0.87},
+            {.option = "oblateness", .speed = 0.46}};
+    const auto speed = [&offers](bool relativity, bool oblateness, uint32_t interval) {
+        return Hub::realism_speed(offers, Realism{.relativity = relativity,
+                .oblateness = oblateness, .extra_force_interval = interval});
+    };
+    CHECK(speed(false, false, 1) == 1.0 && speed(false, false, 16) == 1.0);
+    CHECK_NEAR(speed(true, false, 1), 0.87, 1e-15);
+    CHECK_NEAR(speed(false, true, 1), 0.46, 1e-15);
+    CHECK_NEAR(speed(true, true, 1), 1.0 / (1.0 / 0.87 + 1.0 / 0.46 - 1.0), 1e-15);
+    CHECK_NEAR(speed(true, true, 16), 1.0 / (1.0 + (1.0 / 0.87 + 1.0 / 0.46 - 2.0) / 16), 1e-15);
+    // As measured (bench, the Solar System on All Pairs): both 0.43 (the ratios' product would
+    // make 0.40), every 4 steps 0.75, every 16 steps 0.92
+    CHECK_NEAR(speed(true, true, 1), 0.43, 0.01);
+    CHECK_NEAR(speed(true, true, 4), 0.75, 0.01);
+    CHECK_NEAR(speed(true, true, 16), 0.92, 0.01);
+    // An option that isn't offered counts as free
+    CHECK(Hub::realism_speed({offers.begin(), 1}, Realism{.relativity = false,
+                  .oblateness = true, .extra_force_interval = 1}) == 1.0);
+    CHECK(Hub::realism_speed({}, Realism{.relativity = true, .oblateness = true,
+                  .extra_force_interval = 1}) == 1.0);
 }
 
 void test_generator_list() {
@@ -189,6 +295,9 @@ int main() {
     test_catalogue();
     test_generator_list();
     test_scenario_info();
+    test_config_realism();
+    test_scenario_realism();
+    test_realism_speed();
     test_epoch();
     test_subprocess();
     return Check::result();
