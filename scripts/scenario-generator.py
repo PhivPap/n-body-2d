@@ -3816,20 +3816,28 @@ def angular_momentum(b, relativistic=(), all_pairs=False):
             float(scale)
 
 
+# The Bodies entries that the extra forces act through, by realism option, as the simulator takes
+# them (Simulation.cpp's extra_force_sources()): relativistic, oblate, with tesseral harmonics and
+# tidal ones
+ENTRY_FORCES = {"relativity": lambda e: e.get("relativistic", False),
+        "oblateness": lambda e: any(e.get("zonal", [])),
+        "tesseral": lambda e: any(c or s for orders in e.get("tesseral", []) for c, s in orders),
+        "tides": lambda e: e.get("love_number", 0.0) > 0}
+
+
 def acting_realism(sc):
     """The realism options that act in the scenario: on in its config with the option they refine
     (REALISM_NEEDS), and with bodies to act through (relativistic ones, or between all pairs any
-    with a mass; oblate ones; ones with tesseral harmonics; tidal ones; for precessing poles,
-    oblate ones with a moment of inertia), as the simulator builds its extra forces; the integrator
-    always."""
+    with a mass; oblate ones; ones with tesseral harmonics; tidal ones; for precessing poles, any
+    of those that the options on act through with a moment of inertia, whose spin the simulator
+    turns), as the simulator builds its extra forces; the integrator always."""
     massive = bool((sc.bodies.mass > 0).any())
     all_pairs = {"relativity", "all_pairs_relativity"} <= set(sc.realism) and massive
-    has = {"relativity": lambda e: e.get("relativistic", False),
-            "oblateness": lambda e: any(e.get("zonal", [])),
-            "precessing_poles": lambda e: any(e.get("zonal", [])) and "moment_of_inertia" in e,
-            "tesseral": lambda e: any(c or s for orders in e.get("tesseral", [])
-                    for c, s in orders),
-            "tides": lambda e: e.get("love_number", 0.0) > 0}
+    # Between all pairs the relativistic entries are no sources
+    forces = [option for option in ENTRY_FORCES if option in sc.realism
+            and not (option == "relativity" and "all_pairs_relativity" in sc.realism)]
+    has = dict(ENTRY_FORCES, precessing_poles=lambda e: "moment_of_inertia" in e
+            and any(ENTRY_FORCES[option](e) for option in forces))
 
     def acts(option):
         if option in INTEGRATOR_OPTIONS:
@@ -3845,16 +3853,17 @@ def acting_realism(sc):
 
 def extra_sources(sc, b, acting):
     """The indices in `b` of the relativistic bodies, of the oblate bodies whose extra forces act
-    (with a mass, as the simulator's sources) and of those of them whose spins take their torques
-    (precessing poles): no relativistic ones between all pairs, which replaces their terms."""
-    def sources(option, has):
-        return [b.index(i) for i, e in sc.body_data.items() if option in acting and has(e)
-                and i in b.ids and b.mass[b.index(i)] > 0]
-    relativistic = [] if "all_pairs_relativity" in acting else sources(
-            "relativity", lambda e: e.get("relativistic", False))
-    oblate = sources("oblateness", lambda e: any(e.get("zonal", [])))
-    spinning = sources("precessing_poles",
-            lambda e: any(e.get("zonal", [])) and "moment_of_inertia" in e)
+    (with a mass, as the simulator's sources) and of the sources whose spins take their torques
+    (precessing poles: any with a moment of inertia, tesseral and tidal ones too): no relativistic
+    ones between all pairs, which replaces their terms."""
+    def sources(option):
+        return [b.index(i) for i, e in sc.body_data.items() if option in acting
+                and ENTRY_FORCES[option](e) and i in b.ids and b.mass[b.index(i)] > 0]
+    relativistic = [] if "all_pairs_relativity" in acting else sources("relativity")
+    oblate = sources("oblateness")
+    figures = set(relativistic) | set(oblate) | set(sources("tesseral")) | set(sources("tides"))
+    spinning = [k for k in sorted(figures) if "precessing_poles" in acting
+            and "moment_of_inertia" in sc.body_data[b.ids[k]]]
     return relativistic, oblate, spinning
 
 
