@@ -130,7 +130,8 @@ the mouse wheel.
 - On exit, the final state of every body is written to the config's `universe_outfile` (here
   `scenarios/output.csv`, replaced on every run), in the 3D format of
   [universe files](#universe-files). If the `Bodies` section has frames that turn with their bodies
-  or poles that precessed, the section as it is then goes next to it, as `output.bodies.json`.
+  or poles that precessed, the section as it is then goes next to it, as `output.bodies.json`;
+  otherwise one that an earlier run left there is removed.
 - Paths in a config are relative to the config file, so you can start the simulator from any
   directory.
 - `--realism relativity,oblateness` (or `none`; also `all_pairs_relativity`, `precessing_poles`,

@@ -264,6 +264,7 @@ void Config::write_body_data(const fs::path& path,
     }
     std::ofstream file(path);
     file << j_bodies.dump(4) << '\n';
+    file.close();  // a failure to write what was buffered shows then
     if (!file) {
         throw std::runtime_error("Failed to write the bodies' data to `" + path.string() + "`");
     }
@@ -406,10 +407,11 @@ void Config::warn_about_idle_realism() const {
 }
 
 // `v` scaled to its largest component first, so that its length neither overflows nor underflows,
-// then to 1, or nothing if it has no direction
+// then to 1, or nothing if it has no direction (or a component that isn't finite, which std::max
+// may pass over)
 static std::optional<sf::Vector3<double>> unit_vector(const sf::Vector3<double>& v) {
     const double largest = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
-    if (!(std::isfinite(largest) && largest > 0.0)) {
+    if (!(std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && largest > 0.0)) {
         return std::nullopt;
     }
     const sf::Vector3<double> scaled = v / largest;

@@ -1,5 +1,6 @@
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <string>
 
@@ -183,6 +184,16 @@ void test_body_data(const fs::path& dir) {
         const auto parsed = parse(dir, with("/Bodies/Jupiter/pole", pole)).body_data.at("Jupiter");
         CHECK((*parsed.pole - unit).length() < 1e-15);
     }
+    // Not from JSON, which has no NaN, but from code: a direction with a component that isn't a
+    // number is none, wherever the component is (std::max passes over a NaN after the first)
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (const sf::Vector3<double> direction :
+            {sf::Vector3<double>(1.0, nan, 0.0), {0.0, 1.0, nan}}) {
+        Config::BodyData pole{.pole = direction};
+        Config::BodyData meridian{.pole = sf::Vector3<double>(0.0, 0.0, 1.0),
+                .prime_meridian = direction};
+        CHECK(!pole.validate("nan") && !meridian.validate("nan"));
+    }
 
     // The section alone, from a config file
     std::ofstream(dir / "bodies.json") << valid_config().dump(4);
@@ -212,6 +223,8 @@ void test_body_data(const fs::path& dir) {
     invalid.erase("Graphics");  // which isn't read
     std::ofstream(dir / "bodies.json") << invalid.dump(4);
     CHECK_THROWS(Config::read_body_data(dir / "bodies.json"));
+    // A write that fails only when what was buffered goes out, as on a full disk
+    CHECK_THROWS(Config::write_body_data("/dev/full", cfg.body_data));
 
     // Entries by their bodies' indices, without the ids that match no body (warned about)
     const Bodies bodies({"Sun", "Earth", "Jupiter"}, {2e30, 6e24, 1.9e27},

@@ -77,7 +77,8 @@ fs::path body_data_outfile(const fs::path& universe_outfile) {
 
 // Writes the session's Bodies section as it is now next to the universe's output, if any entry
 // changed: the frames that turn with their bodies, the poles that precessed and the spin rates that
-// tides changed. A run from both continues where this one ended.
+// tides changed. A run from both continues where this one ended. Otherwise one that an earlier run
+// wrote there, which the output no longer goes with, is removed.
 void write_body_data_now(const Session& session) {
     const std::vector<Config::IndexedBodyData> now = session.sim->body_data_now(session.body_data);
     std::map<std::string, Config::BodyData> body_data = session.cfg.body_data;
@@ -89,10 +90,13 @@ void write_body_data_now(const Session& session) {
                    || end.spin_rate_rad_s != start.spin_rate_rad_s;
         body_data[session.bodies.id(now[k].index)] = end;
     }
+    const fs::path path = body_data_outfile(session.cfg.io.universe_outfile);
     if (changed) {
-        const fs::path path = body_data_outfile(session.cfg.io.universe_outfile);
         Config::write_body_data(path, body_data);
         Log::info("Wrote the bodies' turned frames and precessed poles to `{}`", path.string());
+    }
+    else if (std::error_code error; fs::remove(path, error)) {
+        Log::info("Removed `{}`, an earlier run's: this one changed no entry", path.string());
     }
 }
 
