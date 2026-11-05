@@ -548,10 +548,11 @@ double Simulation::closing_extra_kick() {
     return extra_synchronized;
 }
 
+// The stats then count the iteration that ended, which the positions' time includes
 void Simulation::post_iteration() {
+    iteration++;
     stats_update_rate_limiter.try_call(std::bind(&Simulation::update_stats, this));
     timestep = requested_timestep.load(std::memory_order::relaxed);
-    iteration++;
 }
 
 double Simulation::compute_plummer_softening(const Bodies& bodies,
@@ -700,5 +701,7 @@ void Simulation::update_stats() {
     stats.iteration = iteration;
     stats.ips = ips_calculator.get_mean<float>();
     stats.real_elapsed_s = elapsed_s;
-    stats.simulated_elapsed_s += iter_delta * timestep;
+    // The steps since the last update times the timestep counted those before a change of it at
+    // the new one: the date was hours off after a change at a million steps a second
+    stats.simulated_elapsed_s = positions_time;
 }

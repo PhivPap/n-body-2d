@@ -1350,9 +1350,9 @@ void BarnesHutCuda::step(double kick, double drift, double extra_kick) {
         const uint32_t sources = static_cast<uint32_t>(extra_sources.size());
         Kernel::locate_sources<<<grid, BLOCK_SIZE, 0, stream>>>(id_d, n, sources_d, sources,
                 source_slot_d);
-        const auto extra_forces = get_extra_lag() != 0.0 ? Kernel::compute_extra_forces<true>
+        const auto extra_kernel = get_extra_lag() != 0.0 ? Kernel::compute_extra_forces<true>
                                                          : Kernel::compute_extra_forces<false>;
-        extra_forces<<<grid, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d, sources, pos_d,
+        extra_kernel<<<grid, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d, sources, pos_d,
                 vel_d, id_d, mass_kg_d, n, get_velocity_lag(), get_extra_lag(), extra_acc_d,
                 reaction_sums_d);
         Kernel::add_extra_reactions<<<sources, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d,

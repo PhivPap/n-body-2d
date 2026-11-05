@@ -362,6 +362,43 @@ void test_pause(SimType simtype) {
     CHECK(extra < 1e-9);
 }
 
+// The simulated time in the stats is that of the positions, each step counted at its own timestep:
+// a massless body moving at 1 m/s, whose x is the time, paused every 20 ms with the timestep set to
+// 1 and 2 s in turn, gives at each pause the iteration and time of the stats' last update (every
+// 8 ms). Counted as the steps since the last update times the timestep then, those before a pause
+// at the timestep after it, the time was off by 7e-2 of itself.
+void test_stats(SimType simtype) {
+    Bodies bodies({"probe"}, {0.0}, {{}}, {{1.0, 0.0, 0.0}});
+    const std::unique_ptr<Simulation> sim =
+            create_sim(sim_config(simtype, 1.0, 1'000'000'000), bodies, {});
+    double time = 0.0, timestep = 1.0;
+    uint64_t iteration = 0;
+    double worst = 0.0;  // relative error
+    uint32_t checked = 0;
+    for (int pause = 0; pause < 20; pause++) {
+        sim->run();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        sim->pause();
+        const Simulation::Stats stats = sim->get_stats();
+        // Updated since the last pause: its steps since are all of `timestep`
+        if (stats.iteration >= iteration && stats.iteration > 0) {
+            const double expected =
+                    time + static_cast<double>(stats.iteration - iteration) * timestep;
+            worst = std::max(worst, std::abs(stats.simulated_elapsed_s / expected - 1.0));
+            checked++;
+        }
+        iteration += std::llround((bodies.pos(0).x - time) / timestep);
+        time = bodies.pos(0).x;
+        timestep = 3.0 - timestep;
+        sim->set_timestep(timestep);
+    }
+    sim->rethrow_error();
+    fmt::println("The stats' simulated time at {} pauses: within {:.3g} of the positions'",
+            checked, worst);
+    CHECK(checked >= 10);
+    CHECK(worst < 1e-15);
+}
+
 // The realism options decide what of the Bodies section acts: with both off a run is the same,
 // bit for bit, as without the section, and with one on as with only the entries that it models
 // (in extra_force_system(), the relativistic star's or the oblate planet's)
@@ -1742,7 +1779,8 @@ int main(int argc, const char* argv[]) {
             {"reactions", test_reactions}, {"realism", test_realism}, {"cadence", test_cadence},
             {"integrator", test_integrator}, {"all-pairs-relativity", test_all_pairs_relativity},
             {"tiny-kicks", test_tiny_kicks}, {"tesseral", test_tesseral},
-            {"tides", test_tides}, {"precessing-poles", test_precessing_poles}};
+            {"tides", test_tides}, {"precessing-poles", test_precessing_poles},
+            {"stats", test_stats}};
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc >= 3 ? argv[2] : "";
     const uint64_t interval = argc >= 4 ? std::strtoull(argv[3], nullptr, 10) : 1;
