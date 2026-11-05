@@ -135,8 +135,8 @@ private:
     bool extra_known = false;  // see extra_forces_known()
     // The tesseral harmonics of the extra forces' sources, by source
     const std::vector<ExtraForces::Tesseral> tesseral;
-    // The time of the positions since the start, the sum of the drifts: the sources' frames turn
-    // with it
+    // The time of the positions since the start, which the sources' frames turn with: the steps'
+    // time (see simulate()), and within a step the sum of its sub-steps' drifts
     double positions_time = 0.0;
     // The spins (angular momenta) of the sources whose poles precess, by source (0 for the
     // others), their polar moments of inertia (0 for the others), the torques of the last

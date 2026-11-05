@@ -414,11 +414,22 @@ void Simulation::simulate() {
     timestep = requested_timestep.load(std::memory_order::relaxed);
     const std::span<const double> sub_steps =
             sim_cfg.realism.fourth_order ? std::span<const double>(FOURTH_ORDER) : LEAPFROG;
+    // The positions' time after a step counts the steps since the run started or the timestep
+    // changed: summed drift by drift, it took a rounding error every (sub-)step, which added up
+    // (in 50 years, 1.4 s of 9.51 s leapfrog steps and 5.3 s of 12 s fourth-order ones, which
+    // turned Mars' frame by 0.02 degrees)
+    double counted_from = positions_time, counted_timestep = timestep;
+    uint64_t counted_steps = 0;
     try {
         // Leapfrog (kick, drift, kick), with each step's last half kick done with the next step's
         // first: the velocities lag the positions by half a step in between. The fourth-order
         // integrator's steps are leapfrog steps of their sub-steps' durations, fused alike.
         while (!stop && iteration < sim_cfg.iterations) {
+            if (timestep != counted_timestep) {
+                counted_from = positions_time;
+                counted_timestep = timestep;
+                counted_steps = 0;
+            }
             for (size_t k = 0; k < sub_steps.size(); k++) {
                 const double drift = sub_steps[k] * timestep;
                 const double kick = velocity_lag + 0.5 * drift;
@@ -432,6 +443,7 @@ void Simulation::simulate() {
                 velocity_lag = 0.5 * drift;
                 positions_time += drift;
             }
+            positions_time = counted_from + static_cast<double>(++counted_steps) * timestep;
             post_iteration();
         }
         if (velocity_lag > 0.0) {

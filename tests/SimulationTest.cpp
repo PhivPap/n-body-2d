@@ -1298,7 +1298,9 @@ std::vector<std::vector<std::array<double, 2>>> random_tesseral(uint32_t degree,
 // momentum with the field (its energy changes by twice the harmonics' potential in 30 orbits), but
 // keeps its Jacobi integral E - spin . L in the turning field: at 2,000 steps an orbit, within 5e-5
 // of their potential (5e-4 every 16 steps), which a frame turning the wrong way, or at half the
-// rate, breaks. After the run its prime meridian is the frame's then. The GPU refuses them.
+// rate, breaks. After the run its prime meridian is the frame's then, at the steps' time (summed
+// step by step, the time of 60,000 steps that aren't whole seconds turned it 8e-11 rad wrong). The
+// GPU refuses them.
 void test_tesseral(SimType simtype) {
     constexpr double MASS = 6.4e23, RADIUS = 3.4e6, J2 = 2e-3;
     constexpr uint32_t DEGREE = 8;
@@ -1419,13 +1421,15 @@ void test_tesseral(SimType simtype) {
     // How much the energy swings: the tesseral potential's size
     const double swing = mu / AXIS * 3e-5 * std::pow(RADIUS / AXIS, 2);
     fmt::println("Tesseral harmonics against their potential's gradient: {:.3g}; a probe's "
-            "energy changes by {:.3g} of their potential, its Jacobi integral by {:.3g}",
-            max_error, energy_change / swing, jacobi_change / swing);
+            "energy changes by {:.3g} of their potential, its Jacobi integral by {:.3g}; the "
+            "prime meridian {:.3g} from the frame's", max_error, energy_change / swing,
+            jacobi_change / swing, (meridian_now - meridian_end).length());
     CHECK(all_finite(probe));
     CHECK(max_error < 1e-7);
     CHECK(energy_change > swing);
     CHECK(jacobi_change < 1e-3 * swing);
-    CHECK((meridian_now - meridian_end).length() < 1e-9);  // the drifts' sum rounds (8e-11)
+    // The frame turned for the steps' time (the drifts' sum made 8e-11)
+    CHECK((meridian_now - meridian_end).length() < 1e-13);
 }
 
 // The force of the tide that a body of mass m at r, moving at v relative to a source of mass
