@@ -146,6 +146,10 @@ private:
     std::vector<double> moments;
     std::vector<ExtraForces::Vec> extra_torques;
     double spin_kick = 0.0;
+    // The torques of the last evaluation that opened a block of steps, which bring the spins
+    // forward to the positions' time (see prepare_extra_sources()): a synchronization's in the
+    // middle of a block, whose kick the next step takes back, leaves them as they were
+    std::vector<ExtraForces::Vec> opening_torques;
     // The pass between all pairs' copy of the bodies
     mutable Eih::Arrays all_pairs;
 

@@ -148,7 +148,7 @@ EXTRA_FORCES_HOST_DEVICE inline Vec relativity(const Vec& r, const Vec& lagged_v
 
 // The acceleration of a body at r from an oblate body's zonal harmonics up to J_DEGREE (DEGREE at
 // least the source's degree, whose coefficients beyond it are 0), the gradient of
-// mu / r sum_n J_n (R / r)^n P_n(s), with s = r_hat . pole:
+// -mu / r sum_n J_n (R / r)^n P_n(s), with s = r_hat . pole:
 //     -mu sum_n J_n R^n / rho^(n + 2) [P_n'(s) pole - (s P_n'(s) + (n + 1) P_n(s)) r_hat]
 // with rho = max(|r|, floor): a body inside the radius feels the surface's field, and one at the
 // center nothing. The Legendre polynomials and their derivatives come from

@@ -1588,8 +1588,9 @@ void test_tides(SimType simtype) {
 // sin(23.44) dt)^2 / 2 a step, 5e-13 in a year of hourly steps (8e-12 every 16 steps), and the
 // Moon's and the Earth's orbital angular momenta and the spin add up to the same within 1e-9 of
 // what the spin changed by. Over 23 years, a run paused many times ends within 1e-10 of an
-// uninterrupted one, its pole within 4e-15 rad of the 4e-3 rad that it turned by. The GPU refuses
-// them.
+// uninterrupted one, its pole within 4e-15 rad of the 4e-3 rad that it turned by. The poles
+// evaluated from the spins brought to the positions' time, the fourth-order integrator converges
+// at its order with a pole that turns fast. The GPU refuses them.
 void test_precessing_poles(SimType simtype) {
     constexpr double SUN = 1.989e30, EARTH = 5.972e24, MOON = 7.346e22, AU = 1.496e11;
     constexpr double MOON_AXIS = 3.844e8, RADIUS = 6.378137e6, J2 = 1.0826e-3, MOMENT = 0.3307;
@@ -1667,6 +1668,44 @@ void test_precessing_poles(SimType simtype) {
         }
     }
 
+    // A pole that a star turns fast, and a moon that feels it: a planet of J2 0.015, 0.05 AU from a
+    // star, its pole 18 degrees from its orbit's and spinning in 10 hours, turns by 1 degree in the
+    // four days that its moon, 3 radii out and 20 degrees from its equator, goes round 15 times in.
+    // With the fourth-order integrator, the moon's error falls by 16.2-16.7 times from 20 s steps
+    // to 10 s (against 2.5 s), while the pole evaluated from the spin as it lags the positions,
+    // unsynchronized, made it 2.9; every 16 steps the impulse splitting's second order dominates
+    // (4.2) either way
+    constexpr double STAR = 2e30, PLANET = 1e28, FAST_RADIUS = 7e7, SATELLITE = 1e23;
+    constexpr double PLANET_AXIS = 7.5e9, SATELLITE_AXIS = 3.0 * FAST_RADIUS;
+    const double planet_speed = std::sqrt(G * (STAR + PLANET) / PLANET_AXIS);
+    const double satellite_speed = std::sqrt(G * (PLANET + SATELLITE) / SATELLITE_AXIS);
+    const Vector fast_pole = Vector(0.1, 0.3, 0.95).normalized();
+    const Vector equator_x = fast_pole.cross(Vector(0.0, 0.0, 1.0)).normalized();
+    const Vector equator_y = fast_pole.cross(equator_x);
+    const double satellite_tilt = 20.0 * std::numbers::pi / 180.0;
+    const Bodies fast_initial({"star", "planet", "moon"}, {STAR, PLANET, SATELLITE},
+            {{}, {PLANET_AXIS, 0.0, 0.0},
+                    Vector(PLANET_AXIS, 0.0, 0.0) + SATELLITE_AXIS * equator_x},
+            {{}, {0.0, planet_speed, 0.0},
+                    Vector(0.0, planet_speed, 0.0)
+                            + satellite_speed
+                                      * (std::cos(satellite_tilt) * equator_y
+                                              + std::sin(satellite_tilt) * fast_pole)});
+    const auto fast_planet = body_data({.radius_m = FAST_RADIUS, .zonal = {0.015},
+            .pole = fast_pole, .spin_rate_rad_s = 1.7e-4, .moment_of_inertia = 0.25}, 1);
+    const auto moon_after = [&](double timestep) {
+        Config::Simulation fast_cfg = cfg;
+        fast_cfg.realism.fourth_order = true;
+        fast_cfg.timestep = timestep;
+        fast_cfg.iterations = static_cast<uint64_t>(3.5e5 / timestep);
+        Bodies bodies = fast_initial;
+        simulate(fast_cfg, bodies, fast_planet);
+        return bodies.pos(2) - bodies.pos(1);
+    };
+    const Vector fine = moon_after(2.5);
+    const double convergence =
+            (moon_after(20.0) - fine).length() / (moon_after(10.0) - fine).length();
+
     // Paused many times: the Earth and the Moon for 23 years
     Config::Simulation long_cfg = cfg;
     long_cfg.iterations = 200000;
@@ -1678,10 +1717,12 @@ void test_precessing_poles(SimType simtype) {
     const double pole_difference = (*pole_interrupted.pole - *pole_uninterrupted.pole).length();
 
     fmt::println("The spin's size changes by {:.3g}, the angular momentum by {:.3g} of what the "
-            "spin changed by; paused, {:.3g} and the pole by {:.3g} rad", size_change, balance,
-            pause_difference, pole_difference);
+            "spin changed by; paused, {:.3g} and the pole by {:.3g} rad; a fast precession's "
+            "error falls {:.3g} times when the step halves", size_change, balance,
+            pause_difference, pole_difference, convergence);
     CHECK(size_change < 5e-11);
     CHECK(balance < 1e-8);
+    CHECK(convergence > (extra_force_interval == 1 ? 8.0 : 3.0));
     CHECK(pause_difference < 1e-9);
     CHECK(pole_difference < 1e-13);
 }

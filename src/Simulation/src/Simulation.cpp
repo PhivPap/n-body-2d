@@ -339,7 +339,8 @@ Simulation::Simulation(const Config::Simulation& sim_cfg, Bodies& bodies,
           requested_timestep(sim_cfg.timestep), timestep(sim_cfg.timestep),
           tesseral(tesseral_harmonics(extra_sources, body_data)),
           moments(spin_moments(extra_sources, body_data, sim_cfg)),
-          extra_torques(extra_sources.size()), all_pairs(all_pairs_relativity ? bodies.n : 0) {
+          extra_torques(extra_sources.size()), opening_torques(extra_sources.size()),
+          all_pairs(all_pairs_relativity ? bodies.n : 0) {
     for (size_t s = 0; s < extra_sources.size(); s++) {
         spins.push_back((moments[s] * extra_sources[s].spin_rate) * extra_sources[s].pole);
     }
@@ -434,10 +435,14 @@ void Simulation::simulate() {
                 const double drift = sub_steps[k] * timestep;
                 const double kick = velocity_lag + 0.5 * drift;
                 const double extra = extra_kick(kick, k == 0);
-                if (extra != 0.0 && !extra_known) {
+                const bool evaluates = extra != 0.0 && !extra_known;
+                if (evaluates) {
                     prepare_extra_sources();
                 }
                 step(kick, drift, extra);
+                if (evaluates) {
+                    opening_torques = extra_torques;
+                }
                 spin_kick += extra;
                 extra_known = false;
                 velocity_lag = 0.5 * drift;
@@ -452,6 +457,10 @@ void Simulation::simulate() {
                 prepare_extra_sources();
             }
             step(velocity_lag, 0.0, extra);
+            // Its accelerations open the next block if one starts there (every step at K = 1)
+            if (extra != 0.0 && (sim_cfg.realism.extra_force_interval == 1 || extra_steps == 0)) {
+                opening_torques = extra_torques;
+            }
             spin_kick += extra;
             extra_known = extra != 0.0;
             velocity_lag = 0.0;
@@ -471,14 +480,19 @@ void Simulation::simulate() {
 
 // Before an evaluation of the extra forces: the spins take the extra kicks since the last one with
 // its torques, as the velocities took them with its accelerations, the sources' poles and their
-// tides' spins follow them, and the sources' frames turn to the positions' time
+// tides' spins follow them, and the sources' frames turn to the positions' time. Having taken the
+// velocities' extra kicks, the spins lag the positions as their extra share does: the poles and the
+// tides' spins come from them brought forward by the torques that opened the last block (as the
+// 1PN term brings the velocities forward by their pulls), which leaves an error of the second
+// order in the step. Half a step behind, a pole that precesses made the integrators first order.
 void Simulation::prepare_extra_sources() {
     for (size_t s = 0; s < extra_sources.size(); s++) {
         Source& source = extra_sources[s];
         if (moments[s] > 0.0) {
             spins[s] = spins[s] + spin_kick * extra_torques[s];
-            source.pole = ExtraForces::inv_sqrt(dot(spins[s], spins[s])) * spins[s];
-            source.spin = (1.0 / moments[s]) * spins[s];
+            const Vec spin = spins[s] + (velocity_lag + extra_lag) * opening_torques[s];
+            source.pole = ExtraForces::inv_sqrt(dot(spin, spin)) * spin;
+            source.spin = (1.0 / moments[s]) * spin;
         }
         if (source.tesseral_degree > 0) {
             ExtraForces::orient(source, positions_time);
