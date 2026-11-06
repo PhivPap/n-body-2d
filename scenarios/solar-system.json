@@ -60,6 +60,8 @@
             "color_mode": "Groups",
             "exposure_ev": 0.0,
             "bloom": true,
+            "depth_cue": 1.0,
+            "reference_radius_m": 100000.0,
             "groups": {
                 "Sun": {
                     "color": "#ffd27f",
@@ -110,6 +112,12 @@
             "radius_m": 696000000.0,
             "zonal": [2.19613915165298e-07],
             "pole": [0.12235349347232782, -0.0310378702450671, 0.9920011457885356]
+        },
+        "Mercury": {
+            "radius_m": 2439400.0
+        },
+        "Venus": {
+            "radius_m": 6051800.0
         },
         "Earth": {
             "radius_m": 6378136.6,
@@ -183,7 +191,110 @@
             "pole": [0.3585765089087283, -0.31440959287033216, 0.878959325094137]
         },
         "Pluto": {
+            "radius_m": 1188300.0,
             "pole": [-0.677967909916917, 0.624497537629506, -0.3877658296157241]
+        },
+        "Moon": {
+            "radius_m": 1737400.0
+        },
+        "Phobos": {
+            "radius_m": 11080.0
+        },
+        "Deimos": {
+            "radius_m": 6200.0
+        },
+        "Io": {
+            "radius_m": 1821490.0
+        },
+        "Europa": {
+            "radius_m": 1560800.0
+        },
+        "Ganymede": {
+            "radius_m": 2631200.0
+        },
+        "Callisto": {
+            "radius_m": 2410300.0
+        },
+        "Mimas": {
+            "radius_m": 198200.0
+        },
+        "Enceladus": {
+            "radius_m": 252100.0
+        },
+        "Tethys": {
+            "radius_m": 531000.0
+        },
+        "Dione": {
+            "radius_m": 561400.0
+        },
+        "Rhea": {
+            "radius_m": 763500.0
+        },
+        "Titan": {
+            "radius_m": 2575000.0
+        },
+        "Hyperion": {
+            "radius_m": 135000.0
+        },
+        "Iapetus": {
+            "radius_m": 734300.0
+        },
+        "Miranda": {
+            "radius_m": 235800.0
+        },
+        "Ariel": {
+            "radius_m": 578900.0
+        },
+        "Umbriel": {
+            "radius_m": 584700.0
+        },
+        "Titania": {
+            "radius_m": 788900.0
+        },
+        "Oberon": {
+            "radius_m": 761400.0
+        },
+        "Proteus": {
+            "radius_m": 210000.0
+        },
+        "Triton": {
+            "radius_m": 1352600.0
+        },
+        "Nereid": {
+            "radius_m": 170000.0
+        },
+        "Charon": {
+            "radius_m": 606000.0
+        },
+        "Nix": {
+            "radius_m": 19300.0
+        },
+        "Hydra": {
+            "radius_m": 20900.0
+        },
+        "Ceres": {
+            "radius_m": 469700.0
+        },
+        "Vesta": {
+            "radius_m": 262700.0
+        },
+        "Pallas": {
+            "radius_m": 256000.0
+        },
+        "Hygiea": {
+            "radius_m": 217000.0
+        },
+        "Eris": {
+            "radius_m": 1163000.0
+        },
+        "Haumea": {
+            "radius_m": 798000.0
+        },
+        "Makemake": {
+            "radius_m": 715000.0
+        },
+        "Halley": {
+            "radius_m": 5500.0
         }
     },
     "Scenario": {

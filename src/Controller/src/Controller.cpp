@@ -235,10 +235,14 @@ void Controller::handle_events(sf::RenderWindow& window) {
                 key_pressed->control ? graphics.trails_length_increase() : timestep_increase();
                 break;
             case sf::Keyboard::Scan::Up:
-                key_pressed->control ? graphics.stretch_increase() : graphics.body_size_increase();
+                key_pressed->control ? graphics.stretch_increase()
+                : key_pressed->shift ? graphics.depth_cue_increase()
+                                     : graphics.body_size_increase();
                 break;
             case sf::Keyboard::Scan::Down:
-                key_pressed->control ? graphics.stretch_decrease() : graphics.body_size_decrease();
+                key_pressed->control ? graphics.stretch_decrease()
+                : key_pressed->shift ? graphics.depth_cue_decrease()
+                                     : graphics.body_size_decrease();
                 break;
             case sf::Keyboard::Scan::F1:
                 graphics.toggle_commands_panel();

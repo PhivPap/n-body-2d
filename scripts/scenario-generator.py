@@ -47,6 +47,15 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     grows by 0.8% in two rotations (0.6% at 0.5); the disk-dominated galaxy-barred's median is
     1.1% at 0.7 and 0.46% at 0.5 (p99 1.0%, razor-thin 0.76%). In a near-uniform sphere they pull
     its inside in: the toy universe turns around 0.6% smaller at 0.5 than at 0.3, 1.4% at 0.7.
+  * The look (Graphics.render): each scenario's colours and brightnesses (`styles`), colour mode
+    and cues. Bodies with a real size have their radius in the Bodies section (RADII and the
+    harmonics' reference radii for the Solar System, published radii for the other systems' stars
+    and planets), which makes them (R / reference_radius)^2 as bright; black holes have none, as
+    the renderer has no dark bodies and a radius would floor their relativity's distances. The
+    depth cue k makes bodies (d_t / d)^k as bright, d_t the camera's distance from its target and
+    d theirs from the eye: 1.5 for the galaxies (from inside one, its near stars stand out), 1 for
+    the 3D systems and disks seen obliquely, 0 for the top views of planar systems (their window's
+    corners would dim) and cosmic-web (its Density colours read light as density).
   * The simulator integrates with a fixed global timestep, so a scenario can only contain orbits
     whose periods are within a few orders of magnitude of each other (a moon around a planet inside
     a galaxy would need ~1e10 steps per galactic orbit). Scenarios are designed around that: the
@@ -162,6 +171,8 @@ def mass_from_gm(gm_km3_s2):
 M_SUN = mass_from_gm(1.32712440041e11)
 M_EARTH = mass_from_gm(398600.435507)
 M_JUPITER = mass_from_gm(126686531.9)
+R_EARTH = 6371.0 * KM  # mean
+R_JUPITER = 71492.0 * KM  # equatorial, at 1 bar
 
 # ------------------------------------------------------------------------------------------------
 # Simulator model (keep in sync with src/common_lib/Constants and src/Simulation)
@@ -203,6 +214,7 @@ FOV_DEG = 45.0  # the camera's vertical field of view
 COLOR_MODES = ("White", "Groups", "Speed", "Doppler", "Density")  # Graphics.render.color_mode
 EXPOSURE_EV_RANGE = (-10.0, 10.0)
 GROUP_BRIGHTNESS_RANGE = (0.0, 16.0)  # 0 draws a group as hidden
+DEPTH_CUE_RANGE = (0.0, 4.0)  # Graphics.render.depth_cue
 # Bodies are named unless their id group (id_group()) is a population: more than
 # NAMED_GROUP_MAX_SIZE members, or more than NAMED_SEQUENCE_MAX_SIZE numbered in sequence. The
 # legend's rows are the populations, largest first; past LEGEND_GROUPS_MAX they are "Other".
@@ -1167,6 +1179,11 @@ class Scenario:
     virial_prefix: str = ""  # ids of the subsystem whose virial ratio is reported
     color_mode: str = "Groups"  # the starting colour mode, one of COLOR_MODES
     styles: dict = field(default_factory=dict)  # body id or id group -> style()
+    # The depth cue k (Graphics.render.depth_cue: bodies (d_t / d)^k as bright, d_t the camera's
+    # distance from its target, d theirs from the eye) and the radius [m] at which a body with a
+    # radius in the Bodies section keeps its light, (R / R_ref)^2 of it otherwise
+    depth_cue: float = 0.0
+    reference_radius: float = R_SUN
     # The Bodies section, the bodies' physical data by id (body_entry()), and the realism options
     # (REALISM_OPTIONS) that its config turns on: none, but where accuracy is the point
     body_data: dict = field(default_factory=dict)
@@ -1292,6 +1309,23 @@ ZONAL_HARMONICS = {
     "Uranus": (25559.0, [3510.7e-6, 0.0, -34.2e-6]),
     "Neptune": (25225.0, [3408.4e-6, 0.0, -33.4e-6]),
 }
+# The radii [km] of the Solar System's bodies without zonal harmonics (whose radius is their
+# harmonics' reference radius), which the simulator draws them by (their light, and their size on
+# screen): mean radii, the IAU WGCCRE's (Archinal et al. 2018) for the planets and moons, Saturn's
+# small inner moons from Thomas et al. (2013), New Horizons' for Pluto and Charon (Nimmo et al.
+# 2017) and the volume-equivalent radii of Nix and Hydra (Weaver et al. 2016), Dawn's for Ceres and
+# Vesta, shape models' for Pallas (Marsset et al. 2020), Hygiea (Vernazza et al. 2020), Eris
+# (Sicardy et al. 2011), Haumea (Ortiz et al. 2017) and Makemake (Ortiz et al. 2012), and Halley's
+# nucleus, 11 km across (Keller et al. 1986)
+RADII = {"Mercury": 2439.4, "Venus": 6051.8, "Pluto": 1188.3, "Moon": 1737.4, "Phobos": 11.08,
+        "Deimos": 6.2, "Io": 1821.49, "Europa": 1560.8, "Ganymede": 2631.2, "Callisto": 2410.3,
+        "Pan": 14.1, "Daphnis": 3.8, "Atlas": 15.1, "Prometheus": 43.1, "Pandora": 40.7,
+        "Epimetheus": 58.2, "Janus": 89.2, "Mimas": 198.2, "Enceladus": 252.1, "Tethys": 531.0,
+        "Dione": 561.4, "Rhea": 763.5, "Titan": 2575.0, "Hyperion": 135.0, "Iapetus": 734.3,
+        "Miranda": 235.8, "Ariel": 578.9, "Umbriel": 584.7, "Titania": 788.9, "Oberon": 761.4,
+        "Proteus": 210.0, "Triton": 1352.6, "Nereid": 170.0, "Charon": 606.0, "Nix": 19.3,
+        "Hydra": 20.9, "Ceres": 469.7, "Vesta": 262.7, "Pallas": 256.0, "Hygiea": 217.0,
+        "Eris": 1163.0, "Haumea": 798.0, "Makemake": 715.0, "Halley": 5.5}
 # Mars' tesseral harmonics, the orders m >= 1 of degrees 2 to 6: JPL's MRO120F
 # (Konopliv et al. 2020), normalized [C_nm, S_nm] as its table has them, at ZONAL_HARMONICS' radius
 # and in the frame of IAU_ROTATION's Mars (Kuchynka et al. 2014), whose pole and prime meridian are
@@ -1413,15 +1447,18 @@ def equatorial_mu(mu, entry, r):
 
 def body_entry(name, relativistic=False, pole=None, epoch=J2000_EPOCH):
     """A body's entry of the Bodies section: relativistic or not, its zonal and tesseral harmonics
-    with their radius if ZONAL_HARMONICS and TESSERAL_HARMONICS have them, its moment of inertia
-    and its tides (MOMENTS_OF_INERTIA, TIDES), and its spin axis (`pole`, else IAU_ROTATION's at
-    `epoch`), which the harmonics turn about and the inspector measures satellites' inclinations
-    from, with the spin rate that its moment of inertia and its tides need and the prime meridian
-    that its tesseral harmonics' frame starts from."""
+    with their radius if ZONAL_HARMONICS and TESSERAL_HARMONICS have them, else its radius from
+    RADII if it has one, its moment of inertia and its tides (MOMENTS_OF_INERTIA, TIDES), and its
+    spin axis (`pole`, else IAU_ROTATION's at `epoch`), which the harmonics turn about and the
+    inspector measures satellites' inclinations from, with the spin rate that its moment of
+    inertia and its tides need and the prime meridian that its tesseral harmonics' frame starts
+    from."""
     entry = {"relativistic": True} if relativistic else {}
     if name in ZONAL_HARMONICS:
         radius, zonal = ZONAL_HARMONICS[name]
         entry.update(radius_m=radius * KM, zonal=zonal)
+    elif name in RADII:
+        entry["radius_m"] = RADII[name] * KM
     if name in TESSERAL_HARMONICS:
         entry["tesseral"] = TESSERAL_HARMONICS[name]
     if pole is not None:
@@ -1591,12 +1628,15 @@ def maxwell_ring(rng, unstable):
         "Seven Earth-sized planets in a resonant chain around a red dwarf")
 def trappist_1(rng, scale):
     star = 0.0898 * M_SUN
-    # name, period [d], mass [M_earth], e, inclination to the sky [deg]   (Agol et al. 2021; e from
-    # Grimm et al. 2018)
-    planets = [("b", 1.510826, 1.374, 0.006, 89.728), ("c", 2.421937, 1.308, 0.007, 89.778),
-            ("d", 4.049219, 0.388, 0.008, 89.896), ("e", 6.101013, 0.692, 0.005, 89.793),
-            ("f", 9.207540, 1.039, 0.010, 89.740), ("g", 12.352446, 1.321, 0.002, 89.742),
-            ("h", 18.772866, 0.326, 0.006, 89.805)]
+    # name, period [d], mass [M_earth], e, inclination to the sky [deg], radius [R_earth]   (Agol
+    # et al. 2021; e from Grimm et al. 2018)
+    planets = [("b", 1.510826, 1.374, 0.006, 89.728, 1.116),
+            ("c", 2.421937, 1.308, 0.007, 89.778, 1.097),
+            ("d", 4.049219, 0.388, 0.008, 89.896, 0.788),
+            ("e", 6.101013, 0.692, 0.005, 89.793, 0.920),
+            ("f", 9.207540, 1.039, 0.010, 89.740, 1.045),
+            ("g", 12.352446, 1.321, 0.002, 89.742, 1.129),
+            ("h", 18.772866, 0.326, 0.006, 89.805, 0.755)]
     # The x-y plane is the planets' mean plane and the x axis their line of nodes on the sky, which
     # transits don't measure: the nodes are aligned and the planets transit the same side of the
     # star, as Agol et al. argue, so the orbits are within 0.17 degrees of each other.
@@ -1604,7 +1644,7 @@ def trappist_1(rng, scale):
     # Mean longitudes satisfying the measured three-body Laplace angles (Luger et al. 2017)
     lam = trappist_longitudes(rng)
     sats = []
-    for (p, period, m_e, e, inclination), l in zip(planets, lam):
+    for (p, period, m_e, e, inclination, _), l in zip(planets, lam):
         m = m_e * M_EARTH
         a = (G * (star + m) * (period * DAY) ** 2 / (4 * math.pi ** 2)) ** (1 / 3)
         varpi = rng.uniform(0, 2 * math.pi)
@@ -1618,7 +1658,11 @@ def trappist_1(rng, scale):
             View(1.15 * a_h), show_period=planets[-1][1] * DAY, show_seconds=12,
             pairs=pairs, trails=12, check_time=2000 * planets[-1][1] * DAY,
             tips=["The whole system would fit well inside Mercury's orbit."],
-            styles={"TRAPPIST-1": style("#ff9a6a")})  # the red dwarf
+            styles={"TRAPPIST-1": style("#ff9a6a")},  # the red dwarf
+            reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
+            # The star's radius 0.1192 of the Sun's (Agol et al. 2021)
+            body_data={"TRAPPIST-1": {"radius_m": 0.1192 * R_SUN}} | {f"TRAPPIST-1{p}": {
+                    "radius_m": radius * R_EARTH} for p, *_, radius in planets})
 
 
 def trappist_longitudes(rng):
@@ -2141,13 +2185,19 @@ SOLAR_SYSTEM_INTERVALS = [(1, ""),
 
 
 def solar_system_data(epoch):
-    """The Solar System's Bodies section at `epoch`: the Sun relativistic, the zonal harmonics of
-    the Sun and the planets that have them in ZONAL_HARMONICS, Mars' tesseral ones, the Earth's and
-    Mars' moments of inertia and tides, and the spin axes of those and Pluto (IAU_ROTATION), which
-    the inspector measures their satellites' inclinations from."""
-    return {name: body_entry(name, relativistic=name == "Sun", epoch=epoch)
-            for name in IAU_ROTATION}
+    """The Solar System's Bodies section at `epoch`: every body's radius, the Sun relativistic, the
+    zonal harmonics of the Sun and the planets that have them in ZONAL_HARMONICS, Mars' tesseral
+    ones, the Earth's and Mars' moments of inertia and tides, and the spin axes of those and Pluto
+    (IAU_ROTATION), which the inspector measures their satellites' inclinations from."""
+    names = ["Sun", *PLANET_GM, *(moon for moons in MOONS.values() for moon, _ in moons),
+            *(name for name, _ in MINOR_BODIES)]
+    return {name: body_entry(name, relativistic=name == "Sun", epoch=epoch) for name in names}
 
+
+# The radius at which a body keeps its light: the Solar System's are all drawn by their radii, the
+# smallest ones barely (Phobos 1/80 of a body at the reference radius, the Sun 48 million times
+# as bright), which the tone curve's logarithm shows from the Sun down to Mimas
+SOLAR_SYSTEM_REFERENCE_RADIUS = 100 * KM
 
 # The planets' and the Sun's colours (their moons are white)
 PLANET_STYLES = {name: style(color) for name, color in (("Sun", "#ffd27f"), ("Mercury", "#b8b8b8"),
@@ -2183,6 +2233,7 @@ def solar_system(rng, scale):
                     "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
                     "left-drag turns the view, T looks down on the ecliptic."],
             styles=PLANET_STYLES, body_data=solar_system_data(J2000_EPOCH),
+            depth_cue=1.0, reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
             realism_options=SOLAR_SYSTEM_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
             epoch=J2000_EPOCH,
             # Without their planets' oblateness to hold them to the equators, Miranda's orbit
@@ -2298,6 +2349,7 @@ def solar_system_1976(rng, scale):
                     "Right-drag around a planet to select it with its moons, F to follow it, C to "
                     "centre it, then zoom in; Shift+F shows the moons' loops around it."],
             styles=PLANET_STYLES, body_data=solar_system_data(EPOCH_1976),
+            depth_cue=1.0, reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
             realism=SOLAR_SYSTEM_1976_REALISM,
             realism_options=SOLAR_SYSTEM_1976_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
             epoch=EPOCH_1976,
@@ -2389,7 +2441,7 @@ def sgr_a_star(rng, scale):
                     "from Earth: S2 swings from 4,000 km/s away from us to 2,000 towards us as "
                     "it rounds the black hole.",
                     "Zoom out to see the outer S-stars (periods up to ~3600 years)."],
-            styles={"S": style("#a8c4ff")},  # young blue stars
+            styles={"S": style("#a8c4ff")}, depth_cue=1.0,  # young blue stars
             body_data={"Sgr A*": body_entry("Sgr A*", relativistic=True)},
             # bench, All Pairs, 1.64M steps/s without; S2 turns by 12.11' an orbit at every
             # interval (the --verify check)
@@ -2450,7 +2502,14 @@ def kepler_16(rng, scale):
             check=bound_fraction_check("outer debris", outer, ("Kepler-16A", "Kepler-16B")),
             tips=["The two stars and the planet are the bodies that never leave the centre."],
             styles={"debris": style("#c8b89a"), "Kepler-16A": style("#ffd9a0"),
-                    "Kepler-16B": style("#ff9f6a")})
+                    "Kepler-16B": style("#ff9f6a")},
+            # Their radii from the transits (Doyle et al. 2011), a debris particle as bright as
+            # star A: with their 1,500 blocks the auto exposure's white point is the brightest's,
+            # which a brighter star would set, dimming the debris
+            reference_radius=0.6489 * R_SUN,
+            body_data={"Kepler-16A": {"radius_m": 0.6489 * R_SUN},
+                    "Kepler-16B": {"radius_m": 0.22623 * R_SUN},
+                    "Kepler-16b": {"radius_m": 0.7538 * R_JUPITER}})
 
 
 # ------------------------------------------------------------------------------------------------
@@ -2700,7 +2759,10 @@ def saturn_rings(rng, scale, realism=()):
                     "are about ten metres thick. T looks straight down on them."],
             styles={"ring": style("#e8dcc0"), "Saturn": style("#ead39a"),
                     "Titan": style("#e8a85c")},
-            body_data={"Saturn": data}, realism=realism,
+            # A ring particle is a body of 1,000 km: Saturn 3,600 times as bright, Mimas 0.04
+            depth_cue=1.0, reference_radius=1000 * KM,
+            body_data={"Saturn": data} | {m.name: body_entry(m.name) for m in moons},
+            realism=realism,
             # bench, GPU, 3.1k steps/s without; Mimas' node 1.004 of the theory at every
             # interval (the --verify check). Rings and moons placed for the other field are 60 to
             # 90 times thicker after 20 days (0.0003-0.00044 degrees against 5e-6).
@@ -2763,7 +2825,7 @@ def binary_black_hole(rng, scale):
                     "red, the side coming closer blue.",
                     "Turn the disk edge-on (left-drag) to see the scattered clouds puff it up "
                     "around the cavity."],
-            styles={"gas": style("#ffb070")})
+            styles={"gas": style("#ffb070")}, depth_cue=1.0)
 
 
 @scenario("solar-system-belts", "disks",
@@ -2858,7 +2920,7 @@ def solar_system_belts(rng, scale):
                     "Turn the view edge-on (left-drag) to compare the belts' thickness: the "
                     "Trojans are the puffiest, the cold classical Kuiper belt the flattest."],
             styles=PLANET_STYLES | {"mainbelt": style("#c9b79c"), "hilda": style("#ffb36b"),
-                    "trojan": style("#7fe0b0"), "kuiper": style("#8fb8ff")})
+                    "trojan": style("#7fe0b0"), "kuiper": style("#8fb8ff")}, depth_cue=1.0)
 
 
 @scenario("stellar-flyby", "disks", "A passing star tears through two debris disks (90k bodies)")
@@ -2908,7 +2970,15 @@ def stellar_flyby(rng, scale):
             tips=["The stars pass each other ~650 years in. Turn the view (left-drag) to watch "
                     "the first disk warp out of its plane."],
             styles={"disk-A": style("#8ab4ff"), "disk-B": style("#ffb36b"),
-                    "Star-A": style("#fff0d0"), "Star-B": style("#ffd0a0")})
+                    "Star-A": style("#fff0d0"), "Star-B": style("#ffd0a0")},
+            # The Sun-like star's radius, a main-sequence star of 0.6 solar masses', and Saturn's
+            # and Neptune's for the planets of their masses
+            # A debris particle a body a tenth of the Sun's size: the stars 100 and 36 times as
+            # bright
+            depth_cue=1.0, reference_radius=0.1 * R_SUN,
+            body_data={"Star-A": {"radius_m": R_SUN}, "Star-B": {"radius_m": 0.6 * R_SUN},
+                    "A-planet-1": {"radius_m": 58232.0 * KM},
+                    "A-planet-2": {"radius_m": 24622.0 * KM}})
 
 
 @scenario("protoplanetary-disk", "disks",
@@ -2958,7 +3028,11 @@ def protoplanetary_disk(rng, scale):
                     spiral_check),
             tips=["Turn the disk edge-on (left-drag) to see how thin it is, and T to look down on "
                     "the spirals."],
-            styles={"disk": style("#ffb878"), "Star": style("#ffe0a0")})
+            styles={"disk": style("#ffb878"), "Star": style("#ffe0a0")},
+            # A solar-mass star a million years old is about twice the Sun's size (pre-main-
+            # sequence models, Baraffe et al. 2015)
+            body_data={"Star": {"radius_m": 2 * R_SUN}},
+            depth_cue=1.0, reference_radius=0.25 * R_SUN)  # the star 64 particles' light
 
 
 # ------------------------------------------------------------------------------------------------
@@ -3157,6 +3231,11 @@ def galaxy_noise(scale):
     return 1 / min(scale, 1.0)
 
 
+# From inside a galaxy, its near stars stand out at this depth cue, and its disk still shows; more
+# lets the near stars outshine it
+GALAXY_DEPTH_CUE = 1.5
+
+
 def galaxy_scenario(bodies, fld, eps, description, view, show_seconds, tips, check_rot=2.0,
         show_radius=8 * KPC, theta=0.3, trails=0.0, virial_prefix="", styles=None, check=None,
         early_check=None, early_rot=0.0):
@@ -3167,7 +3246,7 @@ def galaxy_scenario(bodies, fld, eps, description, view, show_seconds, tips, che
             softening=eps, dt_max=galaxy_dt_max(fld, eps), trails=trails, theta=theta, tips=tips,
             self_gravitating=True, check_time=check_rot * T, virial_prefix=virial_prefix,
             styles=galaxy_styles() if styles is None else styles, check=check,
-            early_check=early_check, early_time=early_rot * T)
+            early_check=early_check, early_time=early_rot * T, depth_cue=GALAXY_DEPTH_CUE)
 
 
 @scenario("galaxy-spiral", "galactic", "A disk galaxy that grows its own spiral arms (300k bodies)")
@@ -3366,7 +3445,7 @@ def tidal_stream(rng, scale):
                     f"the streams stay near its plane; {legend_key(bodies, 'host-h')} hides the "
                     "host's dark halo."],
             styles={"dwarf": style("#bcd3ff"), "host-b": style("#ffd08a"),
-                    "host-h": style("#7d6aa8", 0.25)})
+                    "host-h": style("#7d6aa8", 0.25)}, depth_cue=GALAXY_DEPTH_CUE)
 
 
 def disruption_check(label, prefix, center, radius, bound=(0.4, 0.6), left=0.05):
@@ -3422,7 +3501,7 @@ def tidal_disruption(rng, scale):
             check=disruption_check("star", "star-", "black-hole", R_SUN),
             tips=["The star reaches the black hole after a few hours of simulated time.",
                     "Press V for the Speed colours: the escaping half of the debris is the "
-                    "fastest."], styles={"star": style("#ffcf9f")})
+                    "fastest."], styles={"star": style("#ffcf9f")}, depth_cue=1.0)
 
 
 def universe_check(when, friedmann, allowed, half_mass, cell, required):
@@ -3628,6 +3707,8 @@ def plan(sc):
 def make_config(name, sc, p, csv_path):
     n = len(sc.bodies)
     assert sc.color_mode in COLOR_MODES, sc.color_mode
+    assert DEPTH_CUE_RANGE[0] <= sc.depth_cue <= DEPTH_CUE_RANGE[1], sc.depth_cue
+    assert sc.reference_radius > 0, sc.reference_radius
     return {
         "IO": {
             # Relative to the config file, which is written next to the CSV
@@ -3670,6 +3751,7 @@ def make_config(name, sc, p, csv_path):
             "trails_fade_time_s": sc.trails,
             "trails_frame": "World",  # fixed in space, or "Followed": with the followed selection
             "render": {"color_mode": sc.color_mode, "exposure_ev": 0.0, "bloom": True,
+                    "depth_cue": sc.depth_cue, "reference_radius_m": sc.reference_radius,
                     "groups": sc.styles},
         },
         # The bodies' physical data by id (radii, relativity, zonal harmonics, poles)

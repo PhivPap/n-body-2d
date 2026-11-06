@@ -2,10 +2,12 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "Camera/Projection.hpp"
 #include "Config/Config.hpp"
+#include "Render/Cue.hpp"
 #include "SFML/Graphics/VertexArray.hpp"
 #include "SFML/System/Vector3.hpp"
 
@@ -50,11 +52,13 @@ public:
     // bodies' highlights.
     void update(const sf::VertexArray& vertices, const Frame& frame);
     // The frame's trail segments through `projection` (see segments()), cut at its near plane and
-    // clipped to the window grown by `margin_px`
+    // clipped to the window grown by `margin_px`, with the cues of `depth` and of the bodies with a
+    // radius (`sized`, by index)
     void build(const sf::VertexArray& vertices, const Projection& projection,
-            sf::Vector2f window_size, float margin_px, Config::Graphics::ColorMode color_mode);
+            sf::Vector2f window_size, float margin_px, Config::Graphics::ColorMode color_mode,
+            const Cue::Depth& depth, std::span<const Cue::SizedBody> sized);
     // Lines from where a body was to where it was next, up to the phosphor's last start, newest
-    // first, both ends with the latter's render group and highlight (BodyVertex), and in their
+    // first, both ends with the latter's render group, highlight and cue (BodyVertex), and in their
     // texture coordinates its speed (Speed: x) or its velocity along the line of sight (Doppler:
     // y), and the line's age (seconds, its newer end's: y, or x in Doppler)
     const sf::VertexArray& segments() const;
@@ -101,19 +105,23 @@ private:
         double fade_s;
         uint64_t restart_tick;
         sf::Vector3<double> origin;
+        Cue::Depth depth;
 
         bool operator==(const View&) const = default;
     };
-    // A sample in camera coordinates, and in the window if it is in front of the near plane
+    // A sample in camera coordinates, and in the window if it is in front of the near plane, with
+    // its depth cue
     struct Projected {
         Projection::Vec camera;
         sf::Vector2<double> window;
         bool in_front;
+        uint16_t depth;
     };
     // Every trail's samples up to the phosphor's start, oldest first, from first_projected[trail]
     // on: build()'s, reused
     std::vector<Projected> projected;
     std::vector<size_t> first_projected;
+    std::vector<uint8_t> trail_sizes;  // per trail, its body's size cue
     std::optional<View> drawn;       // what `lines` were drawn for
     sf::VertexArray lines{sf::PrimitiveType::Lines};
     std::vector<double> line_times;  // per line, its newer end's trail time

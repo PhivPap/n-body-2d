@@ -178,13 +178,27 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // pixel, and the auto white point is the AUTO_WHITE_QUANTILE of the brightest pixels of the
 // non-empty EXPOSURE_BLOCK_PX square blocks, at least AUTO_WHITE_MIN bodies per pixel. It comes
 // from a histogram of EXPOSURE_HISTOGRAM_BINS bins, EXPOSURE_BINS_PER_OCTAVE per octave, starting
-// at 2^EXPOSURE_LOG2_MIN, and the shown white point follows it over EXPOSURE_ADAPT_TIME
+// at 2^EXPOSURE_LOG2_MIN (to 2^40: the cues make bodies millions of times brighter), and the shown
+// white point follows it over EXPOSURE_ADAPT_TIME
 constexpr float TONE_SOFTENING = 2.f;
 constexpr float HIGHLIGHT_DESATURATION = 0.25f;  // top share of the display range blended to white
+// Depth and size cues: a body's light is scaled by (d_t / max(d, d_min))^k (R / R_ref)^2, d_t the
+// camera's distance from its target, d the body's from the eye (perspective only), d_min
+// CUE_MIN_DISTANCE_FRACTION of d_t or its radius, k the depth cue (DEPTH_CUE_RANGE, DEPTH_CUE_STEP
+// a key press), R the radius of a body that has one and R_ref the reference radius. The shaders
+// take (max(d, d_min) / d_t)^2 as a bfloat16 and the size factor's log2 in
+// CUE_SIZE_STEPS_PER_OCTAVE steps (7 bits), and splats grow by the depth cue's CUE_GROWTH_EXPONENT
+// power, at most CUE_GROWTH_MAX times.
+constexpr Range<double> DEPTH_CUE_RANGE = {0.0, 4.0};
+constexpr double DEPTH_CUE_STEP = 0.25;
+constexpr double CUE_MIN_DISTANCE_FRACTION = 0.01;
+constexpr float CUE_SIZE_STEPS_PER_OCTAVE = 2.f;
+constexpr float CUE_GROWTH_EXPONENT = 0.25f;
+constexpr float CUE_GROWTH_MAX = 3.f;
 constexpr float AUTO_WHITE_QUANTILE = 0.999f;
 constexpr float AUTO_WHITE_MIN = 1.f;
 constexpr uint32_t EXPOSURE_BLOCK_PX = 8;
-constexpr uint32_t EXPOSURE_HISTOGRAM_BINS = 128;
+constexpr uint32_t EXPOSURE_HISTOGRAM_BINS = 192;
 constexpr float EXPOSURE_BINS_PER_OCTAVE = 4.f;
 constexpr float EXPOSURE_LOG2_MIN = -8.f;
 constexpr auto EXPOSURE_ADAPT_TIME = std::chrono::milliseconds(400);
@@ -303,6 +317,13 @@ static_assert(ORBIT_OPEN_DISTANCE_FACTOR > 1 && ORBIT_OPEN_PERIAPSIS_FACTOR > 1)
 static_assert(EXPOSURE_EV_RANGE.first < 0 && EXPOSURE_EV_RANGE.second > 0);
 static_assert(GROUP_BRIGHTNESS_RANGE.first == 0 && GROUP_BRIGHTNESS_RANGE.second > 0);
 static_assert(TONE_SOFTENING > 0 && AUTO_WHITE_MIN > 0);
+static_assert(DEPTH_CUE_RANGE.first == 0 && DEPTH_CUE_RANGE.second > 0 && DEPTH_CUE_STEP > 0);
+// Nearer than the near plane, bodies aren't drawn
+static_assert(CUE_MIN_DISTANCE_FRACTION >= CAMERA_NEAR_FRACTION && CUE_MIN_DISTANCE_FRACTION < 1);
+static_assert(CUE_SIZE_STEPS_PER_OCTAVE > 0);
+static_assert(CUE_GROWTH_EXPONENT > 0 && CUE_GROWTH_MAX >= 1);
+// Every point a shader draws fits the points' size range that llvmpipe has, 255 px
+static_assert(BODY_DIAMETER_PIXELS_RANGE.second * CUE_GROWTH_MAX + 3 <= 255);
 static_assert(HIGHLIGHT_DESATURATION > 0 && HIGHLIGHT_DESATURATION <= 1);
 static_assert(AUTO_WHITE_QUANTILE > 0 && AUTO_WHITE_QUANTILE < 1);
 static_assert(EXPOSURE_BLOCK_PX >= 1 && EXPOSURE_HISTOGRAM_BINS >= 2);

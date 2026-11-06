@@ -25,6 +25,7 @@
 #include "Panel/PanelManager.hpp"
 #include "Panel/StatsPanel.hpp"
 #include "RLCaller/RLCaller.hpp"
+#include "Render/Cue.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
@@ -90,6 +91,9 @@ public:
     void toggle_bloom();
     void stretch_increase();
     void stretch_decrease();
+    // The depth cue's k, by DEPTH_CUE_STEP within DEPTH_CUE_RANGE (0: off)
+    void depth_cue_increase();
+    void depth_cue_decrease();
     // Legend rows, 0 for key 1; others do nothing
     void toggle_group(uint32_t row);
     void solo_group(uint32_t row);
@@ -142,6 +146,9 @@ private:
     std::optional<float> locked_white{};  // bodies/px, while the exposure is locked
     bool bloom = graphics_cfg.bloom;
     int stretch_steps = 0;  // faint light lifted STRETCH_FACTOR times a step, not in the config
+    double depth_cue = graphics_cfg.depth_cue;  // k, see Cue.hpp
+    // The bodies with a radius in the Bodies section, by index, whose light their size scales
+    std::vector<Cue::SizedBody> sized_bodies;
     std::vector<sf::Vector3<double>> body_positions_cache;
     // Velocities read right after the positions, for the bodies whose orbits are worked out this
     // frame: see snapshot_velocities()
@@ -172,6 +179,7 @@ private:
     NamedBodies named_bodies{bodies, id_groups};
     RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
     std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
+    std::vector<double> marker_depths;     // per named body, along the view's axis
     WorldTrails world_trails;  // the tracked bodies', see update_tracked_bodies()
     // The bodies with world trails, see update_tracked_bodies(), and those that had them before
     // its last call, whose trails may take a last sample at the next frame
@@ -227,6 +235,8 @@ private:
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     float hover_radius() const;
     std::optional<uint32_t> transform_bodies();
+    Cue::Depth cue_depth() const;
+    void update_sized_depths(const Projection& projection);
     std::optional<uint32_t> pick_body(sf::Vector2f point,
             std::optional<uint32_t> heaviest_near) const;
     void update_hover(std::optional<uint32_t> heaviest_near_cursor);

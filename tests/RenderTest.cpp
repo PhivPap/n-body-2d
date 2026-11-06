@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <string>
@@ -13,6 +14,7 @@
 #include "NamedBodies/NamedBodies.hpp"
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
+#include "Render/Cue.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
@@ -102,14 +104,103 @@ void test_ramps() {
 void test_body_vertex() {
     sf::Vertex vertex;
     CHECK(BodyVertex::group(vertex) == 255);  // why every body's group is written at startup
+    BodyVertex::set_depth(vertex, 0x1234);
+    BodyVertex::set_size(vertex, 99);
     BodyVertex::set_group(vertex, 7);
-    CHECK(vertex.color == sf::Color(7, 0, 0, 255) && !BodyVertex::highlighted(vertex));
+    const sf::Color neutral(7, Cue::SIZE_NEUTRAL << 1, Cue::DEPTH_NEUTRAL >> 8,
+            Cue::DEPTH_NEUTRAL & 0xff);
+    CHECK(vertex.color == neutral && !BodyVertex::highlighted(vertex)
+            && BodyVertex::depth(vertex) == Cue::DEPTH_NEUTRAL
+            && BodyVertex::size(vertex) == Cue::SIZE_NEUTRAL);
     BodyVertex::set_highlight(vertex, true);
-    CHECK(BodyVertex::highlighted(vertex) && BodyVertex::group(vertex) == 7);
+    CHECK(BodyVertex::highlighted(vertex) && BodyVertex::group(vertex) == 7
+            && BodyVertex::size(vertex) == Cue::SIZE_NEUTRAL);
     BodyVertex::set_highlight(vertex, true);
     CHECK(BodyVertex::highlighted(vertex));
     BodyVertex::set_highlight(vertex, false);
-    CHECK(!BodyVertex::highlighted(vertex) && vertex.color == sf::Color(7, 0, 0, 255));
+    CHECK(!BodyVertex::highlighted(vertex) && vertex.color == neutral);
+    // The cues' codes, each leaving the rest
+    BodyVertex::set_highlight(vertex, true);
+    for (const uint16_t code : {0, 1, 255, 256, 0x8000, 0xabcd, 0xffff}) {
+        BodyVertex::set_depth(vertex, code);
+        CHECK(BodyVertex::depth(vertex) == code && BodyVertex::group(vertex) == 7
+                && BodyVertex::highlighted(vertex) && BodyVertex::size(vertex) == Cue::SIZE_NEUTRAL);
+    }
+    for (const uint8_t code : {0, 1, 64, 126, 127}) {
+        BodyVertex::set_size(vertex, code);
+        CHECK(BodyVertex::size(vertex) == code && BodyVertex::highlighted(vertex)
+                && BodyVertex::depth(vertex) == 0xffff && BodyVertex::group(vertex) == 7);
+    }
+    BodyVertex::set_highlight(vertex, false);
+    CHECK(BodyVertex::size(vertex) == 127 && !BodyVertex::highlighted(vertex));
+}
+
+// The cues' law and their codes: the codes' precision and clamps, the depth cue's floor, the size
+// factor, and the shaders' factor, growth and light spread over a grown splat
+void test_cue() {
+    using namespace Constants::Graphics;
+    // Depth codes: the squared distance ratio to 2^-8 (its log2 to 0.003 / 2), exact at powers of
+    // 2, the neutral one at the target's distance, an infinity's far away
+    std::mt19937 random(11);
+    std::uniform_real_distribution<float> log2_ratio_sq(-14.f, 60.f);
+    float code_error = 0.f;
+    for (int k = 0; k < 10000; k++) {
+        const float x = log2_ratio_sq(random);
+        code_error = std::max(code_error,
+                std::abs(Cue::depth_log2(Cue::depth_code(std::exp2(x))) + 0.5f * x));
+    }
+    CHECK(code_error <= 0.5f * std::log2(1.f + 1.f / 256.f) + 1e-5f && code_error > 1e-3f);
+    bool powers = true;
+    for (int e = -14; e <= 60; e++) {
+        powers &= Cue::depth_log2(Cue::depth_code(std::ldexp(1.f, e))) == -0.5f * e;
+    }
+    CHECK(powers);
+    CHECK(Cue::depth_code(1.f) == Cue::DEPTH_NEUTRAL && Cue::depth_log2(Cue::DEPTH_NEUTRAL) == 0.f);
+    CHECK(Cue::depth_log2(Cue::depth_code(std::numeric_limits<float>::infinity())) <= -64.f);
+    // Size codes: to half a step, clamped to 7 bits
+    CHECK(Cue::size_code(0.f) == Cue::SIZE_NEUTRAL && Cue::size_log2(Cue::SIZE_NEUTRAL) == 0.f);
+    CHECK(Cue::size_log2(Cue::size_code(13.3f)) == 13.5f
+            && Cue::size_log2(Cue::size_code(-7.6f)) == -7.5f);
+    CHECK(Cue::size_code(100.f) == Cue::SIZE_CODE_MAX && Cue::size_code(-100.f) == 0);
+    CHECK(Cue::size_log2(2e6, 1e6) == 2.f && Cue::size_log2(1e6, 1e6) == 0.f);
+    // The depth cue: the squared distance ratio, at least the floor's at CUE_MIN_DISTANCE_FRACTION
+    // of d_t, also for a distance that isn't a number; off at k = 0. A body with a radius: at
+    // least its radius away.
+    const Cue::Depth depth = Cue::depth(2.0, 10.0);
+    CHECK(depth.active && !Cue::depth(0.0, 10.0).active);
+    CHECK(depth.ratio_sq(100.0) == 1.f && depth.ratio_sq(400.0) == 4.f
+            && depth.ratio_sq(25.0) == 0.25f);
+    const auto floor_sq = static_cast<float>(CUE_MIN_DISTANCE_FRACTION * CUE_MIN_DISTANCE_FRACTION);
+    CHECK(depth.ratio_sq(0.0) == floor_sq && depth.ratio_sq(1e-6) == floor_sq
+            && depth.ratio_sq(std::numeric_limits<double>::quiet_NaN()) == floor_sq);
+    CHECK(depth.ratio_sq(1e300) == std::numeric_limits<float>::infinity());
+    const Cue::SizedBody planet{.index = 0, .size_code = Cue::SIZE_NEUTRAL, .radius_sq = 4.0};
+    CHECK(Cue::depth_code(planet, depth, 1.0) == Cue::depth_code(depth.ratio_sq(4.0))
+            && Cue::depth_code(planet, depth, 9.0) == Cue::depth_code(depth.ratio_sq(9.0)));
+    // The factor: k times the depth's log2 plus the size's
+    CHECK(Cue::log2_factor(Cue::depth_code(8.f), Cue::size_code(3.f), 2.f) == 0.f);
+    CHECK(Cue::log2_factor(Cue::DEPTH_NEUTRAL, Cue::SIZE_NEUTRAL, 3.f) == 0.f
+            && Cue::log2_factor(Cue::depth_code(0.25f), Cue::size_code(-2.f), 0.f) == -2.f);
+    // Growth: the depth cue's fourth root, at least 1 and at most CUE_GROWTH_MAX
+    CHECK(Cue::growth(0.f) == 1.f && Cue::growth(-8.f) == 1.f);
+    CHECK(std::abs(Cue::growth(4.f) - 2.f) < 1e-6f && Cue::growth(100.f) == CUE_GROWTH_MAX);
+    // A tent's weights along an axis, summed over the pixel centres around the body, wherever it
+    // is: 1 at a half-width of 1
+    float tent_error = 0.f;
+    for (const float h : {1.f, 1.25f, 1.5f, 2.f, 2.7f, 3.f}) {
+        for (float offset = 0.f; offset < 1.f; offset += 0.0625f) {
+            float sum = 0.f;
+            for (int i = -5; i <= 5; i++) {
+                sum += std::max(0.f, 1.f - std::abs(static_cast<float>(i) - offset) / h);
+            }
+            tent_error = std::max(tent_error, std::abs(Cue::tent_sum(h, offset) - sum));
+        }
+    }
+    CHECK(tent_error < 1e-5f);
+    CHECK(Cue::tent_sum(1.f, 0.f) == 1.f && Cue::tent_sum(1.f, 0.3f) == 1.f);
+    CHECK(Cue::disc_scale(2.5f, 2.5f) == 1.f
+            && std::abs(Cue::disc_scale(2.f, 4.f) - (4.f + 1.f / 12.f) / (16.f + 1.f / 12.f))
+                       < 1e-7f);
 }
 
 void test_render_groups() {
@@ -643,7 +734,7 @@ void test_world_trails() {
                                const Projection& projection = top_view(Kind::ORTHOGRAPHIC)) {
         trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
                 .reference = reference, .frame_time_s = frame_time_s, .fade_s = fade_s});
-        trails.build(vertices, projection, window, margin, mode);
+        trails.build(vertices, projection, window, margin, mode, {}, {});
         return world_lines(trails, mode);
     };
     const auto max_age = [](const std::vector<WorldLine>& lines) {
@@ -693,7 +784,7 @@ void test_world_trails() {
     // Following: the trails move with the view, so they stay put in the window
     trails.shift({5.0, -7.0, 0.0});
     trails.build(vertices, top_view(Kind::ORTHOGRAPHIC, {5.0, -7.0, 0.0}), window, margin,
-            ColorMode::GROUPS);
+            ColorMode::GROUPS, {}, {});
     const std::vector<WorldLine> followed = world_lines(trails, ColorMode::GROUPS);
     bool still = followed.size() == paused.size();
     for (size_t k = 0; still && k < followed.size(); k++) {
@@ -702,7 +793,7 @@ void test_world_trails() {
     }
     CHECK(still);
     // ...and seen by the same camera, they move by as much
-    trails.build(vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS);
+    trails.build(vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS, {}, {});
     const std::vector<WorldLine> moved = world_lines(trails, ColorMode::GROUPS);
     const sf::Vector2f by(5.f, 7.f);
     CHECK(moved.size() == paused.size() && near_point(moved[3].from, paused[3].from + by)
@@ -718,8 +809,8 @@ void test_world_trails() {
                     && std::abs(lines.front().age - 0.5f) < 1e-3f);
             // Kept from the frame the phosphor started (the view the same), as drawn anew
             const Projection ortho = top_view(Kind::ORTHOGRAPHIC);
-            trails.build(vertices, ortho, window, margin + 1.f, ColorMode::GROUPS);
-            trails.build(vertices, ortho, window, margin, ColorMode::GROUPS);
+            trails.build(vertices, ortho, window, margin + 1.f, ColorMode::GROUPS, {}, {});
+            trails.build(vertices, ortho, window, margin, ColorMode::GROUPS, {}, {});
             const std::vector<WorldLine> anew = world_lines(trails, ColorMode::GROUPS);
             bool same = anew.size() == lines.size();
             for (size_t i = 0; same && i < anew.size(); i++) {
@@ -797,7 +888,7 @@ void test_world_trails() {
         turning.restart();
         turning.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
                 .reference = {}, .frame_time_s = frame_time_s, .fade_s = 1.0});
-        turning.build(vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS);
+        turning.build(vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS, {}, {});
         return world_lines(turning, ColorMode::GROUPS);
     };
     for (int k = 0; k <= 1500; k++) {
@@ -837,9 +928,58 @@ void test_world_trails() {
                 .velocities = many_velocities.data(), .reference = {}, .frame_time_s = 0.02,
                 .fade_s = 30.0});
     }
-    crowded.build(many_vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS);
+    crowded.build(many_vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS, {}, {});
     const float oldest = max_age(world_lines(crowded, ColorMode::GROUPS));
     CHECK(crowded.sample_count() <= WORLD_TRAIL_SAMPLES_MAX && oldest > 29.f && oldest < 30.f);
+}
+
+// World trails' cues: every line with its newer end's depth cue at its sample's distance from the
+// eye, at least its body's radius away, and its body's size cue; neutral without a depth cue (in
+// orthographic, or at k = 0), the size cue kept
+void test_world_trails_cues() {
+    using Kind = Projection::Kind;
+    const sf::Vector2f window(800.f, 600.f);
+    std::vector<Vector> positions(2), velocities(2);
+    sf::VertexArray vertices(sf::PrimitiveType::Points, 2);
+    BodyVertex::set_group(vertices[0], 0);
+    BodyVertex::set_group(vertices[1], 1);
+    WorldTrails trails;
+    trails.track({0, 1});
+    // Body 0 has a radius of 150 m, body 1 none; both move along x, 100 m below the eye
+    const std::vector<Cue::SizedBody> sized{
+            {.index = 0, .size_code = Cue::size_code(4.f), .radius_sq = 150.0 * 150.0}};
+    for (int k = 0; k <= 50; k++) {
+        positions[0] = {2.0 * k, 0.0, 0.0};
+        positions[1] = {-3.0 * k, 0.0, 0.0};
+        trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
+                .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
+    }
+    trails.restart();
+    trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
+            .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
+    const Cue::Depth depth = Cue::depth(1.5, 100.0);
+    const auto check_lines = [&](const Projection& projection, const Cue::Depth& cue) {
+        trails.build(vertices, projection, window, 3.f, ColorMode::GROUPS, cue, sized);
+        const sf::VertexArray& lines = trails.segments();
+        bool all = lines.getVertexCount() > 100;
+        for (size_t k = 0; k + 1 < lines.getVertexCount(); k += 2) {
+            const sf::Vertex& newer = lines[k + 1];
+            const bool sized_body = BodyVertex::group(newer) == 0;
+            const double x = newer.position.x - 400.0;  // 1 px a metre at the plane's depth
+            const uint16_t expected = !cue.active ? Cue::DEPTH_NEUTRAL
+                                      : sized_body ? Cue::depth_code(cue.ratio_sq(150.0 * 150.0))
+                                                   : Cue::depth_code(cue.ratio_sq(x * x + 1e4));
+            all &= BodyVertex::depth(newer) == expected && BodyVertex::depth(lines[k]) == expected
+                   && BodyVertex::size(newer)
+                              == (sized_body ? Cue::size_code(4.f) : Cue::SIZE_NEUTRAL);
+        }
+        return all;
+    };
+    CHECK(check_lines(top_view(Kind::PERSPECTIVE), depth));
+    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(0.0, 100.0)));
+    CHECK(check_lines(top_view(Kind::ORTHOGRAPHIC), Cue::Depth{}));
+    // A new depth cue draws them anew
+    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(1.5, 50.0)));
 }
 
 // World trails while the view follows body 0, which moves 1 m a frame along x, with body 1 10 m
@@ -863,7 +1003,7 @@ void test_world_trails_following() {
     const auto frame = [&](WorldTrails& trails, const Projection& projection) {
         trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
                 .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
-        trails.build(vertices, projection, window, margin, ColorMode::GROUPS);
+        trails.build(vertices, projection, window, margin, ColorMode::GROUPS, {}, {});
         return world_lines(trails, ColorMode::GROUPS);
     };
     // A body's lines, newest first: continuous, from `tail` to `head`
@@ -963,7 +1103,8 @@ void test_white_from_histogram() {
     CHECK_NEAR(*white(histogram), bin_value(41.f - 0.001f), 1e-5);
     // Uniform
     std::fill(histogram.begin(), histogram.end(), 1.f);
-    CHECK_NEAR(*white(histogram) / bin_value(128.f - 0.128f), 1.0, 1e-5);
+    constexpr auto bins = static_cast<float>(EXPOSURE_HISTOGRAM_BINS);
+    CHECK_NEAR(*white(histogram) / bin_value(bins - (1.f - AUTO_WHITE_QUANTILE) * bins), 1.0, 1e-5);
     // Right at a bin edge (exactly, in floats): the top of the bin below it
     std::fill(histogram.begin(), histogram.end(), 0.f);
     histogram[10] = 3.f;
@@ -999,6 +1140,7 @@ int main() {
     test_display_hue();
     test_ramps();
     test_body_vertex();
+    test_cue();
     test_render_groups();
     test_other_group();
     test_group_capacity();
@@ -1006,6 +1148,7 @@ int main() {
     test_trail_segments();
     test_world_trails();
     test_world_trails_following();
+    test_world_trails_cues();
     test_write_velocities();
     test_velocity_quantile();
     test_grid_math();

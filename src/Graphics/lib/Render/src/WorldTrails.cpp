@@ -100,7 +100,8 @@ void WorldTrails::update(const sf::VertexArray& vertices, const Frame& frame) {
 }
 
 void WorldTrails::build(const sf::VertexArray& vertices, const Projection& projection,
-        sf::Vector2f window_size, float margin_px, Config::Graphics::ColorMode color_mode) {
+        sf::Vector2f window_size, float margin_px, Config::Graphics::ColorMode color_mode,
+        const Cue::Depth& depth, std::span<const Cue::SizedBody> sized) {
     using ColorMode = Config::Graphics::ColorMode;
     // What they show ends at the phosphor's last start: faded too, with the camera still
     if (!(clock_s - restart_s < fade_s)) {
@@ -111,7 +112,7 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Projection& proje
     // Drawn for the same view: only older, the oldest (last) gone once faded
     const View view{.projection = projection, .window_size = window_size, .margin_px = margin_px,
             .color_mode = color_mode, .fade_s = fade_s, .restart_tick = restart_tick,
-            .origin = origin};
+            .origin = origin, .depth = depth};
     if (drawn == view) {
         while (!line_times.empty() && !(clock_s - line_times.back() < fade_s)) {
             line_times.pop_back();
@@ -130,12 +131,19 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Projection& proje
     lines.clear();
     line_times.clear();
     // Every sample once, up to the phosphor's start: its camera coordinates and, if in front of
-    // the near plane, its window position
+    // the near plane, its window position, and its depth cue at its distance from the eye
     projected.clear();
     first_projected.clear();
+    trail_sizes.clear();
     const bool perspective = projection.kind == Projection::Kind::PERSPECTIVE;
     for (const Trail& trail : trails) {
         first_projected.push_back(projected.size());
+        const auto size = std::lower_bound(sized.begin(), sized.end(), trail.body,
+                [](const Cue::SizedBody& body, uint32_t index) { return body.index < index; });
+        const Cue::SizedBody body = size != sized.end() && size->index == trail.body
+                                            ? *size
+                                            : Cue::SizedBody{trail.body, Cue::SIZE_NEUTRAL, 0.0};
+        trail_sizes.push_back(body.size_code);
         const uint64_t newer =
                 trail.newest_tick > restart_tick ? trail.newest_tick - restart_tick : 0;
         for (uint64_t back = trail.count; back-- > newer;) {
@@ -143,7 +151,8 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Projection& proje
                     sample(trail, static_cast<uint32_t>(back)).position + origin);
             const bool in_front = !perspective || c.z >= projection.near_m;
             const Projection::Vec w = in_front ? projection.camera_to_window(c) : c;
-            projected.push_back({c, {w.x, w.y}, in_front});
+            projected.push_back({c, {w.x, w.y}, in_front,
+                    depth.active ? Cue::depth_code(body, depth, c.dot(c)) : Cue::DEPTH_NEUTRAL});
         }
     }
     const Point lo(-margin_px, -margin_px);
@@ -154,7 +163,7 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Projection& proje
     // The line from p0 to p1, ending at `sample` of `body`, `age_s` old: cut at the near plane
     // (camera coordinates) and clipped to the window if they leave it
     const auto append = [&](const Projected& p0, const Projected& p1, const Sample& sample,
-                                uint32_t body, double age_s) {
+                                uint32_t body, uint8_t size, double age_s) {
         Point a = p0.window, b = p1.window;
         if (!p0.in_front || !p1.in_front) {
             if (!p0.in_front && !p1.in_front) {
@@ -187,6 +196,8 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Projection& proje
         sf::Vertex vertex;
         BodyVertex::set_group(vertex, BodyVertex::group(vertices[body]));
         BodyVertex::set_highlight(vertex, sample.highlighted);
+        BodyVertex::set_size(vertex, size);
+        BodyVertex::set_depth(vertex, p1.depth);
         const auto age = static_cast<float>(age_s), velocity = static_cast<float>(value);
         vertex.texCoords = color_mode == ColorMode::DOPPLER ? sf::Vector2f(age, velocity)
                                                             : sf::Vector2f(velocity, age);
@@ -215,7 +226,7 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Projection& proje
             const double age_s = clock_s - newer.time_s;
             if (age_s < fade_s) {
                 const size_t j = first_projected[k] + trail.count - 1 - back;
-                append(projected[j - 1], projected[j], newer, trail.body, age_s);
+                append(projected[j - 1], projected[j], newer, trail.body, trail_sizes[k], age_s);
             }
         }
     }

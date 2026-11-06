@@ -222,6 +222,18 @@ void test_pick_marker() {
     CHECK(!pick_marker({100.f, 100.f}, {}, mass.data(), vertices, 1.f, true));
 }
 
+void test_depth_order() {
+    // Ranks by depth, far to near, the lighter (the higher rank) first at equal depths: a moon
+    // behind its planet under it, one in front over it
+    std::vector<uint32_t> order{7, 7};  // reused: resized
+    depth_order(std::vector{10.0, 30.0, -5.0, 10.0, 20.0, 1e300}, order);
+    CHECK((order == std::vector<uint32_t>{5, 1, 4, 3, 0, 2}));
+    depth_order(std::vector<double>{}, order);
+    CHECK(order.empty());
+    depth_order(std::vector{2.0, 2.0, 2.0}, order);
+    CHECK((order == std::vector<uint32_t>{2, 1, 0}));
+}
+
 void test_place_labels() {
     const sf::Vector2f window(1600.f, 900.f), size(40.f, 10.f);
     const float gap = 4.f;
@@ -368,6 +380,7 @@ int main() {
     test_find_named_bodies();
     test_marker_diameter();
     test_pick_marker();
+    test_depth_order();
     test_place_labels();
     test_selector();
     return Check::result();

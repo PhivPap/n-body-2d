@@ -9,7 +9,7 @@
 
 
 // How bodies are coloured: the colour mode, the legend's groups (keys 1-9), the velocity and
-// density modes' gradient, the exposure, stretch and bloom
+// density modes' gradient, the exposure, stretch, depth cue and bloom
 struct LegendDisplayedData {
     struct Row {
         std::string name;  // the group's, as UTF-8
@@ -25,6 +25,7 @@ struct LegendDisplayedData {
     double exposure_ev = 0.0;
     std::optional<float> locked_white;  // bodies/px, while the exposure is locked
     std::string stretch;                // e.g. "x4"
+    std::string depth_cue;              // k, e.g. "1.5" or "off"
     bool bloom = false;
 };
 

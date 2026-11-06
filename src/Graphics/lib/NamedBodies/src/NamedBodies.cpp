@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <numeric>
 
 #include "Constants/Constants.hpp"
 #include "Logger/Logger.hpp"
@@ -179,6 +180,14 @@ std::optional<uint32_t> pick_marker(sf::Vector2f cursor, std::span<const uint32_
     return picked;
 }
 
+void depth_order(std::span<const double> depths, std::vector<uint32_t>& order) {
+    order.resize(depths.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::sort(order.begin(), order.end(), [depths](uint32_t a, uint32_t b) {
+        return depths[a] != depths[b] ? depths[a] > depths[b] : a > b;
+    });
+}
+
 std::vector<LabelPlacement> place_labels(std::span<const LabelBox> boxes,
         sf::Vector2f window_size, uint32_t max_labels, float gap_px) {
     using Constants::Graphics::LABEL_SPACING_PX;
@@ -252,26 +261,23 @@ std::optional<uint32_t> NamedBodies::pick(sf::Vector2f cursor,
 
 void NamedBodies::draw_markers(sf::RenderTarget& target, const sf::Shader& marker_shader,
         const sf::VertexArray& body_vertices, float base_px, bool scale_by_mass,
-        std::span<const sf::Color> colors, const std::vector<uint8_t>& selection_mask,
-        bool selection_show) {
+        std::span<const sf::Color> colors, std::span<const double> depths,
+        const std::vector<uint8_t>& selection_mask, bool selection_show) {
     using namespace Constants::Graphics;
     const sf::Vector2f window_size = target.getView().getSize();
     markers.clear();
-    // Later markers cover earlier ones: the lightest first, the selection last
-    const auto append = [&](bool selected) {
-        for (uint32_t rank = static_cast<uint32_t>(named.size()); rank-- > 0;) {
-            const uint32_t index = named[rank];
-            const sf::Vector2f pos = body_vertices[index].position;
-            const float diameter = marker_diameter(index, base_px, scale_by_mass);
-            if ((selection_show && selection_mask[index]) == selected
-                    && marker_visible(pos, diameter, window_size)) {
-                // The marker shader reads the diameter from the texture coordinates
-                markers.append({pos, selected ? SELECT_COLOR : colors[rank], {diameter, 0.f}});
-            }
+    // Later markers cover earlier ones
+    depth_order(depths, marker_order);
+    for (const uint32_t rank : marker_order) {
+        const uint32_t index = named[rank];
+        const sf::Vector2f pos = body_vertices[index].position;
+        const float diameter = marker_diameter(index, base_px, scale_by_mass);
+        if (marker_visible(pos, diameter, window_size)) {
+            // The marker shader reads the diameter from the texture coordinates
+            const bool selected = selection_show && selection_mask[index];
+            markers.append({pos, selected ? SELECT_COLOR : colors[rank], {diameter, 0.f}});
         }
-    };
-    append(false);
-    append(true);
+    }
     target.draw(markers, sf::RenderStates(&marker_shader));
 }
 

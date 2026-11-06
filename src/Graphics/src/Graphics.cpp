@@ -12,6 +12,7 @@
 #include "Logger/Time.hpp"
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
+#include "Render/Cue.hpp"
 #include "Render/ToneMath.hpp"
 #include "Text/Text.hpp"
 #include "Ui/Ui.hpp"
@@ -53,6 +54,11 @@ std::string stretch_text(int steps) {
     const auto factor = static_cast<int>(
             std::lround(std::pow(Constants::Graphics::STRETCH_FACTOR, std::abs(steps))));
     return steps >= 0 ? fmt::format("x{}", factor) : fmt::format("x1/{}", factor);
+}
+
+// The depth cue's k: "1.5", or "off" at 0
+std::string depth_cue_text(double k) {
+    return k > 0.0 ? fmt::format("{:g}", k) : "off";
 }
 
 // The config's starting view, in radians
@@ -104,19 +110,20 @@ void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
 
 // The window positions of `n` bodies through `projection`, of kind K, which stop OFF_SCREEN_PX out
 // along x and y: bodies behind the near plane go there too (NaN, which the clamp from below takes
-// to -OFF_SCREEN_PX). Chunks of HOVER_CHUNK_SIZE bodies with one within sqrt(radius_squared) of
-// `cursor` (none for a negative radius) are passed to `search`. Each chunk is projected one body
-// per lane into float arrays, tested against the cursor, then interleaved into the vertices:
-// projected straight into them, GCC builds the interleaved pairs and works out the cursor test
-// apart (at 1M bodies, 0.57 ms against 0.45 orthographic, 0.92 against 0.63 in perspective).
-// Clamping, not selecting, what is stored keeps the float conversion out of a branch: a
-// conversion may trap, and the loop wouldn't vectorize. Positions are taken from the projection's
-// origin first only FROM_ORIGIN, where it isn't zero: that costs the pass 5%, and the same with
-// the eye's coordinates added to the sums as FMAs (registers spill).
-template <Projection::Kind K, bool FROM_ORIGIN, typename Search>
-void project_bodies(const Projection& projection, const sf::Vector3<double>* positions,
-        sf::Vertex* vertices, uint64_t n, sf::Vector2f cursor, float radius_squared,
-        Search search) {
+// to -OFF_SCREEN_PX). With DEPTH (in perspective), each body's code of `depth` at its distance
+// from the eye too (Cue.hpp). Chunks of HOVER_CHUNK_SIZE bodies with one within
+// sqrt(radius_squared) of `cursor` (none for a negative radius) are passed to `search`. Each chunk
+// is projected one body per lane into arrays, tested against the cursor, then interleaved into
+// the vertices: projected straight into them, GCC builds the interleaved pairs and works out the
+// cursor test apart (at 1M bodies, 0.57 ms against 0.45 orthographic, 0.92 against 0.63 in
+// perspective). Clamping, not selecting, what is stored keeps the float conversion out of a
+// branch: a conversion may trap, and the loop wouldn't vectorize. Positions are taken from the
+// projection's origin first only FROM_ORIGIN, where it isn't zero: that costs the pass 5%, and the
+// same with the eye's coordinates added to the sums as FMAs (registers spill).
+template <Projection::Kind K, bool FROM_ORIGIN, bool DEPTH, typename Search>
+void project_bodies(const Projection& projection, const Cue::Depth& depth,
+        const sf::Vector3<double>* positions, sf::Vertex* vertices, uint64_t n,
+        sf::Vector2f cursor, float radius_squared, Search search) {
     using namespace Constants::Graphics;
     constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
     // In camera coordinates, scaled
@@ -127,6 +134,7 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
     const sf::Vector2<double> axis = projection.axis_px;
     const double near_m = projection.near_m;
     alignas(64) float xs[HOVER_CHUNK_SIZE], ys[HOVER_CHUNK_SIZE];
+    alignas(64) uint32_t codes[DEPTH ? HOVER_CHUNK_SIZE : 1];
     for (uint64_t begin = 0; begin < n; begin += HOVER_CHUNK_SIZE) {
         const uint64_t count = std::min(n - begin, HOVER_CHUNK_SIZE);
         const sf::Vector3<double>* chunk = positions + begin;
@@ -146,6 +154,9 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
                     std::max(-OFF_SCREEN_PX, static_cast<float>(x + axis.x)));
             ys[i] = std::min(OFF_SCREEN_PX,
                     std::max(-OFF_SCREEN_PX, static_cast<float>(y + axis.y)));
+            if constexpr (DEPTH) {
+                codes[i] = Cue::depth_bits(depth.ratio_sq(offset.dot(offset)));
+            }
         }
         bool near = false;
         for (uint64_t i = 0; i < count; i++) {
@@ -154,6 +165,9 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
         }
         for (uint64_t i = 0; i < count; i++) {
             vertices[begin + i].position = {xs[i], ys[i]};
+            if constexpr (DEPTH) {
+                BodyVertex::set_depth(vertices[begin + i], static_cast<uint16_t>(codes[i]));
+            }
         }
         if (near) {
             search(begin, begin + count);
@@ -277,9 +291,17 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
             named_poles[*rank] = *entry.data.pole;
         }
         if (entry.data.radius_m) {
-            body_radii[index] = *entry.data.radius_m;
+            const double radius = *entry.data.radius_m;
+            body_radii[index] = radius;
+            sized_bodies.push_back({.index = index,
+                    .size_code = Cue::size_code(
+                            Cue::size_log2(radius, graphics_cfg.reference_radius_m)),
+                    .radius_sq = radius * radius});
+            BodyVertex::set_size(body_vertex_array[index], sized_bodies.back().size_code);
         }
     }
+    std::sort(sized_bodies.begin(), sized_bodies.end(),
+            [](const Cue::SizedBody& a, const Cue::SizedBody& b) { return a.index < b.index; });
     update_tracked_bodies();
 }
 
@@ -408,16 +430,19 @@ float Graphics::hover_radius() const {
     return std::max(HOVER_RADIUS_PX, body_diameter_pixels / 2.f + HOVER_MARGIN_PX);
 }
 
-// The bodies' window positions, and the heaviest body within hover_radius() of the hover cursor
-// (the nearest of equal masses). The vectorized projection also tells whether chunks of bodies
-// have one near the cursor, with a pixel to spare for the rounding of the search's own sums, and
-// only those chunks are searched: a search in the pass would keep it from vectorizing.
+// The bodies' window positions and depth cues, and the heaviest body within hover_radius() of the
+// hover cursor (the nearest of equal masses). The vectorized projection also tells whether chunks
+// of bodies have one near the cursor, with a pixel to spare for the rounding of the search's own
+// sums, and only those chunks are searched: a search in the pass would keep it from vectorizing.
+// It works out the depth cue only while it acts, so that it costs nothing otherwise: the
+// renderer's k is 0 then, whatever the vertices hold.
 std::optional<uint32_t> Graphics::transform_bodies() {
     using Kind = Projection::Kind;
     if (bodies.n == 0) {
         return std::nullopt;
     }
     const Projection projection = camera.projection();
+    const Cue::Depth depth = cue_depth();
     const float radius = hover_radius();
     const sf::Vector2f cursor = hover_cursor.value_or(sf::Vector2f());
     const float radius_squared = hover_cursor ? (radius + 1.f) * (radius + 1.f) : -1.f;
@@ -429,23 +454,51 @@ std::optional<uint32_t> Graphics::transform_bodies() {
     const sf::Vector3<double>* positions = body_positions_cache.data();
     sf::Vertex* vertices = &body_vertex_array[0];
     const bool from_origin = projection.origin != sf::Vector3<double>();
-    if (projection.kind == Kind::PERSPECTIVE && from_origin) {
-        project_bodies<Kind::PERSPECTIVE, true>(projection, positions, vertices, bodies.n, cursor,
-                radius_squared, search);
+    if (depth.active && from_origin) {
+        project_bodies<Kind::PERSPECTIVE, true, true>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
+    }
+    else if (depth.active) {
+        project_bodies<Kind::PERSPECTIVE, false, true>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
+    }
+    else if (projection.kind == Kind::PERSPECTIVE && from_origin) {
+        project_bodies<Kind::PERSPECTIVE, true, false>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
     }
     else if (projection.kind == Kind::PERSPECTIVE) {
-        project_bodies<Kind::PERSPECTIVE, false>(projection, positions, vertices, bodies.n,
-                cursor, radius_squared, search);
+        project_bodies<Kind::PERSPECTIVE, false, false>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
     }
     else if (from_origin) {
-        project_bodies<Kind::ORTHOGRAPHIC, true>(projection, positions, vertices, bodies.n,
-                cursor, radius_squared, search);
+        project_bodies<Kind::ORTHOGRAPHIC, true, false>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
     }
     else {
-        project_bodies<Kind::ORTHOGRAPHIC, false>(projection, positions, vertices, bodies.n,
-                cursor, radius_squared, search);
+        project_bodies<Kind::ORTHOGRAPHIC, false, false>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
+    }
+    if (depth.active) {
+        update_sized_depths(projection);
     }
     return heaviest.index;
+}
+
+// The depth cue of this frame's view: in perspective only, where the eye is
+Cue::Depth Graphics::cue_depth() const {
+    return camera.view().kind == Projection::Kind::PERSPECTIVE
+                   ? Cue::depth(depth_cue, camera.view().distance_m)
+                   : Cue::Depth{};
+}
+
+// The depth cues of the bodies with a radius, at a distance from the eye of at least their radius,
+// after transform_bodies() gave every body its own
+void Graphics::update_sized_depths(const Projection& projection) {
+    const Cue::Depth depth = cue_depth();
+    for (const Cue::SizedBody& body : sized_bodies) {
+        const Projection::Vec c = projection.to_camera(body_positions_cache[body.index]);
+        BodyVertex::set_depth(body_vertex_array[body.index], Cue::depth_code(body, depth, c.dot(c)));
+    }
 }
 
 // The heaviest body drawn under `point`: of the named bodies whose markers it is on, and
@@ -529,8 +582,10 @@ void Graphics::draw_bodies() {
             {.positions = body_positions_cache.data(), .velocities = body_velocities_cache.data(),
                     .reference = reference_velocity(), .frame_time_s = paused ? 0.0 : frame_time_s,
                     .fade_s = trails_fade.count()});
+    const Cue::Depth depth = cue_depth();
     world_trails.build(body_vertex_array, camera.projection(), sf::Vector2f(camera.window_size()),
-            body_diameter_pixels / 2.f + 2.f, color_mode);
+            body_diameter_pixels * Constants::Graphics::CUE_GROWTH_MAX / 2.f + 2.f, color_mode,
+            depth, sized_bodies);
     renderer.draw(window, body_vertex_array,
             {.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
                     .trails_fade_s = trails_fade.count(), .paused = paused,
@@ -538,7 +593,7 @@ void Graphics::draw_bodies() {
                     .exposure_ev = exposure_ev, .locked_white = locked_white,
                     .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
                             static_cast<float>(stretch_steps)),
-                    .bloom = bloom},
+                    .bloom = bloom, .depth_cue = depth.active ? static_cast<float>(depth_cue) : 0.f},
             world_trails.segments());
 }
 
@@ -643,11 +698,19 @@ void Graphics::draw_selection_orbit() {
     }
 }
 
-// Markers above the trails, so that big bodies don't paint wide trails, then labels
+// Markers above the trails, so that big bodies don't paint wide trails, nearer ones over farther
+// ones, then labels
 void Graphics::draw_named_bodies() {
     const float base_px = body_diameter_pixels;
+    const Projection projection = camera.projection();
+    const std::vector<uint32_t>& named = named_bodies.indices();
+    marker_depths.resize(named.size());
+    for (size_t rank = 0; rank < named.size(); rank++) {
+        marker_depths[rank] = projection.to_camera(body_positions_cache[named[rank]]).z;
+    }
     named_bodies.draw_markers(window, marker_shader, body_vertex_array, base_px,
-            scale_named_by_mass, marker_colors, selector.selection_mask(), selection_show);
+            scale_named_by_mass, marker_colors, marker_depths, selector.selection_mask(),
+            selection_show);
     if (show_labels) {
         named_bodies.draw_labels(window, body_vertex_array, base_px, scale_named_by_mass,
                 selector.selected_body(), selector.selection_mask(), selection_show);
@@ -780,6 +843,7 @@ void Graphics::update_legend_panel() {
     data.exposure_ev = exposure_ev;
     data.locked_white = locked_white;
     data.stretch = stretch_text(stretch_steps);
+    data.depth_cue = depth_cue_text(depth_cue);
     data.bloom = bloom;
 }
 
@@ -1213,6 +1277,20 @@ void Graphics::stretch_decrease() {
     stretch_steps = std::max(stretch_steps - 1, Constants::Graphics::STRETCH_STEPS_RANGE.first);
     update_legend_panel();
     action_log.log(fmt::format("Stretch: {}", stretch_text(stretch_steps)));
+}
+
+void Graphics::depth_cue_increase() {
+    using namespace Constants::Graphics;
+    depth_cue = std::min(depth_cue + DEPTH_CUE_STEP, DEPTH_CUE_RANGE.second);
+    update_legend_panel();
+    action_log.log(fmt::format("Depth cue: {}", depth_cue_text(depth_cue)));
+}
+
+void Graphics::depth_cue_decrease() {
+    using namespace Constants::Graphics;
+    depth_cue = std::max(depth_cue - DEPTH_CUE_STEP, DEPTH_CUE_RANGE.first);
+    update_legend_panel();
+    action_log.log(fmt::format("Depth cue: {}", depth_cue_text(depth_cue)));
 }
 
 void Graphics::toggle_group(uint32_t row) {

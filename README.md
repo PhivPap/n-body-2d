@@ -20,7 +20,7 @@ bodies, and speed time up or slow it down.
   window's centre pixel down to a nanometre away. A grid marks the scenario's reference plane.
 - **Long-exposure rendering:** bodies add up as light in floating-point buffers, tone mapped
   with an automatic exposure, so a galaxy's dense core and its faint tidal tails show together.
-  Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
+  Near bodies are brighter and slightly bigger, big bodies brighter. Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
   and watch continuous fading trails, fixed in space or moving with the followed selection,
   which named bodies keep when the camera moves.
 - Box or click selection with a centre-of-mass marker, and a follow mode.
@@ -81,8 +81,11 @@ projections, its camera (turning, panning, and zooming that keeps the point unde
 place, following a planet without drifting and staying exact a hair's breadth from it, flying,
 looking around and gliding to the selection), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
-and their dashes, which stay as many as the screen holds at any zoom, named bodies and labels, and the renderer: its colours, tone curve, grid and the trails it keeps in
-space when the camera moves, whether following or not, and its GPU passes and the grid as drawn, read back from the GPU
+and their dashes, which stay as many as the screen holds at any zoom, named bodies, labels and the
+order markers are drawn in (far to near), and the renderer: its colours, tone curve, grid, depth
+and size cues (their codes, and a near body's grown splat that holds all of its light), and the
+trails it keeps in space when the camera moves, whether following or not, and its GPU passes and
+the grid as drawn, read back from the GPU
 (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
@@ -155,6 +158,7 @@ Shift+F the moons' loops around the planet.
 | Ctrl + Left / Right | Shorter / longer trails                                    |
 | Up / Down           | Bigger / smaller bodies                                    |
 | Ctrl + Up / Down    | More / less stretch: faint bodies brighter / dimmer        |
+| Shift + Up / Down   | Stronger / weaker depth cue: near bodies brighter (0: off) |
 | Mouse wheel         | Zoom: move the camera towards or away from the cursor      |
 | Left-drag           | Turn the camera around the point it looks at               |
 | Shift + left-drag, middle-drag | Pan: move that point with the cursor            |
@@ -212,9 +216,10 @@ them move with the selection (see Trails below).
 
 ## Colours, exposure and trails
 
-The window works like a long-exposure photograph. Every body adds the same amount of light,
-spread over the pixels around it, into a floating-point image that never saturates: a pixel
-holding 400 bodies is 400 times as bright as one holding a single body. The image is then
+The window works like a long-exposure photograph. Every body adds its light, spread over the
+pixels around it, into a floating-point image that never saturates: a pixel holding 400 bodies is
+400 times as bright as one holding a single body. A body's light is the same for every body, but
+for the depth and size cues (below), which make near bodies and big bodies brighter. The image is then
 compressed onto the screen with a curve that is linear for faint light and logarithmic for
 bright light, so a galaxy's dense core shows its structure next to its faint tidal tails. Light
 covers the grid: only light fainter than the grid's lines lets them show through.
@@ -226,6 +231,21 @@ covers the grid: only light fainter than the grid's lines lets them show through
 - **Stretch** (`Ctrl`+`Up`/`Down`) lifts faint light, twice as much a step up to x256, while the
   brightest light stays white: single bodies in dense scenes and faint groups become visible,
   like the dark-matter halos of `galaxy-collision` at x16. It starts at x1 and goes down to x1/4.
+- **Depth cue.** Bodies nearer than the point the camera looks at are brighter and those beyond
+  it dimmer, as (the camera's distance from that point / the body's distance from the eye) to the
+  power k, and near bodies are drawn slightly bigger, by the fourth root of that, up to three
+  times, their light spread over it. From inside a galaxy, its near stars stand out of the disk
+  behind them. `Shift`+`Up`/`Down` changes k by 0.25 from 0 (off) to 4, the legend shows it, and
+  the config gives its start (`render.depth_cue`: 1.5 for the galaxies, 1 for the 3D systems and
+  disks, 0 for the top views of planar systems and for cosmic-web, whose Density colours read
+  light as density). A body closer than a hundredth of that distance, or than its own radius, is
+  as bright as one there. Orthographic views have no eye, and no depth cue.
+- **Size cue.** A body with a radius in the `Bodies` section is (its radius / `render.
+  reference_radius_m`)² as bright, so Jupiter outshines Io: the Solar System's 44 bodies have
+  their radii and a reference of 100 km, which the curve's logarithm shows from the Sun down to
+  Saturn's small moons (Phobos is 1/80 of a body at the reference radius). Bodies without a radius,
+  such as a disk's particles, count as the reference size. Named bodies' markers cover their
+  light: it shows in their trails and the exposure.
 - **Colour modes** (`V` cycles them):
   - *White*: every body alike.
   - *Groups*: each group of bodies in its own colour, from the config (see `render.groups`
@@ -286,8 +306,9 @@ and `Io` or `Kepler-16b` in a group of its own. Then:
 The 1024 heaviest named bodies are kept.
 
 - Named bodies are drawn above the trails as markers 2 to 12 px wider than the other bodies, by
-  mass, in their colour at full brightness, heavier ones over lighter ones (a planet hides its
-  moons from afar) and selected ones over all. They are labelled with their ids, right of their
+  mass, in their colour at full brightness (selected ones in red), nearer ones over farther ones:
+  a moon passing in front of its planet covers it, one behind it is hidden. They are labelled with
+  their ids, right of their
   markers. Heaviest first: a label that would overlap one shown is hidden, and the one shown
   gets a `+`, like `Earth +` for the Earth and the Moon from afar.
 - Hovering over any body shows its id, mass and what it orbits (of several bodies under the
@@ -437,7 +458,7 @@ doesn't know are ignored.
 | `named_bodies`          | `show_labels` and `scale_by_mass`: how named bodies are drawn at startup |
 | `trails_fade_time_s`    | Seconds a trail takes to fade (0 for no trails)            |
 | `trails_frame`          | `"World"`: trails fixed in space; `"Followed"`: moving with the followed selection (in any letter case; `Shift`+`F` switches) |
-| `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. Populations not styled take an automatic palette, other bodies white. |
+| `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, `depth_cue` (k, 0 to 4: near bodies brighter, 0 for none), `reference_radius_m` (above 0: the radius at which a body with a radius keeps its light, see Colours above), and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. Populations not styled take an automatic palette, other bodies white. |
 | `enabled`               | Open a window. `false` runs headless until `iterations` or Ctrl+C |
 
 **`Bodies`**
@@ -449,7 +470,7 @@ Ids that match no body are warned about. For example `{"Sun": {"relativistic": t
 
 | Key            | Meaning                                                                    |
 | -------------- | -------------------------------------------------------------------------- |
-| `radius_m`     | Equatorial radius in metres, the reference radius of the harmonics and the tides |
+| `radius_m`     | Equatorial radius in metres, the reference radius of the harmonics and the tides; it also makes the body brighter or dimmer (`render.reference_radius_m`) |
 | `relativistic` | `true`: the body's field of general relativity, to first post-Newtonian order, acts on every lighter body (with `realism.relativity`) |
 | `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body (with `realism.oblateness`). Needs `radius_m` and `pole` |
 | `tesseral`     | Its tesseral harmonics, unnormalized `[C, S]` pairs of the orders 1 to n of each degree n from 2 up to 8 (`[[[C21, S21], [C22, S22]], [[C31, S31], ...], ...]`), each below 1 in magnitude, act on every other body in the body's frame, which turns with it (with `realism.tesseral`). Needs `radius_m`, `pole`, `prime_meridian` and `spin_rate_rad_s`. A body that keeps one face to its primary would need its librations, which a uniformly turning frame lacks |

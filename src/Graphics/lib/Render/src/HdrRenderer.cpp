@@ -11,6 +11,7 @@
 #include "Constants/Constants.hpp"
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
+#include "Render/Cue.hpp"
 #include "Render/FloatTarget.hpp"
 #include "Render/ToneMath.hpp"
 #include "fmt/format.h"
@@ -18,17 +19,23 @@
 
 namespace {
 // A body (a point), or an end of its trail segment (a line). The vertex colour holds the body's
-// render group (r) and flags (g, see BodyVertex.hpp), the texture coordinates its speed (x) or its
-// velocity along the line of sight (y) relative to the reference frame (m/s, write_velocities()).
-// Only the Speed and Doppler modes read the velocities, with VELOCITY defined: the driver only
-// transfers the vertex attributes a shader reads, and the transfer of 1M vertices costs a GPU
-// simulation as much as the rest of the renderer. A world trail's segment (WORLD) also holds its
-// age in the coordinate its mode doesn't read (WorldTrails::segments()).
+// render group (r), highlight and size cue (g) and depth cue (b, a: see BodyVertex.hpp), the
+// texture coordinates its speed (x) or its velocity along the line of sight (y) relative to the
+// reference frame (m/s, write_velocities()). Only the Speed and Doppler modes read the velocities, with
+// VELOCITY defined: the driver only transfers the vertex attributes a shader reads, and the
+// transfer of 1M vertices costs a GPU simulation as much as the rest of the renderer. A world
+// trail's segment (WORLD) also holds its age in the coordinate its mode doesn't read
+// (WorldTrails::segments()). The cue factor C scales the body's light, and the depth cue (the
+// distance ratio's power -k) grows its splat by its CUE_GROWTH_EXPONENT power, at most
+// CUE_GROWTH_MAX times, its light spread over it so that it still adds up to C times the body's
+// (Cue.hpp mirrors this): a tent's weights add up to tent_sum() along each axis, a disc's
+// anti-aliased area is pi (r^2 + 1/12). At C = 1 the arithmetic is the plain splat's.
 constexpr std::string_view deposit_vertex_shader = R"glsl(
 uniform vec4 group_style[MAX_RENDER_GROUPS];  // rgb linear, unit luminance; a brightness, 0: hidden
 uniform int color_mode;                       // ColorMode: White, Groups, Speed, Doppler, Density
 uniform vec3 select_color;                    // linear, unit luminance
-uniform float point_size;                     // pixels
+uniform float body_diameter;                  // pixels: a tent splat at 1, else a disc
+uniform float depth_cue;                      // k: 0 without a depth cue
 #ifdef VELOCITY
 uniform vec3 speed_stops[MAX_RAMP_STOPS];     // linear
 uniform int speed_stop_count;
@@ -36,10 +43,13 @@ uniform vec3 doppler_stops[MAX_RAMP_STOPS];   // linear
 uniform int doppler_stop_count;
 uniform float velocity_scale;                 // m/s, > 0
 #endif
-out vec3 deposit;    // HDR, so not gl_FrontColor, which is clamped to [0, 1]
-out float selected;  // 1 for a highlighted body, which the tonemap shows in the selection colour
+out vec3 deposit;     // HDR, so not gl_FrontColor, which is clamped to [0, 1]
+out float selected;   // 1 for a highlighted body, which the tonemap shows in the selection colour
+out float splat;      // pixels: a tent's half-width, a disc's radius
+out float inv_splat;  // a tent's 1 / splat, exactly 1 at 1
+out float extent;     // the point's size in pixels
 #ifdef WORLD
-out float age;       // seconds
+out float age;        // seconds
 #endif
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -53,6 +63,18 @@ vec3 ramp(vec3 stops[MAX_RAMP_STOPS], int count, float t) {
 }
 #endif
 
+// The sum along an axis of the weights max(0, 1 - |x| / h) of a tent of half-width h >= 1 over the
+// pixel centres, the nearest one before the body `offset` before it: `before` of them at offset,
+// offset + 1, ..., `after` at 1 - offset, 2 - offset, ...
+float tent_sum(float h, float offset) {
+    float before = ceil(h - offset);
+    float after = ceil(h + offset) - 1.0;
+    return before + after
+           - (before * offset + 0.5 * before * (before - 1.0) + 0.5 * after * (after + 1.0)
+                     - after * offset)
+                     / h;
+}
+
 void main() {
 #ifdef WORLD
     age = color_mode == 3 ? gl_MultiTexCoord0.x : gl_MultiTexCoord0.y;
@@ -65,6 +87,9 @@ void main() {
         gl_PointSize = 1.0;
         deposit = vec3(0.0);
         selected = 0.0;
+        splat = 1.0;
+        inv_splat = 1.0;
+        extent = 1.0;
         return;
     }
     vec3 c = vec3(1.0);  // White and Density: every body alike (white has unit luminance)
@@ -88,26 +113,54 @@ void main() {
     if (selected > 0.0 && color_mode != 4) {
         c = select_color;
     }
-    deposit = c * brightness;
+    // The cues' log2: k log2(d_t / max(d, d_min)), from the bfloat16 of (max(d, d_min) / d_t)^2,
+    // and the size factor's
+    float code = floor(gl_Color.b * 255.0 + 0.5) * 256.0 + floor(gl_Color.a * 255.0 + 0.5);
+    float exponent = floor(code / 128.0);
+    float depth = -0.5 * depth_cue
+                  * (exponent - 127.0 + log2(1.0 + (code - 128.0 * exponent) / 128.0));
+    float size = (float(flags >> 1) - CUE_SIZE_NEUTRAL) / CUE_SIZE_STEPS_PER_OCTAVE;
+    float factor = depth + size != 0.0 ? exp2(depth + size) : 1.0;
+    float grown = depth > 0.0 ? min(exp2(depth * CUE_GROWTH_EXPONENT), CUE_GROWTH_MAX) : 1.0;
+    inv_splat = 1.0;
+    if (body_diameter <= 1.0) {
+        splat = grown;
+        extent = 2.0 * ceil(grown);
+        if (grown > 1.0) {  // the body's position from the pixel centres, the window's in pixels
+            vec2 offset = fract(gl_Vertex.xy - 0.5);
+            inv_splat = 1.0 / grown;
+            factor /= tent_sum(grown, offset.x) * tent_sum(grown, offset.y);
+        }
+    }
+    else {
+        float radius = 0.5 * body_diameter;
+        splat = radius * grown;
+        extent = ceil(body_diameter * grown) + 2.0;
+        if (grown > 1.0) {
+            factor *= (radius * radius + 1.0 / 12.0) / (splat * splat + 1.0 / 12.0);
+        }
+    }
+    deposit = c * brightness * factor;
     gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
-    gl_PointSize = point_size;
+    gl_PointSize = extent;
 }
 )glsl";
 constexpr std::string_view deposit_fragment_shader = R"glsl(
-uniform int kernel;         // 1: tent (bodies 1 px wide), 2: disc
-uniform float point_size;   // the points' size in pixels: 2 for the tent, the disc's diameter + 2
-uniform float disc_radius;  // kernel 2: the body's radius in pixels
+uniform int kernel;  // 1: tent (bodies 1 px wide), 2: disc
 in vec3 deposit;
 in float selected;
+in float splat;
+in float inv_splat;
+in float extent;
 
 void main() {
-    float w;
-    if (kernel == 1) {  // bilinear weights of the 2x2 pixels around the body: they sum to 1
-        vec2 d = abs(gl_PointCoord - 0.5) * point_size;
-        w = max(0.0, 1.0 - d.x) * max(0.0, 1.0 - d.y);
+    float w;  // how much of the pixel the splat covers
+    if (kernel == 1) {  // bilinear weights of the pixels around the body: 2x2 summing to 1
+        vec2 d = abs(gl_PointCoord - 0.5) * extent;
+        w = max(0.0, 1.0 - d.x * inv_splat) * max(0.0, 1.0 - d.y * inv_splat);
     }
     else {  // anti-aliased disc
-        w = clamp(disc_radius + 0.5 - length(gl_PointCoord - 0.5) * point_size, 0.0, 1.0);
+        w = clamp(splat + 0.5 - length(gl_PointCoord - 0.5) * extent, 0.0, 1.0);
     }
     gl_FragColor = vec4(deposit, selected) * w;  // alpha: how much of the pixel the selection covers
 }
@@ -126,20 +179,23 @@ constexpr std::string_view segment_geometry_shader = R"glsl(
 layout(lines) in;
 layout(triangle_strip, max_vertices = 4) out;
 uniform vec2 target_size;      // pixels
-uniform float reach;           // how far from its centre the body's light reaches, pixels
+uniform int kernel;            // 1: tent, 2: disc
 #ifdef WORLD
 in float age[];
 flat out float segment_age;
 #else
 uniform bool carries;          // discs: the segment carries the light travelling with the body
-uniform float disc_radius;     // pixels
 uniform sampler2D deposits;    // this frame's light
 uniform sampler2D old_trails;  // last frame's trails
 #endif
 in vec3 deposit[];
 in float selected[];
+in float splat[];              // its body's at the head (the second vertex), pixels
+in float inv_splat[];
 flat out vec3 segment_deposit;
 flat out float segment_selected;
+flat out float segment_splat;
+flat out float segment_inv_splat;
 flat out vec4 ends;            // the line's, in gl_FragCoord's pixels
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -153,13 +209,15 @@ float luminance_at(sampler2D light, vec2 p) {
 
 // A disc's own luminance at p's pixel: its peak `own` times its coverage of that pixel
 float own_at(vec2 p, float own) {
-    return own * clamp(disc_radius + 0.5 - length(p - floor(p) - 0.5), 0.0, 1.0);
+    return own * clamp(splat[1] + 0.5 - length(p - floor(p) - 0.5), 0.0, 1.0);
 }
 #endif
 
 void main() {
     vec2 a = (gl_in[0].gl_Position.xy / gl_in[0].gl_Position.w * 0.5 + 0.5) * target_size;
     vec2 b = (gl_in[1].gl_Position.xy / gl_in[1].gl_Position.w * 0.5 + 0.5) * target_size;
+    // How far from its centre the body's light reaches, pixels
+    float reach = kernel == 1 ? splat[1] : splat[1] + 0.5;
     float carried = 1.0;
 #ifndef WORLD
     float own = dot(deposit[1], LUMA);
@@ -185,6 +243,8 @@ void main() {
         gl_Position = vec4(corners[k] / target_size * 2.0 - 1.0, 0.0, 1.0);
         segment_deposit = deposit[1] * carried;
         segment_selected = selected[1];
+        segment_splat = splat[1];
+        segment_inv_splat = inv_splat[1];
         ends = vec4(a, b);
 #ifdef WORLD
         segment_age = age[1];
@@ -201,10 +261,11 @@ void main() {
 // pixel hides older light there, its depth its age, while light that covers less, or the round
 // cap over the segment before it, takes depth 1 and hides nothing: the brighter of each channel.
 constexpr std::string_view segment_fragment_shader = R"glsl(
-uniform int kernel;         // 1: tent, 2: disc
-uniform float disc_radius;  // kernel 2: the body's radius in pixels
+uniform int kernel;  // 1: tent, 2: disc
 flat in vec3 segment_deposit;
 flat in float segment_selected;
+flat in float segment_splat;
+flat in float segment_inv_splat;
 flat in vec4 ends;
 #ifdef WORLD
 uniform sampler2D exposure;  // 1x1: the auto white point
@@ -221,7 +282,8 @@ void main() {
     vec2 line = ends.zw - ends.xy;
     float t = dot(p, line) / max(dot(line, line), 1e-6);  // along it, from 0 to 1
     float d = length(p - line * clamp(t, 0.0, 1.0));
-    float w = kernel == 1 ? max(0.0, 1.0 - d) : clamp(disc_radius + 0.5 - d, 0.0, 1.0);
+    float w = kernel == 1 ? max(0.0, 1.0 - d * segment_inv_splat)
+                          : clamp(segment_splat + 0.5 - d, 0.0, 1.0);
     if (w <= 0.0) {
         discard;
     }
@@ -549,11 +611,16 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define BINS_PER_OCTAVE {:.6f}\n"
                        "#define SELECT_COVERAGE_GAIN {:.6f}\n"
                        "#define TRAIL_TAKEOVER_MIN {:.6f}\n"
-                       "#define TRAIL_HUE_TOLERANCE {:.6f}\n",
+                       "#define TRAIL_HUE_TOLERANCE {:.6f}\n"
+                       "#define CUE_SIZE_NEUTRAL {:.1f}\n"
+                       "#define CUE_SIZE_STEPS_PER_OCTAVE {:.6f}\n"
+                       "#define CUE_GROWTH_EXPONENT {:.6f}\n"
+                       "#define CUE_GROWTH_MAX {:.6f}\n",
                    defines, MAX_RENDER_GROUPS, MAX_RAMP_STOPS, std::size(DENSITY_STOPS),
                    EXPOSURE_BLOCK_PX, EXPOSURE_HISTOGRAM_BINS, EXPOSURE_LOG2_MIN,
                    EXPOSURE_BINS_PER_OCTAVE, SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN,
-                   TRAIL_HUE_TOLERANCE)
+                   TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
+                   CUE_SIZE_STEPS_PER_OCTAVE, CUE_GROWTH_EXPONENT, CUE_GROWTH_MAX)
            + std::string(body);
 }
 
@@ -853,9 +920,9 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
                     std::max(frame.velocity_scale, static_cast<float>(VELOCITY_SCALE_MIN)));
         }
         s->setUniform("kernel", tent ? 1 : 2);
-        s->setUniform("disc_radius", frame.body_diameter_px / 2.f);
+        s->setUniform("body_diameter", static_cast<float>(frame.body_diameter_px));
+        s->setUniform("depth_cue", frame.depth_cue);
     }
-    point_shader.setUniform("point_size", tent ? 2.f : frame.body_diameter_px + 2.f);
     sf::RenderStates deposit_states(additive);
     deposit_states.shader = &point_shader;
     deposits.clear(sf::Color::Transparent);
@@ -876,7 +943,6 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
         if (segments.getVertexCount() > 0) {
             line_shader.setUniform("target_size",
                     sf::Glsl::Vec2(sf::Vector2f(deposits.getSize())));
-            line_shader.setUniform("reach", tent ? 1.f : frame.body_diameter_px / 2.f + 0.5f);
             line_shader.setUniform("carries", !tent);
             line_shader.setUniform("old_trails", trails[trail_index].getTexture());
             sf::RenderStates segment_states(brightest);
@@ -932,9 +998,9 @@ void HdrRenderer::draw_world_trails(const sf::VertexArray& world_segments, const
                 std::max(frame.velocity_scale, static_cast<float>(VELOCITY_SCALE_MIN)));
     }
     shader.setUniform("kernel", tent ? 1 : 2);
-    shader.setUniform("disc_radius", frame.body_diameter_px / 2.f);
+    shader.setUniform("body_diameter", static_cast<float>(frame.body_diameter_px));
+    shader.setUniform("depth_cue", frame.depth_cue);
     shader.setUniform("target_size", sf::Glsl::Vec2(sf::Vector2f(deposits.getSize())));
-    shader.setUniform("reach", tent ? 1.f : frame.body_diameter_px / 2.f + 0.5f);
     shader.setUniform("exposure", exposure[exposure_index].getTexture());
     shader.setUniform("locked_white", frame.locked_white.value_or(0.f));
     shader.setUniform("ev_scale", ev_scale);

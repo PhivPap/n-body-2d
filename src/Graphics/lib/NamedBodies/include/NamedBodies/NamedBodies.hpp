@@ -49,6 +49,11 @@ std::optional<uint32_t> pick_marker(sf::Vector2f cursor, std::span<const uint32_
         const double* mass, const sf::VertexArray& body_vertices, float base_px,
         bool scale_by_mass);
 
+// The order markers are drawn in, far to near, so that nearer ones cover farther ones: the ranks
+// by decreasing depth (`depths`, by rank, along the view's axis), the lighter first at equal
+// depths, into `order`
+void depth_order(std::span<const double> depths, std::vector<uint32_t>& order);
+
 // A label to place: the marker's centre and radius in window pixels, and the text's size with
 // room for a " +" after it
 struct LabelBox {
@@ -85,12 +90,12 @@ public:
     // The heaviest named body under `cursor`, see pick_marker()
     std::optional<uint32_t> pick(sf::Vector2f cursor, const sf::VertexArray& body_vertices,
             float base_px, bool scale_by_mass) const;
-    // Lightest first, so that planets are drawn over their moons, then the shown selected bodies
-    // over all of them, in SELECT_COLOR. `colors`: per rank.
+    // Far to near (depth_order()), the shown selected bodies in SELECT_COLOR. `colors` and
+    // `depths`: per rank.
     void draw_markers(sf::RenderTarget& target, const sf::Shader& marker_shader,
             const sf::VertexArray& body_vertices, float base_px, bool scale_by_mass,
-            std::span<const sf::Color> colors, const std::vector<uint8_t>& selection_mask,
-            bool selection_show);
+            std::span<const sf::Color> colors, std::span<const double> depths,
+            const std::vector<uint8_t>& selection_mask, bool selection_show);
     // `selected_body`: the selection's only body, labelled first even if it isn't named
     void draw_labels(sf::RenderTarget& target, const sf::VertexArray& body_vertices,
             float base_px, bool scale_by_mass, std::optional<uint32_t> selected_body,
@@ -118,6 +123,7 @@ private:
     sf::Text more_label;                             // " +", after a label that hides others
     float more_width = 0.f;                          // from where it starts to the end of the +
     sf::VertexArray markers{sf::PrimitiveType::Points};
+    std::vector<uint32_t> marker_order;              // reused every frame
     std::vector<LabelCandidate> label_candidates;    // reused every frame
     std::vector<LabelBox> label_boxes;
 };

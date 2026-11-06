@@ -63,6 +63,7 @@ public:
         std::optional<float> locked_white;  // bodies/px while the exposure is locked
         float stretch;                      // faint light lifted: the curve's softening over it
         bool bloom;
+        float depth_cue = 0.f;              // k: 0 without a depth cue (in orthographic)
     };
 
     // Throws std::runtime_error without float render targets or geometry shaders
@@ -71,7 +72,8 @@ public:
     void resize(sf::Vector2u size);
     void reset_trails();  // and the next frame draws no trail segments
     void set_groups(std::span<const RenderGroup> groups);  // the light shaders' style table
-    // `bodies`: points at window positions, encoded as BodyVertex describes, drawn as light over
+    // `bodies`: points at window positions, encoded as BodyVertex describes (their depth codes this
+    // frame's view's, at `frame.depth_cue`'s k: Cue.hpp), drawn as light over
     // `window` (the grid), which it covers as much as it is bright; with trails, the world trails'
     // `world_segments` too (WorldTrails::segments())
     void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame,
