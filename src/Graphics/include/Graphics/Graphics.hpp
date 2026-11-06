@@ -26,6 +26,7 @@
 #include "Panel/StatsPanel.hpp"
 #include "RLCaller/RLCaller.hpp"
 #include "Render/Cue.hpp"
+#include "Render/Disc.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
@@ -147,8 +148,19 @@ private:
     bool bloom = graphics_cfg.bloom;
     int stretch_steps = 0;  // faint light lifted STRETCH_FACTOR times a step, not in the config
     double depth_cue = graphics_cfg.depth_cue;  // k, see Cue.hpp
-    // The bodies with a radius in the Bodies section, by index, whose light their size scales
+    // The bodies with a radius in the Bodies section, by index, whose light their size scales, and
+    // how each shows this frame
     std::vector<Cue::SizedBody> sized_bodies;
+    std::vector<Disc::Look> sized_looks;
+    // This frame's bodies at their real size, the projection they are seen through, the depth codes
+    // (Cue.hpp) and what the renderer draws of them
+    std::vector<Disc::Disc> discs;
+    Projection disc_projection{};
+    Cue::Depth depth_codes{};
+    Disc::Batch disc_batch;
+    // Per named body: hidden behind a disc, and how far right of its centre its own disc reaches
+    std::vector<uint8_t> named_hidden;
+    std::vector<float> named_disc_reach;
     std::vector<sf::Vector3<double>> body_positions_cache;
     // Velocities read right after the positions, for the bodies whose orbits are worked out this
     // frame: see snapshot_velocities()
@@ -234,11 +246,22 @@ private:
     void update_primaries();
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     float hover_radius() const;
+    Disc::View disc_view(const Projection& projection) const;
+    void update_discs();
     std::optional<uint32_t> transform_bodies();
-    Cue::Depth cue_depth() const;
-    void update_sized_depths(const Projection& projection);
+    void update_sized_vertices();
+    // The disc nearest along the line of sight through a window position, and how far along it
+    // (Disc::distance())
+    struct DiscHit {
+        size_t disc;
+        double distance;
+    };
+    std::optional<DiscHit> disc_at(sf::Vector2f point) const;
+    bool behind(const DiscHit& hit, uint32_t body) const;
+    std::optional<uint32_t> heaviest_near(sf::Vector2f point) const;
     std::optional<uint32_t> pick_body(sf::Vector2f point,
             std::optional<uint32_t> heaviest_near) const;
+    void update_named_discs();
     void update_hover(std::optional<uint32_t> heaviest_near_cursor);
     sf::Vector3<double> reference_velocity() const;
     void update_velocity_scale();

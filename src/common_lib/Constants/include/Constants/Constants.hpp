@@ -179,7 +179,10 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // non-empty EXPOSURE_BLOCK_PX square blocks, at least AUTO_WHITE_MIN bodies per pixel. It comes
 // from a histogram of EXPOSURE_HISTOGRAM_BINS bins, EXPOSURE_BINS_PER_OCTAVE per octave, starting
 // at 2^EXPOSURE_LOG2_MIN (to 2^40: the cues make bodies millions of times brighter), and the shown
-// white point follows it over EXPOSURE_ADAPT_TIME
+// white point follows it over EXPOSURE_ADAPT_TIME. With discs, which it follows down, it starts at
+// 2^DISC_EXPOSURE_LOG2_MIN (a disc of the smallest size factor, 2^-32, filling the view at the
+// narrowest field of view in the highest window: its light per pixel), with as many bins more;
+// without them, the bins below would cost GPU-bound frames 2.5%.
 constexpr float TONE_SOFTENING = 2.f;
 constexpr float HIGHLIGHT_DESATURATION = 0.25f;  // top share of the display range blended to white
 // Depth and size cues: a body's light is scaled by (d_t / max(d, d_min))^k (R / R_ref)^2, d_t the
@@ -195,12 +198,20 @@ constexpr double CUE_MIN_DISTANCE_FRACTION = 0.01;
 constexpr float CUE_SIZE_STEPS_PER_OCTAVE = 2.f;
 constexpr float CUE_GROWTH_EXPONENT = 0.25f;
 constexpr float CUE_GROWTH_MAX = 3.f;
+// Bodies with a radius wider on screen than their splats are drawn at their real size, at most
+// DISCS_MAX of them (the others stay points); a selected one shows a rim DISC_SELECT_RIM_PX wide
+constexpr uint32_t DISCS_MAX = 1024;
+constexpr float DISC_SELECT_RIM_PX = 2.f;
 constexpr float AUTO_WHITE_QUANTILE = 0.999f;
 constexpr float AUTO_WHITE_MIN = 1.f;
 constexpr uint32_t EXPOSURE_BLOCK_PX = 8;
 constexpr uint32_t EXPOSURE_HISTOGRAM_BINS = 192;
 constexpr float EXPOSURE_BINS_PER_OCTAVE = 4.f;
 constexpr float EXPOSURE_LOG2_MIN = -8.f;
+constexpr float DISC_EXPOSURE_LOG2_MIN = -72.f;
+constexpr auto DISC_EXPOSURE_HISTOGRAM_BINS = EXPOSURE_HISTOGRAM_BINS
+        + static_cast<uint32_t>(
+                (EXPOSURE_LOG2_MIN - DISC_EXPOSURE_LOG2_MIN) * EXPOSURE_BINS_PER_OCTAVE);
 constexpr auto EXPOSURE_ADAPT_TIME = std::chrono::milliseconds(400);
 constexpr double EXPOSURE_EV_STEP = 0.5;
 // The stretch lifts faint light STRETCH_FACTOR times a step (the tone curve's softening divided
@@ -322,11 +333,19 @@ static_assert(DEPTH_CUE_RANGE.first == 0 && DEPTH_CUE_RANGE.second > 0 && DEPTH_
 static_assert(CUE_MIN_DISTANCE_FRACTION >= CAMERA_NEAR_FRACTION && CUE_MIN_DISTANCE_FRACTION < 1);
 static_assert(CUE_SIZE_STEPS_PER_OCTAVE > 0);
 static_assert(CUE_GROWTH_EXPONENT > 0 && CUE_GROWTH_MAX >= 1);
+// The discs' data texture, a row each, fits the 1024 texels a side GL 3.0 guarantees
+static_assert(DISCS_MAX >= 1 && DISCS_MAX <= 1024 && DISC_SELECT_RIM_PX > 0);
 // Every point a shader draws fits the points' size range that llvmpipe has, 255 px
 static_assert(BODY_DIAMETER_PIXELS_RANGE.second * CUE_GROWTH_MAX + 3 <= 255);
 static_assert(HIGHLIGHT_DESATURATION > 0 && HIGHLIGHT_DESATURATION <= 1);
 static_assert(AUTO_WHITE_QUANTILE > 0 && AUTO_WHITE_QUANTILE < 1);
-static_assert(EXPOSURE_BLOCK_PX >= 1 && EXPOSURE_HISTOGRAM_BINS >= 2);
+// The white point's shader reads the bins eight at a time; whole bins below
+static_assert(EXPOSURE_BLOCK_PX >= 1 && EXPOSURE_HISTOGRAM_BINS >= 8
+              && EXPOSURE_HISTOGRAM_BINS % 8 == 0 && DISC_EXPOSURE_HISTOGRAM_BINS % 8 == 0);
+static_assert(DISC_EXPOSURE_LOG2_MIN <= EXPOSURE_LOG2_MIN
+              && (EXPOSURE_LOG2_MIN - DISC_EXPOSURE_LOG2_MIN) * EXPOSURE_BINS_PER_OCTAVE
+                         == static_cast<float>(DISC_EXPOSURE_HISTOGRAM_BINS
+                                               - EXPOSURE_HISTOGRAM_BINS));
 static_assert(EXPOSURE_BINS_PER_OCTAVE > 0 && EXPOSURE_EV_STEP > 0);
 static_assert(STRETCH_STEPS_RANGE.first <= 0 && STRETCH_STEPS_RANGE.second >= 0);
 static_assert(STRETCH_FACTOR > 1);

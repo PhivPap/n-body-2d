@@ -50,8 +50,11 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
   * The look (Graphics.render): each scenario's colours and brightnesses (`styles`), colour mode
     and cues. Bodies with a real size have their radius in the Bodies section (RADII and the
     harmonics' reference radii for the Solar System, published radii for the other systems' stars
-    and planets), which makes them (R / reference_radius)^2 as bright; black holes have none, as
-    the renderer has no dark bodies and a radius would floor their relativity's distances. The
+    and planets), which makes them (R / reference_radius)^2 as bright, and draws them at their real
+    size once their discs on screen are wider than their splats, their light spread over their
+    solid angles: at the same distance, every disc is as bright per pixel, the brighter the
+    smaller the reference radius; black holes have none, as the renderer has no dark bodies and a
+    radius would floor their relativity's distances. The
     depth cue k makes bodies (d_t / d)^k as bright, d_t the camera's distance from its target and
     d theirs from the eye: 1.5 for the galaxies (from inside one, its near stars stand out), 1 for
     the 3D systems and disks seen obliquely, 0 for the top views of planar systems (their window's
@@ -2759,8 +2762,9 @@ def saturn_rings(rng, scale, realism=()):
                     "are about ten metres thick. T looks straight down on them."],
             styles={"ring": style("#e8dcc0"), "Saturn": style("#ead39a"),
                     "Titan": style("#e8a85c")},
-            # A ring particle is a body of 1,000 km: Saturn 3,600 times as bright, Mimas 0.04
-            depth_cue=1.0, reference_radius=1000 * KM,
+            # A ring particle is a body of 150 km, which makes Saturn's disc a little dimmer than
+            # its B ring, as the real ones are (at 1,000 km it was black beside them); Mimas 1.7
+            depth_cue=1.0, reference_radius=150 * KM,
             body_data={"Saturn": data} | {m.name: body_entry(m.name) for m in moons},
             realism=realism,
             # bench, GPU, 3.1k steps/s without; Mimas' node 1.004 of the theory at every

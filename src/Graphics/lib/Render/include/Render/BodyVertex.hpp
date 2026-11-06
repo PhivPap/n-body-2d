@@ -8,12 +8,16 @@
 
 // What a body's vertex holds besides its window position, for the renderer's deposit shader: its
 // render group in the colour's red channel, its highlight in bit 0 of the green one and its size
-// cue's code (Cue::size_code()) in bits 1-7, its depth cue's code (Cue::depth_code()) in the blue
-// (high byte) and alpha (low byte) ones, and in its texture coordinates its speed (x, in the Speed
-// mode) or its velocity along the line of sight (y, in Doppler), relative to the reference frame
-// (m/s, see write_velocities()). A default vertex (white) decodes as group 255.
+// cue's code (Cue::size_code()) in bits 1-7, its depth code (Cue::depth_code()) in the blue (high
+// byte) and alpha (low byte) ones, its top bit flagging a body drawn at its real size (Disc.hpp),
+// and in its texture coordinates its speed (x, in the Speed mode) or its velocity along the line
+// of sight (y, in Doppler), relative to the reference frame (m/s, see write_velocities()). A
+// default vertex (white) decodes as group 255.
 namespace BodyVertex {
 constexpr uint8_t HIGHLIGHT = 1;  // selected, with the selection shown: drawn in SELECT_COLOR
+// In the depth code, which leaves its top bit (a positive float's sign) free: drawn as a disc, or
+// not at all with the eye inside it, so that its point gives no light
+constexpr uint16_t DISC = 0x8000;
 
 // Also clears the highlight and the cues (C = 1)
 inline void set_group(sf::Vertex& vertex, uint8_t group) {
@@ -50,5 +54,9 @@ inline void set_depth(sf::Vertex& vertex, uint16_t code) {
 
 inline uint16_t depth(const sf::Vertex& vertex) {
     return static_cast<uint16_t>(vertex.color.b << 8 | vertex.color.a);
+}
+
+inline bool disc(const sf::Vertex& vertex) {
+    return depth(vertex) & DISC;
 }
 }  // namespace BodyVertex

@@ -3,6 +3,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <random>
 #include <string>
@@ -15,6 +16,7 @@
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
 #include "Render/Cue.hpp"
+#include "Render/Disc.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
@@ -133,10 +135,18 @@ void test_body_vertex() {
     }
     BodyVertex::set_highlight(vertex, false);
     CHECK(BodyVertex::size(vertex) == 127 && !BodyVertex::highlighted(vertex));
+    // A body drawn as a disc: the depth code's top bit, which no positive float's code has
+    CHECK(BodyVertex::disc(vertex)
+            && Cue::depth_code(std::numeric_limits<float>::max()) < BodyVertex::DISC);
+    BodyVertex::set_depth(vertex, Cue::DEPTH_NEUTRAL);
+    CHECK(!BodyVertex::disc(vertex));
+    BodyVertex::set_depth(vertex, Cue::DEPTH_NEUTRAL | BodyVertex::DISC);
+    CHECK(BodyVertex::disc(vertex) && BodyVertex::size(vertex) == 127);
 }
 
-// The cues' law and their codes: the codes' precision and clamps, the depth cue's floor, the size
-// factor, and the shaders' factor, growth and light spread over a grown splat
+// The cues' law and their codes: the codes' precision and clamps, the depth codes of both
+// projections, the depth cue's floor, the size factor, and the shaders' factor, growth and light
+// spread over a grown splat
 void test_cue() {
     using namespace Constants::Graphics;
     // Depth codes: the squared distance ratio to 2^-8 (its log2 to 0.003 / 2), exact at powers of
@@ -163,24 +173,38 @@ void test_cue() {
             && Cue::size_log2(Cue::size_code(-7.6f)) == -7.5f);
     CHECK(Cue::size_code(100.f) == Cue::SIZE_CODE_MAX && Cue::size_code(-100.f) == 0);
     CHECK(Cue::size_log2(2e6, 1e6) == 2.f && Cue::size_log2(1e6, 1e6) == 0.f);
-    // The depth cue: the squared distance ratio, at least the floor's at CUE_MIN_DISTANCE_FRACTION
-    // of d_t, also for a distance that isn't a number; off at k = 0. A body with a radius: at
-    // least its radius away.
-    const Cue::Depth depth = Cue::depth(2.0, 10.0);
-    CHECK(depth.active && !Cue::depth(0.0, 10.0).active);
+    // Depth codes in perspective: the squared distance ratio, whatever the distance (a distance
+    // that isn't a number far away); at least a body's radius away
+    const Cue::Depth depth = Cue::depth(10.0, true);
+    CHECK(depth.active && !Cue::depth(10.0, false).active && !depth.orthographic);
     CHECK(depth.ratio_sq(100.0) == 1.f && depth.ratio_sq(400.0) == 4.f
-            && depth.ratio_sq(25.0) == 0.25f);
-    const auto floor_sq = static_cast<float>(CUE_MIN_DISTANCE_FRACTION * CUE_MIN_DISTANCE_FRACTION);
-    CHECK(depth.ratio_sq(0.0) == floor_sq && depth.ratio_sq(1e-6) == floor_sq
-            && depth.ratio_sq(std::numeric_limits<double>::quiet_NaN()) == floor_sq);
+            && depth.ratio_sq(25.0) == 0.25f && depth.ratio_sq(0.0) == 0.f
+            && depth.ratio_sq(1e-6) == 1e-8f);
+    CHECK(Cue::depth_log2(Cue::depth_code(depth.ratio_sq(std::numeric_limits<double>::quiet_NaN())))
+            < -60.f);
     CHECK(depth.ratio_sq(1e300) == std::numeric_limits<float>::infinity());
-    const Cue::SizedBody planet{.index = 0, .size_code = Cue::SIZE_NEUTRAL, .radius_sq = 4.0};
-    CHECK(Cue::depth_code(planet, depth, 1.0) == Cue::depth_code(depth.ratio_sq(4.0))
-            && Cue::depth_code(planet, depth, 9.0) == Cue::depth_code(depth.ratio_sq(9.0)));
-    // The factor: k times the depth's log2 plus the size's
+    CHECK(depth.code({0.0, 0.0, 1.0}, 2.0) == Cue::depth_code(depth.ratio_sq(4.0))
+            && depth.code({0.0, 3.0, 0.0}, 2.0) == Cue::depth_code(depth.ratio_sq(9.0))
+            && depth.code({3.0, 0.0, 4.0}) == Cue::depth_code(depth.ratio_sq(25.0)));
+    // In orthographic: the depth behind the front plane, 0 in front of it, whatever the distance
+    // from the view's axis
+    const Cue::Depth ortho = Cue::orthographic_depth(10.0, -5.0);
+    CHECK(ortho.active && ortho.orthographic);
+    CHECK(ortho.behind_sq(15.0) == 4.f && ortho.behind_sq(-5.0) == 0.f
+            && ortho.behind_sq(-50.0) == 0.f && ortho.behind_sq(0.0) == 0.25f);
+    CHECK(ortho.code({1e6, -1e6, 15.0}, 1e9) == Cue::depth_code(4.f)
+            && ortho.code({0.0, 0.0, -7.0}) == Cue::depth_code(0.f));
+    // The factor: k times the depth's log2 plus the size's, the depth cue's at most at
+    // CUE_MIN_DISTANCE_FRACTION of d_t
     CHECK(Cue::log2_factor(Cue::depth_code(8.f), Cue::size_code(3.f), 2.f) == 0.f);
     CHECK(Cue::log2_factor(Cue::DEPTH_NEUTRAL, Cue::SIZE_NEUTRAL, 3.f) == 0.f
             && Cue::log2_factor(Cue::depth_code(0.25f), Cue::size_code(-2.f), 0.f) == -2.f);
+    const float floor_log2 = -static_cast<float>(std::log2(CUE_MIN_DISTANCE_FRACTION));
+    CHECK(Cue::depth_log2_max() == floor_log2
+            && Cue::depth_cue_log2(Cue::depth_code(1e-6f), 2.f) == 2.f * floor_log2
+            && Cue::depth_cue_log2(Cue::depth_code(0.f), 0.5f) == 0.5f * floor_log2
+            && Cue::depth_cue_log2(Cue::depth_code(1.f / 64.f), 1.f) == 3.f
+            && Cue::depth_cue_log2(Cue::depth_code(1e-6f), 0.f) == 0.f);
     // Growth: the depth cue's fourth root, at least 1 and at most CUE_GROWTH_MAX
     CHECK(Cue::growth(0.f) == 1.f && Cue::growth(-8.f) == 1.f);
     CHECK(std::abs(Cue::growth(4.f) - 2.f) < 1e-6f && Cue::growth(100.f) == CUE_GROWTH_MAX);
@@ -201,6 +225,197 @@ void test_cue() {
     CHECK(Cue::disc_scale(2.5f, 2.5f) == 1.f
             && std::abs(Cue::disc_scale(2.f, 4.f) - (4.f + 1.f / 12.f) / (16.f + 1.f / 12.f))
                        < 1e-7f);
+}
+
+// A view from the origin down +z, x right and y down, its axis at (400, 300) of an 800 x 600
+// window: perspective at a focal length of 100 px, orthographic at 10 px/m
+Projection eye_view(Projection::Kind kind) {
+    using Kind = Projection::Kind;
+    return {.kind = kind, .eye = {}, .right = {1.0, 0.0, 0.0}, .down = {0.0, 1.0, 0.0},
+            .forward = {0.0, 0.0, 1.0}, .scale = kind == Kind::PERSPECTIVE ? 100.0 : 10.0,
+            .axis_px = {400.0, 300.0}, .near_m = 0.01, .reference_scale = 10.0};
+}
+
+// What decides which bodies are discs through it: the target 10 m away, the depth cue k, splats
+// `diameter` px wide
+Disc::View disc_look(const Projection& projection, double k = 0.0, double diameter = 1.0) {
+    return {.projection = projection, .target_distance_m = 10.0, .depth_cue = k,
+            .body_diameter_px = diameter};
+}
+
+// Bodies at their real size: a disc's radius and area on screen; when a body turns into one (past
+// its splat's radius, which the depth cue grows), and nothing with the eye inside it; its
+// silhouette's bounds against its outline's points, unbounded across the eye's plane, none behind
+// the eye or out of the window; where lines of sight meet it and what it hides, in both
+// projections; and what the renderer gets
+void test_discs() {
+    using Kind = Projection::Kind;
+    using Look = Disc::Look;
+    using Vec = Projection::Vec;
+    constexpr double PI = std::numbers::pi;
+    constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
+    const Projection persp = eye_view(Kind::PERSPECTIVE), ortho = eye_view(Kind::ORTHOGRAPHIC);
+    const sf::Vector2<double> window(800.0, 600.0);
+    const double r_px = 100.0 / std::sqrt(99.0);  // a sphere of 1 m, 10 m away
+    // Its radius on screen: f tan(alpha) in perspective, the same off the axis at the same
+    // distance; R scale in orthographic, at any depth; infinite with the eye inside
+    CHECK_NEAR(Disc::radius_px(persp, {0.0, 0.0, 10.0}, 1.0), r_px, 1e-12);
+    CHECK_NEAR(Disc::radius_px(persp, {6.0, 0.0, 8.0}, 1.0), r_px, 1e-12);
+    CHECK(Disc::radius_px(ortho, {3.0, 4.0, -50.0}, 2.0) == 20.0);
+    CHECK(std::isinf(Disc::radius_px(persp, {0.0, 0.5, 0.5}, 1.0)));
+    // Its splat's: half the diameter, grown by the depth cue (4 times nearer than the target at
+    // k = 2: 2 times), its distance at least its radius, the cue at most at
+    // CUE_MIN_DISTANCE_FRACTION of d_t (the cap); not in orthographic
+    CHECK(Disc::splat_radius_px(disc_look(persp, 0.0, 5.0), {0.0, 0.0, 1.0}, 0.1) == 2.5);
+    CHECK_NEAR(Disc::splat_radius_px(disc_look(persp, 2.0), {0.0, 0.0, 2.5}, 0.1), 1.0, 1e-6);
+    CHECK_NEAR(Disc::splat_radius_px(disc_look(persp, 2.0), {0.0, 0.0, 1.0}, 2.5), 1.0, 1e-6);
+    CHECK(Disc::splat_radius_px(disc_look(persp, 2.0), {0.0, 0.0, 1e-9}, 1e-9)
+            == 0.5 * Constants::Graphics::CUE_GROWTH_MAX);
+    CHECK(Disc::splat_radius_px(disc_look(ortho, 2.0), {0.0, 0.0, 2.5}, 0.1) == 0.5);
+    // A point up to its splat's radius (0.5 px: a sphere of 0.05 m 10 m away), then a disc;
+    // nothing with the eye inside; a point where it isn't a number
+    const Disc::View plain = disc_look(persp);
+    CHECK(Disc::look(plain, {0.0, 0.0, 10.0}, 0.0499) == Look::POINT
+            && Disc::look(plain, {0.0, 0.0, 10.0}, 0.0501) == Look::DISC
+            && Disc::look(disc_look(persp, 0.0, 3.0), {0.0, 0.0, 10.0}, 0.149) == Look::POINT
+            && Disc::look(disc_look(persp, 0.0, 3.0), {0.0, 0.0, 10.0}, 0.151) == Look::DISC);
+    CHECK(Disc::look(plain, {0.3, 0.0, 0.0}, 0.5) == Look::INSIDE
+            && Disc::look(disc_look(ortho), {0.3, 0.0, 0.0}, 0.5) == Look::DISC
+            && Disc::look(plain, {NaN, 0.0, 1.0}, 0.5) == Look::POINT);
+    // Its area: its solid angle times f^2, pi / 12 more, which a small one on the axis has on
+    // screen with its anti-aliased edge, pi (r^2 + 1/12); with the eye inside, a hemisphere's
+    const double r_small = 100.0 * 0.2 / std::sqrt(100.0 - 0.04);
+    CHECK(std::abs(Disc::area_px(persp, {0.0, 0.0, 10.0}, 0.2)
+                          / (PI * (r_small * r_small + 1.0 / 12.0))
+                  - 1.0)
+            < 1e-3);
+    CHECK_NEAR(Disc::area_px(persp, {0.0, 0.0, 2.0}, 1.0),
+            2.0 * PI * (1.0 - std::cos(PI / 6.0)) * 1e4 + PI / 12.0, 1e-8);
+    CHECK_NEAR(Disc::area_px(persp, {0.0, 0.5, 0.0}, 1.0), 2.0 * PI * 1e4 + PI / 12.0, 1e-8);
+    CHECK_NEAR(Disc::area_px(ortho, {0.0, 0.0, 5.0}, 2.0), PI * (400.0 + 1.0 / 12.0), 1e-9);
+
+    // Its bounds: on the axis the circle's; off it those of the outline (where the lines from the
+    // eye touch the sphere), sampled
+    const std::optional<Disc::Disc> centred = Disc::make(plain, 7, {0.0, 0.0, 10.0}, 1.0, window);
+    CHECK(centred && centred->index == 7 && std::abs(centred->radius_px - r_px) < 1e-12
+            && std::abs(centred->lo.x - (400.0 - r_px)) < 1e-9
+            && std::abs(centred->hi.y - (300.0 + r_px)) < 1e-9
+            && centred->area_px == Disc::area_px(persp, {0.0, 0.0, 10.0}, 1.0));
+    const Vec c(4.0, -2.5, 6.0);
+    const double radius = 1.5;
+    const std::optional<Disc::Disc> off = Disc::make(plain, 0, c, radius, window);
+    const double d = std::sqrt(c.dot(c));
+    const Vec u = c / d;
+    const Vec e1 = Vec(-u.z, 0.0, u.x) / std::hypot(u.x, u.z);
+    const Vec e2 = u.cross(e1);
+    sf::Vector2<double> lo(1e9, 1e9), hi(-1e9, -1e9);
+    for (int k = 0; k < 20000; k++) {
+        const double phi = 2.0 * PI * k / 20000.0;
+        const double tangent = std::sqrt(d * d - radius * radius);
+        const Vec v = std::cos(phi) * e1 + std::sin(phi) * e2;
+        const Vec p = tangent * ((tangent / d) * u + (radius / d) * v);
+        const Vec w = persp.camera_to_window(p);
+        lo = {std::min(lo.x, w.x), std::min(lo.y, w.y)};
+        hi = {std::max(hi.x, w.x), std::max(hi.y, w.y)};
+    }
+    CHECK(off && std::abs(off->lo.x - lo.x) < 1e-3 && std::abs(off->lo.y - lo.y) < 1e-3
+            && std::abs(off->hi.x - hi.x) < 1e-3 && std::abs(off->hi.y - hi.y) < 1e-3
+            && off->lo.x <= lo.x && off->hi.y >= hi.y);
+    // Unbounded where the sphere reaches the eye's plane; none behind the eye, or out of the
+    // window (but for the pixel of its anti-aliased edge); none for a point
+    const std::optional<Disc::Disc> across = Disc::make(plain, 0, {3.0, 0.0, 0.5}, 1.0, window);
+    CHECK(across && std::isinf(across->lo.x) && std::isinf(across->hi.x) && across->lo.x < 0.0
+            && std::isinf(across->lo.y) && std::isinf(across->hi.y));
+    CHECK(!Disc::make(plain, 0, {0.0, 0.0, -5.0}, 1.0, window)
+            && !Disc::make(plain, 0, {45.0, 0.0, 10.0}, 1.0, window)   // from 808 px
+            && Disc::make(plain, 0, {44.0, 0.0, 10.0}, 1.0, window)    // from 799 px
+            && !Disc::make(plain, 0, {0.0, 0.0, 10.0}, 0.01, window));
+    const std::optional<Disc::Disc> flat = Disc::make(disc_look(ortho), 3, {3.0, -2.0, 50.0}, 1.0,
+            window);
+    CHECK(flat && flat->lo == sf::Vector2<double>(420.0, 270.0)
+            && flat->hi == sf::Vector2<double>(440.0, 290.0));
+
+    // Lines of sight: where they first meet the sphere, on it and before its middle; past its edge
+    // none. Orthographic: its depth there.
+    std::mt19937 random(3);
+    std::uniform_real_distribution<double> across_bounds(0.0, 1.0);
+    bool on = true;
+    int hits = 0, misses = 0;
+    for (int k = 0; k < 2000; k++) {
+        const sf::Vector2<double> p(
+                off->lo.x - 5.0 + (off->hi.x - off->lo.x + 10.0) * across_bounds(random),
+                off->lo.y - 5.0 + (off->hi.y - off->lo.y + 10.0) * across_bounds(random));
+        Vec ray((p.x - 400.0) / 100.0, (p.y - 300.0) / 100.0, 1.0);
+        ray /= std::sqrt(ray.dot(ray));
+        const Vec gap = c - ray.dot(c) * ray;  // from the line to the centre
+        const std::optional<double> t = Disc::hit(*off, persp, p);
+        if (t) {
+            const Vec at = *t * ray - c;
+            on &= std::abs(std::sqrt(at.dot(at)) - radius) < 1e-12 && *t < ray.dot(c);
+            hits++;
+        }
+        else {
+            on &= gap.dot(gap) > radius * radius;
+            misses++;
+        }
+    }
+    CHECK(on && hits > 500 && misses > 300);
+    CHECK_NEAR(*Disc::hit(*flat, ortho, {433.0, 284.0}), 50.0 - std::sqrt(1.0 - 0.25), 1e-12);
+    CHECK(!Disc::hit(*flat, ortho, {441.0, 280.0}));
+    // What a disc hides: a point behind it, or inside; not in front of it, beside it, or behind the
+    // eye. What lines of sight measure: distances from the eye, depths in orthographic.
+    CHECK(Disc::hides(*off, persp, 2.0 * c) && Disc::hides(*off, persp, c)
+            && !Disc::hides(*off, persp, 0.5 * c)
+            && !Disc::hides(*off, persp, c + Vec(3.0, 0.0, 0.0))
+            && !Disc::hides(*off, persp, -2.0 * c));
+    CHECK(Disc::hides(*flat, ortho, {3.0, -2.0, 60.0})
+            && Disc::hides(*flat, ortho, {3.5, -2.0, 50.0})
+            && !Disc::hides(*flat, ortho, {3.0, -2.0, 49.0})
+            && !Disc::hides(*flat, ortho, {5.0, -2.0, 60.0})
+            && Disc::hides(*flat, ortho, {3.0, -2.0, 1e9}));
+    CHECK(Disc::distance(persp, {3.0, 0.0, 4.0}) == 5.0
+            && Disc::distance(ortho, {3.0, 0.0, 4.0}) == 4.0);
+
+    // What the renderer gets: two triangles of the body's vertex over the bounds, a pixel wider and
+    // clipped to the window a pixel wider, the body's index, and the shaders' data
+    sf::Vertex body;
+    body.color = sf::Color(1, 2, 3, 4);
+    body.texCoords = {5.f, 6.f};
+    Disc::Batch batch;
+    Disc::append(batch, *centred, body, persp, Cue::depth(10.0, true), window);
+    Disc::append(batch, *across, body, persp, Cue::depth(10.0, true), window);
+    Disc::append(batch, *flat, body, ortho, Cue::orthographic_depth(10.0, 45.0), window);
+    CHECK(batch.size() == 3 && batch.indices == std::vector<uint32_t>({7, 0, 3})
+            && batch.quads.getVertexCount() == 18);
+    bool quads = true;
+    for (size_t k = 0; k < batch.quads.getVertexCount(); k++) {
+        quads &= batch.quads[k].color == body.color && batch.quads[k].texCoords == body.texCoords;
+    }
+    const auto lo_px = static_cast<float>(400.0 - r_px - 1.0);
+    const auto hi_px = static_cast<float>(400.0 + r_px + 1.0);
+    CHECK(quads
+            && batch.quads[0].position
+                       == sf::Vector2f(lo_px, static_cast<float>(300.0 - r_px - 1.0))
+            && batch.quads[4].position.x == hi_px
+            && batch.quads[6].position == sf::Vector2f(-1.f, -1.f)
+            && batch.quads[10].position == sf::Vector2f(801.f, 601.f)
+            && batch.quads[12].position == sf::Vector2f(419.f, 269.f));
+    const auto vec4 = [](double x, double y, double z, double w) {
+        return sf::Glsl::Vec4(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z),
+                static_cast<float>(w));
+    };
+    const auto same = [](sf::Glsl::Vec4 a, sf::Glsl::Vec4 b) {
+        return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+    };
+    CHECK(batch.data.size() == 3 * Disc::DATA_TEXELS
+            && same(batch.data[0], vec4(0.0, 0.0, 1.0, std::asin(0.1)))
+            && same(batch.data[1], vec4(1.0, 0.0, 1.0 / centred->area_px, r_px))
+            && same(batch.data[2], vec4(400.0, 300.0, 100.0, 0.0))
+            && same(batch.data[6], vec4(430.0, 280.0, 10.0, 0.0))
+            && same(batch.data[7], vec4(0.5, 0.1, 1.0 / flat->area_px, 10.0))
+            && same(batch.data[8], vec4(400.0, 300.0, 10.0, 1.0)));
+    batch.clear();
+    CHECK(batch.size() == 0 && batch.indices.empty() && batch.quads.getVertexCount() == 0);
 }
 
 void test_render_groups() {
@@ -348,7 +563,8 @@ void test_trail_segments() {
             {{nan, 0.f}, {5.f, 5.f}, 0, false},
             {{0.f, 0.f}, {5.f, std::numeric_limits<float>::infinity()}, 0, false},
             {{0.f, 0.f}, {50.f, 50.f}, 1, false},  // hidden
-            {{100.f, 100.f}, {90.f, 120.f}, 0, true}};
+            {{100.f, 100.f}, {90.f, 120.f}, 0, true},
+            {{30.f, 30.f}, {60.f, 30.f}, 0, false}};  // drawn as a disc: its sweep instead
     sf::VertexArray bodies(sf::PrimitiveType::Points, moves.size());
     std::vector<sf::Vector2f> previous;
     for (size_t i = 0; i < moves.size(); i++) {
@@ -358,6 +574,7 @@ void test_trail_segments() {
         previous.push_back(moves[i].from);
     }
     BodyVertex::set_highlight(bodies[8], true);
+    BodyVertex::set_depth(bodies[9], 0x3f00 | BodyVertex::DISC);
     sf::VertexArray segments(sf::PrimitiveType::Lines);
     segments.append({});  // appended to
     append_trail_segments(bodies, visible, previous, segments);
@@ -707,6 +924,13 @@ Projection top_view(Projection::Kind kind, Vector under = {}) {
             .near_m = 1.0, .reference_scale = 1.0};
 }
 
+// Bodies through a projection as WorldTrails::build() takes them: splats 1 px wide, the depth cue
+// `k`, the target 100 m away
+Disc::View looks(const Projection& projection, double k = 0.0) {
+    return {.projection = projection, .target_distance_m = 100.0, .depth_cue = k,
+            .body_diameter_px = 1.0};
+}
+
 bool near_point(sf::Vector2f a, sf::Vector2f b, float tolerance = 1e-3f) {
     return std::abs(a.x - b.x) <= tolerance && std::abs(a.y - b.y) <= tolerance;
 }
@@ -734,7 +958,7 @@ void test_world_trails() {
                                const Projection& projection = top_view(Kind::ORTHOGRAPHIC)) {
         trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
                 .reference = reference, .frame_time_s = frame_time_s, .fade_s = fade_s});
-        trails.build(vertices, projection, window, margin, mode, {}, {});
+        trails.build(vertices, looks(projection), window, margin, mode, {}, {});
         return world_lines(trails, mode);
     };
     const auto max_age = [](const std::vector<WorldLine>& lines) {
@@ -783,7 +1007,7 @@ void test_world_trails() {
     CHECK(trails.sample_count() == kept && paused.back().age == lines.back().age);
     // Following: the trails move with the view, so they stay put in the window
     trails.shift({5.0, -7.0, 0.0});
-    trails.build(vertices, top_view(Kind::ORTHOGRAPHIC, {5.0, -7.0, 0.0}), window, margin,
+    trails.build(vertices, looks(top_view(Kind::ORTHOGRAPHIC, {5.0, -7.0, 0.0})), window, margin,
             ColorMode::GROUPS, {}, {});
     const std::vector<WorldLine> followed = world_lines(trails, ColorMode::GROUPS);
     bool still = followed.size() == paused.size();
@@ -793,7 +1017,8 @@ void test_world_trails() {
     }
     CHECK(still);
     // ...and seen by the same camera, they move by as much
-    trails.build(vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS, {}, {});
+    trails.build(vertices, looks(top_view(Kind::ORTHOGRAPHIC)), window, margin, ColorMode::GROUPS,
+            {}, {});
     const std::vector<WorldLine> moved = world_lines(trails, ColorMode::GROUPS);
     const sf::Vector2f by(5.f, 7.f);
     CHECK(moved.size() == paused.size() && near_point(moved[3].from, paused[3].from + by)
@@ -809,8 +1034,8 @@ void test_world_trails() {
                     && std::abs(lines.front().age - 0.5f) < 1e-3f);
             // Kept from the frame the phosphor started (the view the same), as drawn anew
             const Projection ortho = top_view(Kind::ORTHOGRAPHIC);
-            trails.build(vertices, ortho, window, margin + 1.f, ColorMode::GROUPS, {}, {});
-            trails.build(vertices, ortho, window, margin, ColorMode::GROUPS, {}, {});
+            trails.build(vertices, looks(ortho), window, margin + 1.f, ColorMode::GROUPS, {}, {});
+            trails.build(vertices, looks(ortho), window, margin, ColorMode::GROUPS, {}, {});
             const std::vector<WorldLine> anew = world_lines(trails, ColorMode::GROUPS);
             bool same = anew.size() == lines.size();
             for (size_t i = 0; same && i < anew.size(); i++) {
@@ -888,7 +1113,8 @@ void test_world_trails() {
         turning.restart();
         turning.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
                 .reference = {}, .frame_time_s = frame_time_s, .fade_s = 1.0});
-        turning.build(vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS, {}, {});
+        turning.build(vertices, looks(top_view(Kind::ORTHOGRAPHIC)), window, margin,
+                ColorMode::GROUPS, {}, {});
         return world_lines(turning, ColorMode::GROUPS);
     };
     for (int k = 0; k <= 1500; k++) {
@@ -928,58 +1154,79 @@ void test_world_trails() {
                 .velocities = many_velocities.data(), .reference = {}, .frame_time_s = 0.02,
                 .fade_s = 30.0});
     }
-    crowded.build(many_vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS, {}, {});
+    crowded.build(many_vertices, looks(top_view(Kind::ORTHOGRAPHIC)), window, margin,
+            ColorMode::GROUPS, {}, {});
     const float oldest = max_age(world_lines(crowded, ColorMode::GROUPS));
     CHECK(crowded.sample_count() <= WORLD_TRAIL_SAMPLES_MAX && oldest > 29.f && oldest < 30.f);
 }
 
-// World trails' cues: every line with its newer end's depth cue at its sample's distance from the
-// eye, at least its body's radius away, and its body's size cue; neutral without a depth cue (in
-// orthographic, or at k = 0), the size cue kept
+// World trails' cues: every line's newer end with the depth code of its sample's distance from the
+// eye (at least its body's radius away; in orthographic its depth behind the front plane), its
+// older end with its own, and its body's size cue, or where the body would be drawn at its real
+// size (Disc::look()), its disc's light per pixel; neutral depth codes while they aren't worked
+// out (Cue::Depth::active), the size cues kept
 void test_world_trails_cues() {
     using Kind = Projection::Kind;
     const sf::Vector2f window(800.f, 600.f);
-    std::vector<Vector> positions(2), velocities(2);
-    sf::VertexArray vertices(sf::PrimitiveType::Points, 2);
-    BodyVertex::set_group(vertices[0], 0);
-    BodyVertex::set_group(vertices[1], 1);
+    std::vector<Vector> positions(3), velocities(3);
+    sf::VertexArray vertices(sf::PrimitiveType::Points, 3);
+    for (uint8_t i = 0; i < 3; i++) {
+        BodyVertex::set_group(vertices[i], i);
+    }
     WorldTrails trails;
-    trails.track({0, 1});
-    // Body 0 has a radius of 150 m, body 1 none; both move along x, 100 m below the eye
+    trails.track({0, 1, 2});
+    // Body 0 has a radius of 150 m (the eye inside it, or a disc 150 px wide in orthographic),
+    // body 2 of 0.1 m (a point), body 1 none; they move along x, 100 m below the eye
     const std::vector<Cue::SizedBody> sized{
-            {.index = 0, .size_code = Cue::size_code(4.f), .radius_sq = 150.0 * 150.0}};
+            {.index = 0, .size_code = Cue::size_code(4.f), .size_log2 = 4.f, .radius_m = 150.0},
+            {.index = 2, .size_code = Cue::size_code(-3.f), .size_log2 = -3.f, .radius_m = 0.1}};
     for (int k = 0; k <= 50; k++) {
         positions[0] = {2.0 * k, 0.0, 0.0};
         positions[1] = {-3.0 * k, 0.0, 0.0};
+        positions[2] = {-2.0 * k, 1.0, 0.0};
         trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
                 .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
     }
     trails.restart();
     trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
             .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
-    const Cue::Depth depth = Cue::depth(1.5, 100.0);
     const auto check_lines = [&](const Projection& projection, const Cue::Depth& cue) {
-        trails.build(vertices, projection, window, 3.f, ColorMode::GROUPS, cue, sized);
+        trails.build(vertices, looks(projection, 1.5), window, 3.f, ColorMode::GROUPS, cue, sized);
         const sf::VertexArray& lines = trails.segments();
-        bool all = lines.getVertexCount() > 100;
+        const bool perspective = projection.kind == Kind::PERSPECTIVE;
+        // A line end's sample, from its window position: 1 px a metre at the plane's depth
+        const auto camera = [&](const sf::Vertex& end) {
+            return Vector(end.position.x - 400.0, 300.0 - end.position.y, 100.0);
+        };
+        const auto expected_depth = [&](const sf::Vertex& end) {
+            const double radius_m = BodyVertex::group(end) == 0 ? 150.0
+                                    : BodyVertex::group(end) == 2 ? 0.1
+                                                                   : 0.0;
+            return cue.active ? cue.code(camera(end), radius_m) : Cue::DEPTH_NEUTRAL;
+        };
+        // Body 0's disc: inside, a hemisphere of directions; else its area in orthographic
+        constexpr double PI = std::numbers::pi;
+        const double disc_area_px = perspective ? 2.0 * PI * 1e4 + PI / 12.0
+                                                : PI * (150.0 * 150.0 + 1.0 / 12.0);
+        const float disc_size = 4.f - static_cast<float>(std::log2(disc_area_px));
+        const uint8_t sizes[3] = {Cue::size_code(disc_size), Cue::SIZE_NEUTRAL,
+                Cue::size_code(-3.f)};
+        bool all = lines.getVertexCount() > 150;
         for (size_t k = 0; k + 1 < lines.getVertexCount(); k += 2) {
+            const sf::Vertex& older = lines[k];
             const sf::Vertex& newer = lines[k + 1];
-            const bool sized_body = BodyVertex::group(newer) == 0;
-            const double x = newer.position.x - 400.0;  // 1 px a metre at the plane's depth
-            const uint16_t expected = !cue.active ? Cue::DEPTH_NEUTRAL
-                                      : sized_body ? Cue::depth_code(cue.ratio_sq(150.0 * 150.0))
-                                                   : Cue::depth_code(cue.ratio_sq(x * x + 1e4));
-            all &= BodyVertex::depth(newer) == expected && BodyVertex::depth(lines[k]) == expected
-                   && BodyVertex::size(newer)
-                              == (sized_body ? Cue::size_code(4.f) : Cue::SIZE_NEUTRAL);
+            all &= BodyVertex::depth(newer) == expected_depth(newer)
+                   && BodyVertex::depth(older) == expected_depth(older)
+                   && BodyVertex::size(newer) == sizes[BodyVertex::group(newer)];
         }
         return all;
     };
-    CHECK(check_lines(top_view(Kind::PERSPECTIVE), depth));
-    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(0.0, 100.0)));
+    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(100.0, true)));
+    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(100.0, false)));
     CHECK(check_lines(top_view(Kind::ORTHOGRAPHIC), Cue::Depth{}));
-    // A new depth cue draws them anew
-    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(1.5, 50.0)));
+    CHECK(check_lines(top_view(Kind::ORTHOGRAPHIC), Cue::orthographic_depth(100.0, 50.0)));
+    // A new view of the depths draws them anew
+    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(50.0, true)));
 }
 
 // World trails while the view follows body 0, which moves 1 m a frame along x, with body 1 10 m
@@ -1003,7 +1250,7 @@ void test_world_trails_following() {
     const auto frame = [&](WorldTrails& trails, const Projection& projection) {
         trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
                 .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
-        trails.build(vertices, projection, window, margin, ColorMode::GROUPS, {}, {});
+        trails.build(vertices, looks(projection), window, margin, ColorMode::GROUPS, {}, {});
         return world_lines(trails, ColorMode::GROUPS);
     };
     // A body's lines, newest first: continuous, from `tail` to `head`
@@ -1141,6 +1388,7 @@ int main() {
     test_ramps();
     test_body_vertex();
     test_cue();
+    test_discs();
     test_render_groups();
     test_other_group();
     test_group_capacity();

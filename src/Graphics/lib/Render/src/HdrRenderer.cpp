@@ -19,17 +19,23 @@
 
 namespace {
 // A body (a point), or an end of its trail segment (a line). The vertex colour holds the body's
-// render group (r), highlight and size cue (g) and depth cue (b, a: see BodyVertex.hpp), the
+// render group (r), highlight and size cue (g) and depth code (b, a: see BodyVertex.hpp), the
 // texture coordinates its speed (x) or its velocity along the line of sight (y) relative to the
-// reference frame (m/s, write_velocities()). Only the Speed and Doppler modes read the velocities, with
-// VELOCITY defined: the driver only transfers the vertex attributes a shader reads, and the
+// reference frame (m/s, write_velocities()). Only the Speed and Doppler modes read the velocities,
+// with VELOCITY defined: the driver only transfers the vertex attributes a shader reads, and the
 // transfer of 1M vertices costs a GPU simulation as much as the rest of the renderer. A world
 // trail's segment (WORLD) also holds its age in the coordinate its mode doesn't read
 // (WorldTrails::segments()). The cue factor C scales the body's light, and the depth cue (the
-// distance ratio's power -k) grows its splat by its CUE_GROWTH_EXPONENT power, at most
-// CUE_GROWTH_MAX times, its light spread over it so that it still adds up to C times the body's
-// (Cue.hpp mirrors this): a tent's weights add up to tent_sum() along each axis, a disc's
-// anti-aliased area is pi (r^2 + 1/12). At C = 1 the arithmetic is the plain splat's.
+// distance ratio's power -k, from at most 1 / CUE_MIN_DISTANCE_FRACTION) grows its splat by its
+// CUE_GROWTH_EXPONENT power, at most CUE_GROWTH_MAX times, its light spread over it so that it
+// still adds up to C times the body's (Cue.hpp mirrors this): a tent's weights add up to
+// tent_sum() along each axis, a disc's anti-aliased area is pi (r^2 + 1/12). At C = 1 the
+// arithmetic is the plain splat's. A body drawn at its real size (BodyVertex::DISC) has no point.
+// With DISCS, the code's log2 (its distance) goes on, for the discs it may be behind. A disc's
+// quad (DISC: its body's vertex at the corners of its silhouette's bounds) takes the body's light,
+// in its own colour also when selected, and its sphere from `disc_data` (Disc::append(), and a
+// fourth texel: where its centre was last frame and is now, in window pixels); with SWEEP, the
+// quad goes round the capsule it swept since.
 constexpr std::string_view deposit_vertex_shader = R"glsl(
 uniform vec4 group_style[MAX_RENDER_GROUPS];  // rgb linear, unit luminance; a brightness, 0: hidden
 uniform int color_mode;                       // ColorMode: White, Groups, Speed, Doppler, Density
@@ -50,6 +56,20 @@ out float inv_splat;  // a tent's 1 / splat, exactly 1 at 1
 out float extent;     // the point's size in pixels
 #ifdef WORLD
 out float age;        // seconds
+#endif
+#ifdef DISCS
+out float occlusion;  // log2 of the squared distance ratio (orthographic: behind the front plane)
+#endif
+#ifdef DISC
+uniform sampler2D disc_data;                  // 4 texels a disc, a row each
+flat out vec4 sphere;
+flat out vec4 depths;
+flat out vec4 view;
+flat out float disc_index;
+out vec2 window_px;
+#endif
+#ifdef SWEEP
+flat out vec4 sweep;
 #endif
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
@@ -82,7 +102,14 @@ void main() {
     int group = min(int(gl_Color.r * 255.0 + 0.5), MAX_RENDER_GROUPS - 1);
     int flags = int(gl_Color.g * 255.0 + 0.5);
     vec4 style = group_style[group];
-    if (!(style.a > 0.0)) {  // hidden: outside the clip volume
+    float code = floor(gl_Color.b * 255.0 + 0.5) * 256.0 + floor(gl_Color.a * 255.0 + 0.5);
+#ifdef DISC
+    code -= 32768.0;
+    bool point = true;
+#else
+    bool point = code < 32768.0;  // not drawn as a disc
+#endif
+    if (!(style.a > 0.0) || !point) {  // hidden: outside the clip volume
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         gl_PointSize = 1.0;
         deposit = vec3(0.0);
@@ -110,17 +137,43 @@ void main() {
 #endif
     }
     selected = float(flags & 1);
+#ifndef DISC
     if (selected > 0.0 && color_mode != 4) {
         c = select_color;
     }
-    // The cues' log2: k log2(d_t / max(d, d_min)), from the bfloat16 of (max(d, d_min) / d_t)^2,
-    // and the size factor's
-    float code = floor(gl_Color.b * 255.0 + 0.5) * 256.0 + floor(gl_Color.a * 255.0 + 0.5);
+#endif
+    // The cues' log2: k log2(d_t / max(d, d_min)), from the bfloat16 of (d / d_t)^2, and the size
+    // factor's
     float exponent = floor(code / 128.0);
-    float depth = -0.5 * depth_cue
-                  * (exponent - 127.0 + log2(1.0 + (code - 128.0 * exponent) / 128.0));
+    float log2_ratio_sq = exponent - 127.0 + log2(1.0 + (code - 128.0 * exponent) / 128.0);
+#ifdef DISCS
+    occlusion = log2_ratio_sq;
+#endif
+    float depth = depth_cue * min(-0.5 * log2_ratio_sq, CUE_DEPTH_LOG2_MAX);
     float size = (float(flags >> 1) - CUE_SIZE_NEUTRAL) / CUE_SIZE_STEPS_PER_OCTAVE;
     float factor = depth + size != 0.0 ? exp2(depth + size) : 1.0;
+#ifdef DISC
+    int disc = gl_VertexID / 6;  // two triangles a disc
+    sphere = texelFetch(disc_data, ivec2(0, disc), 0);
+    depths = texelFetch(disc_data, ivec2(1, disc), 0);
+    view = texelFetch(disc_data, ivec2(2, disc), 0);
+    disc_index = float(disc);
+    window_px = gl_Vertex.xy;
+    splat = 1.0;
+    inv_splat = 1.0;
+    extent = 1.0;
+#ifdef SWEEP
+    // The corners of the box round the capsule, a pixel more for its anti-aliased edge; a quad of
+    // nothing for a disc that didn't move
+    sweep = texelFetch(disc_data, ivec2(3, disc), 0);
+    vec2 reach = sweep.xy != sweep.zw ? vec2(depths.w + 1.5) : vec2(0.0);
+    vec2 lo = min(sweep.xy, sweep.zw) - reach;
+    vec2 hi = max(sweep.xy, sweep.zw) + reach;
+    int corner = gl_VertexID - 6 * disc;  // (left, top), (right, top), (left, bottom), ...
+    window_px = vec2(corner == 1 || corner == 3 || corner == 4 ? hi.x : lo.x,
+            corner == 2 || corner == 4 || corner == 5 ? hi.y : lo.y);
+#endif
+#else
     float grown = depth > 0.0 ? min(exp2(depth * CUE_GROWTH_EXPONENT), CUE_GROWTH_MAX) : 1.0;
     inv_splat = 1.0;
     if (body_diameter <= 1.0) {
@@ -140,11 +193,18 @@ void main() {
             factor *= (radius * radius + 1.0 / 12.0) / (splat * splat + 1.0 / 12.0);
         }
     }
+#endif
     deposit = c * brightness * factor;
+#ifdef SWEEP
+    gl_Position = gl_ModelViewProjectionMatrix * vec4(window_px, 0.0, 1.0);
+#else
     gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
+#endif
     gl_PointSize = extent;
 }
 )glsl";
+// With DISCS, a body behind the nearest disc at a pixel (see disc_fragment_shader) is hidden by as
+// much as the disc covers the pixel
 constexpr std::string_view deposit_fragment_shader = R"glsl(
 uniform int kernel;  // 1: tent (bodies 1 px wide), 2: disc
 in vec3 deposit;
@@ -152,6 +212,10 @@ in float selected;
 in float splat;
 in float inv_splat;
 in float extent;
+#ifdef DISCS
+uniform sampler2D nearest;  // the nearest disc: its depth, coverage and index
+in float occlusion;
+#endif
 
 void main() {
     float w;  // how much of the pixel the splat covers
@@ -162,8 +226,94 @@ void main() {
     else {  // anti-aliased disc
         w = clamp(splat + 0.5 - length(gl_PointCoord - 0.5) * extent, 0.0, 1.0);
     }
+#ifdef DISCS
+    vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
+    if (occlusion > front.r) {
+        w *= 1.0 - front.g;
+    }
+#endif
     gl_FragColor = vec4(deposit, selected) * w;  // alpha: how much of the pixel the selection covers
 }
+)glsl";
+// A body drawn at its real size, over the quad of its silhouette's bounds: its line of sight
+// through the pixel's centre ray cast against its sphere, the pixel covered by as much as its
+// centre is inside the silhouette (anti-aliased, by the angle from the sphere's centre in pixels),
+// where it meets the sphere (its limb beside it) the pixel's depth: the squared ratio to d_t of
+// its distance from the eye, or orthographic of its depth behind the front plane, as depth codes
+// measure them (Cue.hpp). DISC_DEPTH keeps the nearest disc of every pixel: its depth's log2, its
+// coverage and its index, by a depth test. Then each disc's light, spread over its area
+// (Disc::area_px()), covers its pixels, as much as the nearest disc leaves of them if it is behind
+// it; and a selected disc's alpha marks its rim, SELECT_RIM_PX wide, which the tonemap shows in the
+// selection colour. A disc's trail segment (SWEEP: the capsule it swept since the last frame, as
+// wide as it is on screen) carries that light too, all of it the selection's if it is selected,
+// as segments do, but where a nearer disc hides its centre's depth.
+constexpr std::string_view disc_fragment_shader = R"glsl(
+in vec3 deposit;
+in float selected;
+flat in vec4 sphere;  // perspective: its centre's direction, its angular radius; orthographic: its
+                      // centre and radius in pixels
+flat in vec4 depths;  // perspective: its distance / d_t; orthographic: its depth behind the front
+                      // plane and its radius / d_t; 1 / its area
+flat in vec4 view;    // where the view's axis meets the window, the focal length or the scale,
+                      // 1 in orthographic
+flat in float disc_index;
+in vec2 window_px;    // the pixel's centre, y down
+#ifndef DISC_DEPTH
+uniform sampler2D nearest;
+#endif
+#ifdef SWEEP
+flat in vec4 sweep;   // where its centre was last frame and is now
+
+void main() {
+    vec2 p = window_px - sweep.xy;
+    vec2 line = sweep.zw - sweep.xy;
+    float t = clamp(dot(p, line) / max(dot(line, line), 1e-6), 0.0, 1.0);
+    float w = clamp(depths.w + 0.5 - length(p - line * t), 0.0, 1.0);
+    vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
+    if (2.0 * log2(depths.x) > front.r) {
+        w *= 1.0 - front.g;
+    }
+    if (w <= 0.0) {
+        discard;
+    }
+    gl_FragColor = vec4(deposit * depths.z, selected) * w;
+}
+#else
+
+void main() {
+    vec3 ray = normalize(vec3((window_px - view.xy) / view.z, 1.0));
+    float cos_phi = dot(ray, sphere.xyz);
+    float sin_phi = length(cross(ray, sphere.xyz));
+    float phi = atan(sin_phi, cos_phi);  // from the sphere's centre
+    float phi_per_px = length(vec2(dFdx(phi), dFdy(phi)));
+    float edge;  // how far inside the silhouette the pixel's centre is, pixels
+    float log2_ratio_sq;
+    if (view.w > 0.0) {
+        float rho = length(window_px - sphere.xy) / sphere.z;  // in radii from its centre
+        edge = sphere.z * (1.0 - rho);
+        log2_ratio_sq = 2.0 * log2(depths.x - depths.y * sqrt(max(1.0 - rho * rho, 0.0)));
+    }
+    else {
+        edge = (sphere.w - phi) / phi_per_px;
+        float sin_alpha = sin(sphere.w);
+        log2_ratio_sq = 2.0 * log2(depths.x * (cos_phi - sqrt(max(sin_alpha * sin_alpha
+                                                                       - sin_phi * sin_phi,
+                                                               0.0))));
+    }
+    float coverage = clamp(edge + 0.5, 0.0, 1.0);
+    if (!(coverage > 0.0)) {
+        discard;
+    }
+#ifdef DISC_DEPTH
+    gl_FragColor = vec4(log2_ratio_sq, coverage, disc_index, 0.0);
+    gl_FragDepth = clamp(0.5 + log2_ratio_sq / 512.0, 0.0, 1.0);
+#else
+    vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
+    float w = coverage * (front.b == disc_index ? 1.0 : 1.0 - front.g);
+    gl_FragColor = vec4(deposit * depths.z * w, selected > 0.0 && edge < SELECT_RIM_PX ? w : 0.0);
+#endif
+}
+#endif
 )glsl";
 // A trail segment, the line from where a body was last frame, as a rectangle along it as wide as
 // the body's light reaches: the fragment shader gives it the body's profile across the line, so
@@ -174,7 +324,8 @@ void main() {
 // most what its tail held last frame (not a cluster it just entered). Planets and their moons
 // then leave even trails, not beads where their light added up each frame. A world trail's
 // segment (WORLD) carries nothing, and its rectangle starts as far before the line as the light
-// reaches, which rounds the joint with the segment before it: no splats there.
+// reaches, which rounds the joint with the segment before it: no splats there. With DISCS, the
+// line's ends' depths go on (a world trail's, its samples'), for the discs it may pass behind.
 constexpr std::string_view segment_geometry_shader = R"glsl(
 layout(lines) in;
 layout(triangle_strip, max_vertices = 4) out;
@@ -192,6 +343,10 @@ in vec3 deposit[];
 in float selected[];
 in float splat[];              // its body's at the head (the second vertex), pixels
 in float inv_splat[];
+#ifdef DISCS
+in float occlusion[];
+flat out vec2 segment_occlusion;  // at the line's ends
+#endif
 flat out vec3 segment_deposit;
 flat out float segment_selected;
 flat out float segment_splat;
@@ -249,6 +404,9 @@ void main() {
 #ifdef WORLD
         segment_age = age[1];
 #endif
+#ifdef DISCS
+        segment_occlusion = vec2(occlusion[0], occlusion[1]);
+#endif
         EmitVertex();
     }
     EndPrimitive();
@@ -260,6 +418,8 @@ void main() {
 // selection's share. Drawn newest first and depth tested, the newest light that half covers a
 // pixel hides older light there, its depth its age, while light that covers less, or the round
 // cap over the segment before it, takes depth 1 and hides nothing: the brighter of each channel.
+// With DISCS, a line behind the nearest disc at a pixel (its depth there between its ends') is
+// hidden by as much as the disc covers it, as bodies are.
 constexpr std::string_view segment_fragment_shader = R"glsl(
 uniform int kernel;  // 1: tent, 2: disc
 flat in vec3 segment_deposit;
@@ -267,6 +427,10 @@ flat in float segment_selected;
 flat in float segment_splat;
 flat in float segment_inv_splat;
 flat in vec4 ends;
+#ifdef DISCS
+uniform sampler2D nearest;  // the nearest disc: its depth, coverage and index
+flat in vec2 segment_occlusion;
+#endif
 #ifdef WORLD
 uniform sampler2D exposure;  // 1x1: the auto white point
 uniform float locked_white;  // > 0 while locked: used instead
@@ -284,6 +448,12 @@ void main() {
     float d = length(p - line * clamp(t, 0.0, 1.0));
     float w = kernel == 1 ? max(0.0, 1.0 - d * segment_inv_splat)
                           : clamp(segment_splat + 0.5 - d, 0.0, 1.0);
+#ifdef DISCS
+    vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
+    if (mix(segment_occlusion.x, segment_occlusion.y, clamp(t, 0.0, 1.0)) > front.r) {
+        w *= 1.0 - front.g;
+    }
+#endif
     if (w <= 0.0) {
         discard;
     }
@@ -296,7 +466,7 @@ void main() {
     float I = dot(c, LUMA);
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float A = asinh(max(white, 1e-6) / beta);
+    float A = asinh(max(white, 1e-30) / beta);
     c *= I > 0.0 ? beta * sinh(min(asinh(I / beta) / A, 1.0) * shown * A) / I : 0.0;
     bool selected = segment_selected * w * SELECT_COVERAGE_GAIN >= 1.0;
     gl_FragColor = vec4(c, selected ? shown : 0.0);
@@ -332,7 +502,7 @@ void main() {
     vec4 light = max(texture2D(deposits, uv), texture2D(swept, uv));
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float A = asinh(max(white, 1e-6) / beta);
+    float A = asinh(max(white, 1e-30) / beta);
     bool old_selected = old.a < 0.0;
     float age = (old_selected ? -1.0 - old.a : old.a) + frame_time;
     float old_level = age < fade_time
@@ -380,10 +550,13 @@ void main() {
     gl_FragColor = vec4(m, 0.0, 0.0, 0.0);
 }
 )glsl";
-// One point per block, added into the bin of its maximum's log2
+// One point per block, added into the bin of its maximum's log2, of `bins` from 2^log2_min, at the
+// start of the target, HISTOGRAM_WIDTH bins wide
 constexpr std::string_view histogram_vertex_shader = R"glsl(
 uniform sampler2D blocks;
 uniform ivec2 blocks_size;
+uniform float log2_min;
+uniform int bins;
 
 void main() {
     ivec2 p = ivec2(gl_VertexID % blocks_size.x, gl_VertexID / blocks_size.x);
@@ -393,8 +566,8 @@ void main() {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
-    float bin = clamp(floor((log2(m) - LOG2_MIN) * BINS_PER_OCTAVE), 0.0, float(BINS - 1));
-    gl_Position = vec4((bin + 0.5) / float(BINS) * 2.0 - 1.0, 0.0, 0.0, 1.0);
+    float bin = clamp(floor((log2(m) - log2_min) * BINS_PER_OCTAVE), 0.0, float(bins - 1));
+    gl_Position = vec4((bin + 0.5) / float(HISTOGRAM_WIDTH) * 2.0 - 1.0, 0.0, 0.0, 1.0);
 }
 )glsl";
 constexpr std::string_view histogram_fragment_shader = R"glsl(
@@ -402,19 +575,38 @@ void main() {
     gl_FragColor = vec4(1.0, 0.0, 0.0, 0.0);
 }
 )glsl";
-// The auto white point, into a 1x1 target, followed in log space
+// The auto white point, into a 1x1 target, followed in log space. A single fragment reads every
+// bin, eight at a time and then four, so that their fetches overlap.
 constexpr std::string_view white_fragment_shader = R"glsl(
 uniform sampler2D histogram;
+uniform float log2_min;       // the histogram's
+uniform int bins;
 uniform sampler2D previous;   // 1x1
 uniform float quantile;
 uniform float min_white;      // bodies/px
 uniform float adapt;          // 1 - exp(-frame time / adapt time)
 uniform bool snap;            // first frame, resize
 
+float bin(int i) {
+    return texelFetch(histogram, ivec2(i, 0), 0).r;
+}
+
+// Whether the white point is in bin i, of `count` blocks, searching from the top: the value with
+// `target` blocks above it, interpolated in the bin in log2; else the blocks above take its count
+bool white_in(int i, float count, float target, inout float above, inout float white) {
+    if (count > 0.0 && above + count > target) {
+        white = exp2(log2_min + (float(i) + 1.0 - (target - above) / count) / BINS_PER_OCTAVE);
+        return true;
+    }
+    above += count;
+    return false;
+}
+
 void main() {
     float total = 0.0;
-    for (int i = 0; i < BINS; i++) {
-        total += texelFetch(histogram, ivec2(i, 0), 0).r;
+    for (int i = 0; i < bins; i += 8) {
+        total += bin(i) + bin(i + 1) + bin(i + 2) + bin(i + 3) + bin(i + 4) + bin(i + 5)
+                 + bin(i + 6) + bin(i + 7);
     }
     float old = texelFetch(previous, ivec2(0, 0), 0).r;
     if (total == 0.0) {  // nothing visible: keep the white point
@@ -425,14 +617,14 @@ void main() {
     float target = (1.0 - quantile) * total;
     float above = 0.0;
     float white = min_white;
-    for (int i = BINS - 1; i >= 0; i--) {
-        float count = texelFetch(histogram, ivec2(i, 0), 0).r;
-        if (count > 0.0 && above + count > target) {
-            float f = (target - above) / count;
-            white = exp2(LOG2_MIN + (float(i) + 1.0 - f) / BINS_PER_OCTAVE);
+    for (int i = bins - 4; i >= 0; i -= 4) {
+        vec4 counts = vec4(bin(i), bin(i + 1), bin(i + 2), bin(i + 3));
+        if (white_in(i + 3, counts.w, target, above, white)
+                || white_in(i + 2, counts.z, target, above, white)
+                || white_in(i + 1, counts.y, target, above, white)
+                || white_in(i, counts.x, target, above, white)) {
             break;
         }
-        above += count;
     }
     white = max(white, min_white);
     float w = snap || !(old > 0.0) ? white : exp2(mix(log2(old), log2(white), adapt));
@@ -442,7 +634,9 @@ void main() {
 // The image onto the window: an asinh stretch to the white point, the pixel's hue at full
 // brightness turning white near it, or in Density mode the luminance through the colormap, and
 // the selected bodies in the selection colour at full brightness. With world trails (WORLD), they
-// go with the phosphor's trails, the brighter of each. It covers the grid as much as it is bright:
+// go with the phosphor's trails, the brighter of each. With discs (DISCS), a pixel keeps its hue
+// by as much as the nearest disc covers it: a disc is a surface, which turns white no more than a
+// lit planet does when it sets the white point. It covers the grid as much as it is bright:
 // entirely from the grid's own brightness up.
 constexpr std::string_view tonemap_fragment_shader = R"glsl(
 uniform sampler2D image;
@@ -450,6 +644,9 @@ uniform bool trails;                        // the image is the trails, see the 
 uniform float fade_time;                    // trails: seconds
 #ifdef WORLD
 uniform sampler2D world_trails;             // their light as shown, alpha the selection's share
+#endif
+#ifdef DISCS
+uniform sampler2D nearest;                  // the nearest disc: coverage in g
 #endif
 uniform sampler2D highlights;               // this frame's light: alpha, the selection's coverage
 uniform vec3 select_color;                  // display
@@ -481,7 +678,7 @@ void main() {
     vec3 c = pixel.rgb;
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float A = asinh(max(white, 1e-6) / beta);
+    float A = asinh(max(white, 1e-30) / beta);
     float shown = 1.0;  // a trail's share of its display level, by its age
     bool selected = false;
     if (trails) {  // the light shown at that share, keeping its hue
@@ -514,8 +711,11 @@ void main() {
         }
         else {  // the hue at full brightness, scaled; near white, towards white
             vec3 hue = encode(c / max(c.r, max(c.g, c.b)));
-            color = mix(hue * level, vec3(level),
-                    clamp((d - (1.0 - desaturation)) / desaturation, 0.0, 1.0));
+            float whiten = clamp((d - (1.0 - desaturation)) / desaturation, 0.0, 1.0);
+#ifdef DISCS
+            whiten *= 1.0 - texture2D(nearest, uv).g;
+#endif
+            color = mix(hue * level, vec3(level), whiten);
         }
         // Triangular dither of one 8-bit step against banding
         vec2 p = gl_FragCoord.xy + 5.588238 * frame;
@@ -549,7 +749,7 @@ void main() {
              * 0.25;
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float k = clamp((dot(c, LUMA) / max(white, 1e-6) - threshold) / knee, 0.0, 1.0);
+    float k = clamp((dot(c, LUMA) / max(white, 1e-30) - threshold) / knee, 0.0, 1.0);
     gl_FragColor = vec4(c * k * k, 0.0);
 }
 )glsl";
@@ -606,8 +806,7 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define MAX_RAMP_STOPS {}\n"
                        "#define DENSITY_STOPS {}\n"
                        "#define BLOCK {}\n"
-                       "#define BINS {}\n"
-                       "#define LOG2_MIN {:.6f}\n"
+                       "#define HISTOGRAM_WIDTH {}\n"
                        "#define BINS_PER_OCTAVE {:.6f}\n"
                        "#define SELECT_COVERAGE_GAIN {:.6f}\n"
                        "#define TRAIL_TAKEOVER_MIN {:.6f}\n"
@@ -615,12 +814,14 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define CUE_SIZE_NEUTRAL {:.1f}\n"
                        "#define CUE_SIZE_STEPS_PER_OCTAVE {:.6f}\n"
                        "#define CUE_GROWTH_EXPONENT {:.6f}\n"
-                       "#define CUE_GROWTH_MAX {:.6f}\n",
+                       "#define CUE_GROWTH_MAX {:.6f}\n"
+                       "#define CUE_DEPTH_LOG2_MAX {:.6f}\n"
+                       "#define SELECT_RIM_PX {:.6f}\n",
                    defines, MAX_RENDER_GROUPS, MAX_RAMP_STOPS, std::size(DENSITY_STOPS),
-                   EXPOSURE_BLOCK_PX, EXPOSURE_HISTOGRAM_BINS, EXPOSURE_LOG2_MIN,
-                   EXPOSURE_BINS_PER_OCTAVE, SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN,
-                   TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
-                   CUE_SIZE_STEPS_PER_OCTAVE, CUE_GROWTH_EXPONENT, CUE_GROWTH_MAX)
+                   EXPOSURE_BLOCK_PX, DISC_EXPOSURE_HISTOGRAM_BINS, EXPOSURE_BINS_PER_OCTAVE,
+                   SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN, TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
+                   CUE_SIZE_STEPS_PER_OCTAVE, CUE_GROWTH_EXPONENT, CUE_GROWTH_MAX,
+                   Cue::depth_log2_max(), DISC_SELECT_RIM_PX)
            + std::string(body);
 }
 
@@ -724,8 +925,8 @@ void append_trail_segments(const sf::VertexArray& bodies,
         const sf::Vector2f from = previous[i];
         previous[i] = vertex.position;
         const float length_squared = (vertex.position - from).lengthSquared();
-        if (group_visible[BodyVertex::group(vertex)] && guarded(from) && guarded(vertex.position)
-                && length_squared >= SEGMENT_MIN_PX * SEGMENT_MIN_PX
+        if (group_visible[BodyVertex::group(vertex)] && !BodyVertex::disc(vertex) && guarded(from)
+                && guarded(vertex.position) && length_squared >= SEGMENT_MIN_PX * SEGMENT_MIN_PX
                 && length_squared <= SEGMENT_MAX_PX * SEGMENT_MAX_PX) {
             segments.append({from, vertex.color, vertex.texCoords});
             segments.append(vertex);
@@ -767,25 +968,48 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     }
     glEnable(GL_PROGRAM_POINT_SIZE);
     glEnable(GL_POINT_SPRITE);  // gl_PointCoord is undefined without it (compatibility profile)
-    const std::string vertex = shader_source(deposit_vertex_shader);
-    const std::string velocity_vertex = shader_source(deposit_vertex_shader, "#define VELOCITY\n");
-    const std::string geometry = shader_source(segment_geometry_shader);
+    // The deposit, segment and world shaders: plain, VELOCITY, DISCS and both
+    const auto load_light = [](std::array<sf::Shader*, 4> shaders, std::string_view kind,
+                                    std::string_view fragment, std::string_view geometry) {
+        for (size_t k = 0; k < shaders.size(); k++) {
+            const std::string defines = std::string(kind) + (k % 2 ? "#define VELOCITY\n" : "")
+                                        + (k >= 2 ? "#define DISCS\n" : "");
+            const std::string vertex = shader_source(deposit_vertex_shader, defines);
+            if (!(geometry.empty()
+                                ? shaders[k]->loadFromMemory(vertex,
+                                          shader_source(fragment, defines))
+                                : shaders[k]->loadFromMemory(vertex,
+                                          shader_source(geometry, defines),
+                                          shader_source(fragment, defines)))) {
+                return false;
+            }
+        }
+        return true;
+    };
     const std::string_view world = "#define WORLD\n";
-    const std::string world_vertex = shader_source(deposit_vertex_shader, world);
-    const std::string velocity_world_vertex =
-            shader_source(deposit_vertex_shader, "#define VELOCITY\n#define WORLD\n");
-    const std::string world_geometry = shader_source(segment_geometry_shader, world);
-    const std::string world_fragment = shader_source(segment_fragment_shader, world);
-    if (!deposit_shader.loadFromMemory(vertex, shader_source(deposit_fragment_shader))
-            || !velocity_deposit_shader.loadFromMemory(velocity_vertex,
-                    shader_source(deposit_fragment_shader))
-            || !segment_shader.loadFromMemory(vertex, geometry,
-                    shader_source(segment_fragment_shader))
-            || !velocity_segment_shader.loadFromMemory(velocity_vertex, geometry,
-                    shader_source(segment_fragment_shader))
-            || !world_shader.loadFromMemory(world_vertex, world_geometry, world_fragment)
-            || !velocity_world_shader.loadFromMemory(velocity_world_vertex, world_geometry,
-                    world_fragment)
+    const std::string disc_vertex = shader_source(deposit_vertex_shader, "#define DISC\n");
+    if (!load_light({&deposit_shader, &velocity_deposit_shader, &occluded_deposit_shader,
+                            &occluded_velocity_deposit_shader},
+                "", deposit_fragment_shader, "")
+            || !load_light({&segment_shader, &velocity_segment_shader, &occluded_segment_shader,
+                               &occluded_velocity_segment_shader},
+                    "", segment_fragment_shader, segment_geometry_shader)
+            || !load_light({&world_shader, &velocity_world_shader, &occluded_world_shader,
+                               &occluded_velocity_world_shader},
+                    world, segment_fragment_shader, segment_geometry_shader)
+            || !disc_shader.loadFromMemory(disc_vertex, shader_source(disc_fragment_shader))
+            || !velocity_disc_shader.loadFromMemory(
+                    shader_source(deposit_vertex_shader, "#define DISC\n#define VELOCITY\n"),
+                    shader_source(disc_fragment_shader))
+            || !sweep_shader.loadFromMemory(
+                    shader_source(deposit_vertex_shader, "#define DISC\n#define SWEEP\n"),
+                    shader_source(disc_fragment_shader, "#define SWEEP\n"))
+            || !velocity_sweep_shader.loadFromMemory(shader_source(deposit_vertex_shader,
+                                                             "#define DISC\n#define SWEEP\n"
+                                                             "#define VELOCITY\n"),
+                    shader_source(disc_fragment_shader, "#define SWEEP\n"))
+            || !disc_depth_shader.loadFromMemory(disc_vertex,
+                    shader_source(disc_fragment_shader, "#define DISC_DEPTH\n"))
             || !trail_shader.loadFromMemory(shader_source(trail_fragment_shader),
                     sf::Shader::Type::Fragment)
             || !reduce_shader.loadFromMemory(shader_source(reduce_fragment_shader),
@@ -794,10 +1018,16 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
                     shader_source(histogram_fragment_shader))
             || !white_shader.loadFromMemory(shader_source(white_fragment_shader),
                     sf::Shader::Type::Fragment)
-            || !tonemap_shader.loadFromMemory(shader_source(tonemap_fragment_shader),
+            || !tonemap_shaders[0].loadFromMemory(shader_source(tonemap_fragment_shader),
                     sf::Shader::Type::Fragment)
-            || !world_tonemap_shader.loadFromMemory(
-                    shader_source(tonemap_fragment_shader, world), sf::Shader::Type::Fragment)
+            || !tonemap_shaders[1].loadFromMemory(shader_source(tonemap_fragment_shader, world),
+                    sf::Shader::Type::Fragment)
+            || !tonemap_shaders[2].loadFromMemory(
+                    shader_source(tonemap_fragment_shader, "#define DISCS\n"),
+                    sf::Shader::Type::Fragment)
+            || !tonemap_shaders[3].loadFromMemory(
+                    shader_source(tonemap_fragment_shader, "#define WORLD\n#define DISCS\n"),
+                    sf::Shader::Type::Fragment)
             || !bloom_prefilter_shader.loadFromMemory(
                     shader_source(bloom_prefilter_fragment_shader), sf::Shader::Type::Fragment)
             || !bloom_down_shader.loadFromMemory(shader_source(bloom_down_fragment_shader),
@@ -806,7 +1036,7 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
                     sf::Shader::Type::Fragment)) {
         throw std::runtime_error("Failed to load the renderer's shaders");
     }
-    resize_float_target(histogram, {EXPOSURE_HISTOGRAM_BINS, 1});
+    resize_float_target(histogram, {DISC_EXPOSURE_HISTOGRAM_BINS, 1});
     for (sf::RenderTexture& target : exposure) {
         resize_float_target(target, {1, 1});
     }
@@ -815,12 +1045,18 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     set_groups({});
     const sf::Glsl::Vec3 select_color = Colors::unit_luminance(Colors::to_linear(SELECT_COLOR));
     for (sf::Shader* shader : light_shaders()) {
-        shader->setUniform("select_color", select_color);
+        if (shader != &disc_shader && shader != &velocity_disc_shader && shader != &sweep_shader
+                && shader != &velocity_sweep_shader
+                && shader != &disc_depth_shader) {  // discs keep their colours
+            shader->setUniform("select_color", select_color);
+        }
     }
     const auto speed_stops = linear_stops(SPEED_STOPS);
     const auto doppler_stops = linear_stops(DOPPLER_STOPS);
-    for (sf::Shader* shader :
-            {&velocity_deposit_shader, &velocity_segment_shader, &velocity_world_shader}) {
+    for (sf::Shader* shader : {&velocity_deposit_shader, &occluded_velocity_deposit_shader,
+                 &velocity_segment_shader, &occluded_velocity_segment_shader,
+                 &velocity_world_shader, &occluded_velocity_world_shader, &velocity_disc_shader,
+                 &velocity_sweep_shader}) {
         shader->setUniformArray("speed_stops", speed_stops.data(), speed_stops.size());
         shader->setUniform("speed_stop_count", static_cast<int>(std::size(SPEED_STOPS)));
         shader->setUniformArray("doppler_stops", doppler_stops.data(), doppler_stops.size());
@@ -829,13 +1065,28 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     trail_shader.setUniform("trails", sf::Shader::CurrentTexture);
     trail_shader.setUniform("deposits", deposits.getTexture());
     trail_shader.setUniform("swept", swept.getTexture());
-    for (sf::Shader* shader : {&segment_shader, &velocity_segment_shader}) {
+    for (sf::Shader* shader : {&segment_shader, &velocity_segment_shader,
+                 &occluded_segment_shader, &occluded_velocity_segment_shader}) {
         shader->setUniform("deposits", deposits.getTexture());
+    }
+    for (sf::Shader* shader : {&occluded_deposit_shader, &occluded_velocity_deposit_shader,
+                 &occluded_segment_shader, &occluded_velocity_segment_shader,
+                 &occluded_world_shader, &occluded_velocity_world_shader, &disc_shader,
+                 &velocity_disc_shader, &sweep_shader, &velocity_sweep_shader}) {
+        shader->setUniform("nearest", nearest_discs.getTexture());
+    }
+    for (sf::Shader* shader : {&disc_shader, &velocity_disc_shader, &sweep_shader,
+                 &velocity_sweep_shader, &disc_depth_shader}) {
+        shader->setUniform("disc_data", disc_data);
     }
     histogram_shader.setUniform("blocks", blocks.getTexture());
     white_shader.setUniform("histogram", histogram.getTexture());
     white_shader.setUniform("quantile", AUTO_WHITE_QUANTILE);
     white_shader.setUniform("min_white", AUTO_WHITE_MIN);
+    for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
+        shader->setUniform("log2_min", EXPOSURE_LOG2_MIN);
+        shader->setUniform("bins", static_cast<int>(EXPOSURE_HISTOGRAM_BINS));
+    }
     std::vector<sf::Glsl::Vec3> density_stops;
     for (const sf::Color color : DENSITY_STOPS) {
         density_stops.emplace_back(color.r / 255.f, color.g / 255.f, color.b / 255.f);
@@ -843,7 +1094,14 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     // The grid's display level: its lines' grey over the black background
     const float grid_level =
             GRID_COLOR.a / 255.f * std::max({GRID_COLOR.r, GRID_COLOR.g, GRID_COLOR.b}) / 255.f;
-    for (sf::Shader* shader : {&tonemap_shader, &world_tonemap_shader}) {
+    for (size_t k = 0; k < tonemap_shaders.size(); k++) {
+        sf::Shader* shader = &tonemap_shaders[k];
+        if (k % 2) {
+            shader->setUniform("world_trails", world_trails.getTexture());
+        }
+        if (k >= 2) {
+            shader->setUniform("nearest", nearest_discs.getTexture());
+        }
         shader->setUniform("image", sf::Shader::CurrentTexture);
         shader->setUniform("highlights", deposits.getTexture());
         shader->setUniform("select_color", sf::Glsl::Vec3(SELECT_COLOR.r / 255.f,
@@ -854,7 +1112,6 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
         shader->setUniform("bloom_strength", BLOOM_STRENGTH);
         shader->setUniform("grid_level", grid_level);
     }
-    world_tonemap_shader.setUniform("world_trails", world_trails.getTexture());
     bloom_prefilter_shader.setUniform("threshold", BLOOM_THRESHOLD);
     bloom_prefilter_shader.setUniform("knee", BLOOM_KNEE);
 }
@@ -902,14 +1159,22 @@ void HdrRenderer::set_groups(std::span<const RenderGroup> groups) {
 }
 
 void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
-        const Frame& frame, const sf::VertexArray& world_segments) {
+        const Frame& frame, const sf::VertexArray& world_segments, const Disc::Batch& discs) {
     using ColorMode = Config::Graphics::ColorMode;
     using namespace Constants::Graphics;
     const float ev_scale = static_cast<float>(std::exp2(frame.exposure_ev));
     const bool velocities =
             frame.color_mode == ColorMode::SPEED || frame.color_mode == ColorMode::DOPPLER;
-    sf::Shader& point_shader = velocities ? velocity_deposit_shader : deposit_shader;
-    sf::Shader& line_shader = velocities ? velocity_segment_shader : segment_shader;
+    const bool occluded = discs.size() > 0;
+    sf::Shader& point_shader = occluded ? velocities ? occluded_velocity_deposit_shader
+                                                     : occluded_deposit_shader
+                               : velocities ? velocity_deposit_shader
+                                            : deposit_shader;
+    sf::Shader& line_shader = occluded ? velocities ? occluded_velocity_segment_shader
+                                                    : occluded_segment_shader
+                              : velocities ? velocity_segment_shader
+                                           : segment_shader;
+    sf::Shader& light_disc_shader = velocities ? velocity_disc_shader : disc_shader;
     trail_shader.setUniform("beta", TONE_SOFTENING / frame.stretch);
     // A tent of 2x2 pixels for bodies 1 px wide, else a disc
     const bool tent = frame.body_diameter_px <= 1;
@@ -923,13 +1188,27 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
         s->setUniform("body_diameter", static_cast<float>(frame.body_diameter_px));
         s->setUniform("depth_cue", frame.depth_cue);
     }
+    if (occluded) {
+        upload_discs(bodies, discs, frame);
+        draw_disc_depths(discs);
+        light_disc_shader.setUniform("color_mode", static_cast<int>(frame.color_mode));
+        if (velocities) {
+            light_disc_shader.setUniform("velocity_scale",
+                    std::max(frame.velocity_scale, static_cast<float>(VELOCITY_SCALE_MIN)));
+        }
+        light_disc_shader.setUniform("depth_cue", frame.depth_cue);
+    }
     sf::RenderStates deposit_states(additive);
-    deposit_states.shader = &point_shader;
     deposits.clear(sf::Color::Transparent);
+    if (occluded) {
+        deposit_states.shader = &light_disc_shader;
+        deposits.draw(discs.quads, deposit_states);
+    }
+    deposit_states.shader = &point_shader;
     deposits.draw(bodies, deposit_states);
     deposits.display();
     // This frame's light, trails aside, sets the exposure and glows
-    measure_exposure(frame);
+    measure_exposure(frame, occluded);
     const float locked_white = frame.locked_white.value_or(0.f);
     if (frame.bloom) {
         draw_bloom(locked_white, ev_scale);
@@ -949,18 +1228,31 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
             segment_states.shader = &line_shader;
             swept.draw(segments, segment_states);
         }
+        if (occluded) {
+            sf::Shader& disc_sweep_shader = velocities ? velocity_sweep_shader : sweep_shader;
+            disc_sweep_shader.setUniform("color_mode", static_cast<int>(frame.color_mode));
+            if (velocities) {
+                disc_sweep_shader.setUniform("velocity_scale",
+                        std::max(frame.velocity_scale, static_cast<float>(VELOCITY_SCALE_MIN)));
+            }
+            disc_sweep_shader.setUniform("depth_cue", frame.depth_cue);
+            sf::RenderStates sweep_states(brightest);
+            sweep_states.shader = &disc_sweep_shader;
+            swept.draw(discs.quads, sweep_states);
+        }
         swept.display();
         draw_trails(frame, ev_scale);
         world = world_segments.getVertexCount() > 0;
         if (world) {
-            draw_world_trails(world_segments, frame, ev_scale);
+            draw_world_trails(world_segments, frame, ev_scale, occluded);
         }
     }
     else {
         trails_shown = false;
     }
-    // The tonemap with world trails only while they show: the other is as it was without them
-    sf::Shader& tonemap = world ? world_tonemap_shader : tonemap_shader;
+    // The tonemap with world trails only while they show, with discs while they do: the others
+    // are as they were without them
+    sf::Shader& tonemap = tonemap_shaders[(world ? 1 : 0) + (occluded ? 2 : 0)];
     tonemap.setUniform("beta", TONE_SOFTENING / frame.stretch);
     tonemap.setUniform("trails", image != &deposits);
     tonemap.setUniform("fade_time", static_cast<float>(frame.trails_fade_s));
@@ -976,21 +1268,79 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
 }
 
 void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
+        const Frame& frame, const sf::VertexArray& world_segments) {
+    static const Disc::Batch none;
+    draw(window, bodies, frame, world_segments, none);
+}
+
+void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
         const Frame& frame) {
     static const sf::VertexArray none;
     draw(window, bodies, frame, none);
+}
+
+// The discs' data for their shaders, a row each: their Disc::Batch::data, and where their bodies
+// were last frame and are now, while trails run and draw segments (update_segments(), which comes
+// after: `previous` is still the last frame's), for their sweeps; else, as for a body that moved
+// less than a pixel or more than SEGMENT_MAX_PX, where they are twice: no sweep
+void HdrRenderer::upload_discs(const sf::VertexArray& bodies, const Disc::Batch& discs,
+        const Frame& frame) {
+    using namespace Constants::Graphics;
+    static_assert(sizeof(sf::Glsl::Vec4) == 4 * sizeof(float));
+    const bool sweeping = frame.trails_fade_s > 0.0 && !frame.paused && !trails_cleared
+                          && previous_valid && previous.size() == bodies.getVertexCount();
+    // As append_trail_segments() takes them: NaN and infinities fail too
+    const auto guarded = [](sf::Vector2f pos) {
+        return std::abs(pos.x) <= SEGMENT_GUARD_PX && std::abs(pos.y) <= SEGMENT_GUARD_PX;
+    };
+    disc_texels.clear();
+    for (uint32_t k = 0; k < discs.size(); k++) {
+        const auto first = discs.data.begin() + k * Disc::DATA_TEXELS;
+        disc_texels.insert(disc_texels.end(), first, first + Disc::DATA_TEXELS);
+        const sf::Vector2f now = bodies[discs.indices[k]].position;
+        sf::Vector2f then = sweeping ? previous[discs.indices[k]] : now;
+        const float length = (now - then).length();
+        if (!(length >= SEGMENT_MIN_PX && length <= SEGMENT_MAX_PX && guarded(then)
+                    && guarded(now))) {
+            then = now;
+        }
+        disc_texels.emplace_back(then.x, then.y, now.x, now.y);
+    }
+    write_float_texture(disc_data, {Disc::DATA_TEXELS + 1, discs.size()}, &disc_texels[0].x);
+}
+
+// The nearest disc of each pixel: its depth's log2, its coverage and its index, by a depth test,
+// raw GL that SFML's state cache doesn't track. The target is made with the first discs, in the
+// deposits' size.
+void HdrRenderer::draw_disc_depths(const Disc::Batch& discs) {
+    if (nearest_discs.getSize() != deposits.getSize()) {
+        resize_float_target(nearest_discs, deposits.getSize(), 24);
+        // SFML sets a target's GL states anew at its first draw, which would turn off the depth
+        // test: set them now
+        nearest_discs.resetGLStates();
+    }
+    nearest_discs.clear(sf::Color::Transparent);  // and its framebuffer bound
+    glClearDepth(1.0);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    nearest_discs.draw(discs.quads, replacing(disc_depth_shader));
+    glDisable(GL_DEPTH_TEST);
+    nearest_discs.display();
 }
 
 // The world trails' segments, as the trails show them, newest first: each in front of older light
 // where it half covers a pixel (see the segment shader), by a depth test, raw GL that SFML's state
 // cache doesn't track
 void HdrRenderer::draw_world_trails(const sf::VertexArray& world_segments, const Frame& frame,
-        float ev_scale) {
+        float ev_scale, bool discs) {
     using ColorMode = Config::Graphics::ColorMode;
     using namespace Constants::Graphics;
     const bool velocities =
             frame.color_mode == ColorMode::SPEED || frame.color_mode == ColorMode::DOPPLER;
-    sf::Shader& shader = velocities ? velocity_world_shader : world_shader;
+    sf::Shader& shader = discs ? velocities ? occluded_velocity_world_shader : occluded_world_shader
+                         : velocities ? velocity_world_shader
+                                      : world_shader;
     const bool tent = frame.body_diameter_px <= 1;
     shader.setUniform("color_mode", static_cast<int>(frame.color_mode));
     if (velocities) {
@@ -1064,9 +1414,23 @@ void HdrRenderer::draw_trails(const Frame& frame, float ev_scale) {
 }
 
 // The auto white point of this frame's light, all on the GPU: block maxima, their histogram, then
-// the white point, followed from the previous one
-void HdrRenderer::measure_exposure(const Frame& frame) {
+// the white point, followed from the previous one. It is AUTO_WHITE_MIN at least, so that a faint
+// body alone isn't stretched to white, but with discs only the bottom of the histogram, which
+// reaches further down then: a disc near the eye spreads its light thinly over the window, and the
+// exposure follows the surface down.
+void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     using namespace Constants::Graphics;
+    if (discs != histogram_for_discs) {
+        histogram_for_discs = discs;
+        const float log2_min = discs ? DISC_EXPOSURE_LOG2_MIN : EXPOSURE_LOG2_MIN;
+        const int bins = static_cast<int>(
+                discs ? DISC_EXPOSURE_HISTOGRAM_BINS : EXPOSURE_HISTOGRAM_BINS);
+        for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
+            shader->setUniform("log2_min", log2_min);
+            shader->setUniform("bins", bins);
+        }
+        white_shader.setUniform("min_white", discs ? std::exp2(log2_min) : AUTO_WHITE_MIN);
+    }
     reduce_shader.setUniform("image", deposits.getTexture());
     reduce_shader.setUniform("image_size", sf::Glsl::Ivec2(sf::Vector2i(deposits.getSize())));
     blocks.draw(sf::RectangleShape(sf::Vector2f(blocks.getSize())), replacing(reduce_shader));
@@ -1127,9 +1491,13 @@ void HdrRenderer::draw_bloom(float locked_white, float ev_scale) {
     }
 }
 
-std::array<sf::Shader*, 6> HdrRenderer::light_shaders() {
-    return {&deposit_shader, &velocity_deposit_shader, &segment_shader, &velocity_segment_shader,
-            &world_shader, &velocity_world_shader};
+std::array<sf::Shader*, 17> HdrRenderer::light_shaders() {
+    return {&deposit_shader, &velocity_deposit_shader, &occluded_deposit_shader,
+            &occluded_velocity_deposit_shader, &segment_shader, &velocity_segment_shader,
+            &occluded_segment_shader, &occluded_velocity_segment_shader, &world_shader,
+            &velocity_world_shader, &occluded_world_shader, &occluded_velocity_world_shader,
+            &disc_shader, &velocity_disc_shader, &sweep_shader, &velocity_sweep_shader,
+            &disc_depth_shader};
 }
 
 float HdrRenderer::read_white_point() {
@@ -1146,4 +1514,8 @@ std::vector<float> HdrRenderer::read_bloom(sf::IntRect rect) {
 
 std::vector<float> HdrRenderer::read_world_trails(sf::IntRect rect) {
     return read_pixels(world_trails, rect);
+}
+
+std::vector<float> HdrRenderer::read_nearest_discs(sf::IntRect rect) {
+    return read_pixels(nearest_discs, rect);
 }

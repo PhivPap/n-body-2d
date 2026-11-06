@@ -9,6 +9,7 @@
 #include "Camera/Projection.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
+#include "Render/Disc.hpp"
 #include "Render/RenderGroups.hpp"
 #include "SFML/Graphics.hpp"
 
@@ -25,9 +26,10 @@ void write_velocities(sf::VertexArray& bodies, const Projection& projection,
 
 // Trail segments for the bodies of drawn groups (`group_visible`, by group index) that moved
 // SEGMENT_MIN_PX to SEGMENT_MAX_PX since their `previous` positions, both ends within
-// SEGMENT_GUARD_PX of the window's origin: lines appended to `segments`, both ends with the body's
-// colour and texture coordinates. `previous` then holds every body's position, hidden ones
-// included, so a group shown again draws no line across where it went meanwhile.
+// SEGMENT_GUARD_PX of the window's origin, and not drawn at their real size (BodyVertex::DISC: the
+// phosphor keeps their discs): lines appended to `segments`, both ends with the body's colour and
+// texture coordinates. `previous` then holds every body's position, hidden ones included, so a
+// group shown again draws no line across where it went meanwhile.
 void append_trail_segments(const sf::VertexArray& bodies,
         const std::array<uint8_t, 256>& group_visible, std::vector<sf::Vector2f>& previous,
         sf::VertexArray& segments);
@@ -48,7 +50,10 @@ std::optional<float> velocity_quantile(const sf::VertexArray& bodies,
 // their light along the line from where they were (a geometry shader: OpenGL 3.2), so that their
 // trails are as wide as they are and continuous at any speed. World trails (WorldTrails), which
 // survive the camera's moves, are drawn anew every frame from their segments, as wide, at their
-// ages' share of their light, and shown with the phosphor's, the brighter of each.
+// ages' share of their light, and shown with the phosphor's, the brighter of each. Bodies at
+// their real size (Disc.hpp) are opaque discs of light: the nearest of each pixel hides what is
+// behind it (other discs, bodies, trail segments and world trails, by their depth codes) by as
+// much as it covers the pixel.
 class HdrRenderer {
 public:
     // How a frame is drawn
@@ -75,7 +80,10 @@ public:
     // `bodies`: points at window positions, encoded as BodyVertex describes (their depth codes this
     // frame's view's, at `frame.depth_cue`'s k: Cue.hpp), drawn as light over
     // `window` (the grid), which it covers as much as it is bright; with trails, the world trails'
-    // `world_segments` too (WorldTrails::segments())
+    // `world_segments` too (WorldTrails::segments()); and `discs`, the bodies at their real size
+    // (Disc::append(): with them, every depth code is this frame's)
+    void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame,
+            const sf::VertexArray& world_segments, const Disc::Batch& discs);
     void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame,
             const sf::VertexArray& world_segments);
     void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame);
@@ -90,12 +98,20 @@ public:
     // The last world trails drawn, read back likewise: their light as shown (alpha: the
     // selection's share of its level)
     std::vector<float> read_world_trails(sf::IntRect rect);
+    // The last discs' nearest of each pixel, read back likewise: its depth's log2, its coverage
+    // (0: none) and index
+    std::vector<float> read_nearest_discs(sf::IntRect rect);
 
 private:
     sf::RenderTexture deposits;                 // this frame's light
     sf::RenderTexture swept;                    // this frame's trail segments, which read it
     std::array<sf::RenderTexture, 2> trails;    // ping-pong: the previous frame's, this frame's
     sf::RenderTexture world_trails;             // with a depth buffer, see the segment shader
+    // The nearest disc of each pixel, with a depth buffer: made with the first discs, see the disc
+    // shader. Their data, a row each: Disc::Batch::data's and their sweeps (upload_discs()).
+    sf::RenderTexture nearest_discs;
+    sf::Texture disc_data;
+    std::vector<sf::Glsl::Vec4> disc_texels;
     sf::RenderTexture blocks;                   // the deposits' maximum luminance per block
     sf::RenderTexture histogram;                // of the blocks' maxima, in log2 bins
     std::array<sf::RenderTexture, 2> exposure;  // 1x1, ping-pong: the auto white point
@@ -108,33 +124,50 @@ private:
     bool trails_shown = false;                  // last frame
     bool trails_cleared = true;                 // the trails start anew
     bool snap_exposure = true;                  // the white point jumps to the measured one
+    bool histogram_for_discs = false;           // reaching further down, see measure_exposure()
     uint32_t frame_count = 0;                   // moves the dither
     std::array<uint8_t, 256> group_drawn{};     // per group index (any 8-bit one)
     std::vector<sf::Vector2f> previous;         // the bodies' positions last frame
     bool previous_valid = false;                // in this view, while trails run
     sf::VertexArray segments{sf::PrimitiveType::Lines};
     sf::VertexArray block_points{sf::PrimitiveType::Points};  // one per block, for the histogram
-    sf::Shader deposit_shader;           // bodies, as points
-    sf::Shader velocity_deposit_shader;  // Speed and Doppler
-    sf::Shader segment_shader;           // trail segments, as lines
+    // The light shaders: for bodies, as points; for Speed and Doppler; behind discs (DISCS);
+    // likewise for trail segments, as lines, and world trails' segments; for discs, their trail
+    // segments (sweeps), and the nearest disc's depth
+    sf::Shader deposit_shader;
+    sf::Shader velocity_deposit_shader;
+    sf::Shader occluded_deposit_shader;
+    sf::Shader occluded_velocity_deposit_shader;
+    sf::Shader segment_shader;
     sf::Shader velocity_segment_shader;
-    sf::Shader world_shader;             // world trails' segments
+    sf::Shader occluded_segment_shader;
+    sf::Shader occluded_velocity_segment_shader;
+    sf::Shader world_shader;
     sf::Shader velocity_world_shader;
+    sf::Shader occluded_world_shader;
+    sf::Shader occluded_velocity_world_shader;
+    sf::Shader disc_shader;
+    sf::Shader velocity_disc_shader;
+    sf::Shader sweep_shader;
+    sf::Shader velocity_sweep_shader;
+    sf::Shader disc_depth_shader;
     sf::Shader trail_shader;
     sf::Shader reduce_shader;
     sf::Shader histogram_shader;
     sf::Shader white_shader;
-    sf::Shader tonemap_shader;
-    sf::Shader world_tonemap_shader;     // with world trails
+    // The tonemap: plain, with world trails, with discs (DISCS), and with both
+    std::array<sf::Shader, 4> tonemap_shaders;
     sf::Shader bloom_prefilter_shader;
     sf::Shader bloom_down_shader;
     sf::Shader bloom_up_shader;
 
-    std::array<sf::Shader*, 6> light_shaders();  // the six above
+    std::array<sf::Shader*, 17> light_shaders();  // the seventeen above
+    void upload_discs(const sf::VertexArray& bodies, const Disc::Batch& discs, const Frame& frame);
+    void draw_disc_depths(const Disc::Batch& discs);
     void draw_world_trails(const sf::VertexArray& world_segments, const Frame& frame,
-            float ev_scale);
+            float ev_scale, bool discs);
     void update_segments(const sf::VertexArray& bodies, const Frame& frame);
     void draw_trails(const Frame& frame, float ev_scale);
-    void measure_exposure(const Frame& frame);
+    void measure_exposure(const Frame& frame, bool discs);
     void draw_bloom(float locked_white, float ev_scale);
 };

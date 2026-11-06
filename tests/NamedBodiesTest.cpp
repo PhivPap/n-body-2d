@@ -220,6 +220,21 @@ void test_pick_marker() {
     CHECK(pick({102.f, 100.f}, false) == 1u);
     CHECK(pick({105.5f, 100.f}, false) == 0u);
     CHECK(!pick_marker({100.f, 100.f}, {}, mass.data(), vertices, 1.f, true));
+    // By rank: a marker hidden behind a disc, or given way to its own disc as wide (the Earth's
+    // 3.43 px), isn't there; a smaller disc leaves it
+    const auto pick_with = [&](sf::Vector2f cursor, std::vector<uint8_t> hidden,
+                                   std::vector<float> reach) {
+        return pick_marker(cursor, named, mass.data(), vertices, 1.f, true, hidden, reach);
+    };
+    const std::vector<float> no_discs(named.size(), 0.f);
+    CHECK(pick_with({103.f, 100.f}, {0, 0, 0, 0, 0, 0}, no_discs) == 1u);
+    CHECK(pick_with({103.f, 100.f}, {0, 0, 0, 1, 0, 0}, no_discs) == 0u);  // the Earth hidden
+    CHECK(pick_with({103.f, 100.f}, {0, 0, 0, 0, 0, 0}, {0.f, 0.f, 0.f, 3.5f, 0.f, 0.f}) == 0u);
+    CHECK(pick_with({103.f, 100.f}, {0, 0, 0, 0, 0, 0}, {0.f, 0.f, 0.f, 3.4f, 0.f, 0.f}) == 1u);
+    CHECK(pick_with({301.f, 300.f}, {0, 1, 0, 0, 0, 0}, no_discs) == 4u
+            && !pick_with({301.f, 300.f}, {0, 1, 1, 0, 0, 0}, no_discs));
+    CHECK(marker_drawn(8.f, false, 3.9f) && !marker_drawn(8.f, false, 4.f)
+            && !marker_drawn(8.f, true, 0.f));
 }
 
 void test_depth_order() {

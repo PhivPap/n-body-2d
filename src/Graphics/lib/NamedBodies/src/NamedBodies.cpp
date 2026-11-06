@@ -161,23 +161,31 @@ float marker_diameter(double mass, double max_mass, float base_px, bool scale_by
 
 std::optional<uint32_t> pick_marker(sf::Vector2f cursor, std::span<const uint32_t> named,
         const double* mass, const sf::VertexArray& body_vertices, float base_px,
-        bool scale_by_mass) {
+        bool scale_by_mass, std::span<const uint8_t> hidden, std::span<const float> disc_reach) {
     const double max_mass = named.empty() ? 0.0 : mass[named.front()];
     std::optional<uint32_t> picked;
     float picked_gap = 0.f;
-    for (const uint32_t index : named) {
+    for (size_t rank = 0; rank < named.size(); rank++) {
+        const uint32_t index = named[rank];
         if (picked && mass[index] < mass[*picked]) {
             break;  // so are the bodies after it
         }
+        const float diameter = marker_diameter(mass[index], max_mass, base_px, scale_by_mass);
+        if (!hidden.empty() && !marker_drawn(diameter, hidden[rank], disc_reach[rank])) {
+            continue;
+        }
         // From the marker's edge, negative inside it
-        const float gap = (body_vertices[index].position - cursor).length()
-                          - marker_diameter(mass[index], max_mass, base_px, scale_by_mass) / 2.f;
+        const float gap = (body_vertices[index].position - cursor).length() - diameter / 2.f;
         if (gap <= Constants::Graphics::HOVER_MARGIN_PX && (!picked || gap < picked_gap)) {
             picked = index;
             picked_gap = gap;
         }
     }
     return picked;
+}
+
+bool marker_drawn(float diameter_px, bool hidden, float disc_reach_px) {
+    return !hidden && disc_reach_px < diameter_px / 2.f;
 }
 
 void depth_order(std::span<const double> depths, std::vector<uint32_t>& order) {
@@ -254,9 +262,16 @@ float NamedBodies::marker_diameter(uint32_t index, float base_px, bool scale_by_
     return ::marker_diameter(bodies.mass(index), max_mass, base_px, scale_by_mass);
 }
 
+void NamedBodies::set_discs(std::span<const uint8_t> hidden_ranks,
+        std::span<const float> disc_reach_px) {
+    hidden.assign(hidden_ranks.begin(), hidden_ranks.end());
+    disc_reach.assign(disc_reach_px.begin(), disc_reach_px.end());
+}
+
 std::optional<uint32_t> NamedBodies::pick(sf::Vector2f cursor,
         const sf::VertexArray& body_vertices, float base_px, bool scale_by_mass) const {
-    return pick_marker(cursor, named, bodies.mass_data(), body_vertices, base_px, scale_by_mass);
+    return pick_marker(cursor, named, bodies.mass_data(), body_vertices, base_px, scale_by_mass,
+            hidden, disc_reach);
 }
 
 void NamedBodies::draw_markers(sf::RenderTarget& target, const sf::Shader& marker_shader,
@@ -272,7 +287,8 @@ void NamedBodies::draw_markers(sf::RenderTarget& target, const sf::Shader& marke
         const uint32_t index = named[rank];
         const sf::Vector2f pos = body_vertices[index].position;
         const float diameter = marker_diameter(index, base_px, scale_by_mass);
-        if (marker_visible(pos, diameter, window_size)) {
+        if (marker_visible(pos, diameter, window_size)
+                && (hidden.empty() || marker_drawn(diameter, hidden[rank], disc_reach[rank]))) {
             // The marker shader reads the diameter from the texture coordinates
             const bool selected = selection_show && selection_mask[index];
             markers.append({pos, selected ? SELECT_COLOR : colors[rank], {diameter, 0.f}});
@@ -288,13 +304,17 @@ void NamedBodies::draw_labels(sf::RenderTarget& target, const sf::VertexArray& b
     const sf::Vector2f window_size = target.getView().getSize();
     label_candidates.clear();
     label_boxes.clear();
+    // A body hidden behind a disc has no label, one drawn as a disc its label right of it
     const auto add_candidate = [&](uint32_t index, sf::Text& text, const sf::FloatRect& bounds,
                                        float end_x, float diameter) {
         const sf::Vector2f pos = body_vertices[index].position;
-        if (marker_visible(pos, diameter, window_size)) {
+        const std::optional<uint32_t> rank = this->rank(index);
+        const bool known = rank && !hidden.empty();
+        if (marker_visible(pos, diameter, window_size) && !(known && hidden[*rank])) {
             label_candidates.push_back({index, &text, bounds, end_x});
             // Up to the end of a " +" after the text
-            label_boxes.push_back({pos, diameter / 2.f,
+            label_boxes.push_back({pos,
+                    std::max(diameter / 2.f, known ? disc_reach[*rank] : 0.f),
                     {end_x + more_width - bounds.position.x, bounds.size.y}});
         }
     };

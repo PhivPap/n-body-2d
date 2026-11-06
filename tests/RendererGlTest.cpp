@@ -14,6 +14,7 @@
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
 #include "Render/Cue.hpp"
+#include "Render/Disc.hpp"
 #include "Render/FloatTarget.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
@@ -211,15 +212,16 @@ void test_cues(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices({{.pos = {20.5f, 20.5f}, .depth = nearer(3.f)}}),
             plain);
     CHECK(pixel(renderer, 20, 20) == sf::Vector3f(1.f, 1.f, 1.f));
-    // Grown tents (depth cues 4, 8 and 2^40 at k = 2: growths sqrt(2), 2^0.75 and the cap) hold
-    // C times the body's light wherever they are, but for where the rasterizer places points
-    // (NVIDIA to 1/256 px: 1.2e-3 at non-integer half-widths; radeonsi 8e-5, llvmpipe 4e-6);
-    // nearer than the target only: a farther body is dimmer, not smaller
+    // Grown tents (depth cues 4, 8 and, 2^20 times nearer than the target, the floor's 100^2 at
+    // k = 2: growths sqrt(2), 2^0.75 and the cap) hold C times the body's light wherever they are,
+    // but for where the rasterizer places points (NVIDIA to 1/256 px: 1.2e-3 at non-integer
+    // half-widths; radeonsi 8e-5, llvmpipe 4e-6); nearer than the target only: a farther body is
+    // dimmer, not smaller
     std::mt19937 random(9);
     std::uniform_real_distribution<float> offset(0.f, 1.f);
     float worst = 0.f;
     for (const float log2_ratio : {1.f, 1.5f, 20.f, -2.f}) {
-        const float factor = std::exp2(2.f * log2_ratio);
+        const float factor = std::exp2(2.f * std::min(log2_ratio, Cue::depth_log2_max()));
         for (int k = 0; k < 8; k++) {
             const sf::Vector2f pos(100.f + offset(random), 80.f + offset(random));
             renderer.draw(window, vertices({{.pos = pos, .depth = nearer(log2_ratio)}}),
@@ -323,6 +325,230 @@ void test_cues(HdrRenderer& renderer, sf::RenderTexture& window) {
                          shown(peak * (1.f - 1.f / grown) * unit_orange), 1e-4f);
     }
     CHECK(world);
+}
+
+// A view from the origin down +z, x right and y down, its axis at the window's centre: perspective
+// at a focal length of 100 px, or orthographic at 10 px/m; the target 10 m away
+Projection disc_projection(Projection::Kind kind = Projection::Kind::PERSPECTIVE) {
+    using Kind = Projection::Kind;
+    return {.kind = kind, .eye = {}, .right = {1.0, 0.0, 0.0}, .down = {0.0, 1.0, 0.0},
+            .forward = {0.0, 0.0, 1.0}, .scale = kind == Kind::PERSPECTIVE ? 100.0 : 10.0,
+            .axis_px = {SIZE.x / 2.0, SIZE.y / 2.0}, .near_m = 0.01, .reference_scale = 10.0};
+}
+
+// Discs and the bodies they go with, as Graphics gives them to the renderer
+struct DiscScene {
+    std::vector<Body> bodies;
+    Disc::Batch batch;
+    std::vector<Disc::Disc> discs;
+
+    // A sphere at camera coordinates `centre`, its body of `group` last in `bodies`
+    void add(const Projection& projection, const Cue::Depth& depth, Projection::Vec centre,
+            double radius_m, uint8_t group = 0, bool highlight = false) {
+        const sf::Vector2<double> window_size(SIZE);
+        const std::optional<Disc::Disc> disc =
+                Disc::make({.projection = projection, .target_distance_m = 10.0, .depth_cue = 0.0,
+                                   .body_diameter_px = 1.0},
+                        static_cast<uint32_t>(bodies.size()), centre, radius_m, window_size);
+        CHECK(disc.has_value());
+        const Projection::Vec w = projection.camera_to_window(centre);
+        bodies.push_back({.pos = {static_cast<float>(w.x), static_cast<float>(w.y)},
+                .group = group, .highlight = highlight,
+                .depth = static_cast<uint16_t>(depth.code(centre, radius_m) | BodyVertex::DISC)});
+        Disc::append(batch, *disc, vertices({bodies.back()})[0], projection, depth, window_size);
+        discs.push_back(*disc);
+    }
+};
+
+// Bodies at their real size: a disc's size, light and depths; its silhouette as Disc::hit() has it
+// off the axis; bodies behind it hidden, in front added; discs hiding each other; orthographic;
+// the selection's rim; trail segments and world trails behind it hidden, in front shown; its
+// sweep; its hue kept at the white point; the exposure following a dim one down
+void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
+    using namespace Constants::Graphics;
+    using Kind = Projection::Kind;
+    using Vec = Projection::Vec;
+    const sf::Color orange(0xff, 0xa0, 0x40);
+    const sf::Vector3f unit_orange = Colors::unit_luminance(Colors::to_linear(orange));
+    renderer.set_groups(std::vector{group(sf::Color::White), group(orange)});
+    const Projection perspective = disc_projection();
+    const Cue::Depth depth = Cue::depth(10.0, true);
+    HdrRenderer::Frame plain = frame(ColorMode::WHITE);
+    plain.locked_white = 1.f;
+    static const sf::VertexArray no_lines;
+    // A body 10 m away on the axis with a radius of 1 m: a disc of f tan(alpha) = 10.05 px, its
+    // light 1 spread over its solid angle in central pixels (1.008 of it on screen: tan against
+    // sin), anti-aliased along its edge
+    DiscScene one;
+    one.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0);
+    renderer.draw(window, vertices(one.bodies), plain, no_lines, one.batch);
+    const auto per_px = static_cast<float>(1.0 / one.discs[0].area_px);
+    const double r_px = 100.0 / std::sqrt(99.0);
+    CHECK(std::abs(one.discs[0].radius_px - r_px) < 1e-9);
+    float worst = 0.f;
+    for (uint32_t x = 110; x < 146; x++) {
+        const double rho = std::hypot(x + 0.5 - 128.0, 0.5);
+        const auto coverage = static_cast<float>(std::clamp(r_px + 0.5 - rho, 0.0, 1.0));
+        worst = std::max(worst, std::abs(pixel(renderer, x, 96).x - coverage * per_px) / per_px);
+    }
+    CHECK(worst < 0.05f);
+    CHECK(std::abs(luminance_around(renderer, 128, 96, 14) - 1.008f) < 0.01f);
+    // The nearest disc there: where its line of sight meets the sphere (just over 9 m away), its
+    // coverage and its index
+    std::vector<float> nearest = renderer.read_nearest_discs({{128, 96}, {1, 1}});
+    const double t = *Disc::hit(one.discs[0], perspective, {128.5, 96.5});
+    CHECK(std::abs(nearest[0] - 2.0 * std::log2(t / 10.0)) < 1e-4 && nearest[1] == 1.f
+            && nearest[2] == 0.f);
+
+    // Off the axis an ellipse: every pixel whose centre and neighbours' centres the line of sight
+    // through meets the sphere (Disc::hit()) wholly covered at that depth, none where none does
+    DiscScene off;
+    off.add(perspective, depth, {7.0, -3.0, 12.0}, 2.0);
+    renderer.draw(window, vertices(off.bodies), plain, no_lines, off.batch);
+    const sf::IntRect bounds({160, 44}, {56, 52});  // round the disc's: (168, 53) to (208, 88)
+    nearest = renderer.read_nearest_discs(bounds);
+    bool silhouette = true;
+    int inside = 0, outside = 0;
+    for (int y = 0; y < bounds.size.y; y++) {
+        for (int x = 0; x < bounds.size.x; x++) {
+            const sf::Vector2<double> centre(bounds.position.x + x + 0.5,
+                    bounds.position.y + y + 0.5);
+            int hits = 0;
+            for (const double dx : {-1.0, 0.0, 1.0}) {
+                for (const double dy : {-1.0, 0.0, 1.0}) {
+                    const sf::Vector2<double> at = centre + sf::Vector2<double>(dx, dy);
+                    hits += Disc::hit(off.discs[0], perspective, at).has_value();
+                }
+            }
+            const float* n = &nearest[4 * (y * bounds.size.x + x)];
+            if (hits == 9) {
+                const double h = *Disc::hit(off.discs[0], perspective, centre);
+                silhouette &= n[1] == 1.f && std::abs(n[0] - 2.0 * std::log2(h / 10.0)) < 1e-3;
+                inside++;
+            }
+            else if (hits == 0) {
+                silhouette &= n[1] == 0.f;
+                outside++;
+            }
+        }
+    }
+    CHECK(silhouette && inside > 700 && outside > 1000);
+
+    // Bodies behind the disc hidden, in front of it added, beside it as they are
+    DiscScene hiding = one;
+    const auto point = [&](sf::Vector2f pos, double distance) {
+        return Body{.pos = pos, .depth = depth.code(Vec(0.0, 0.0, distance))};
+    };
+    hiding.bodies.push_back(point({128.5f, 96.5f}, 15.0));
+    hiding.bodies.push_back(point({126.5f, 94.5f}, 5.0));
+    hiding.bodies.push_back(point({30.5f, 30.5f}, 50.0));
+    renderer.draw(window, vertices(hiding.bodies), plain, no_lines, hiding.batch);
+    CHECK(near(pixel(renderer, 128, 96), {per_px, per_px, per_px}, 1e-5f)
+            && near(pixel(renderer, 126, 94), sf::Vector3f(1.f, 1.f, 1.f) * (1.f + per_px), 1e-5f)
+            && pixel(renderer, 30, 30) == sf::Vector3f(1.f, 1.f, 1.f));
+
+    // A body drawn as a disc, or not at all with the eye inside it (BodyVertex::DISC), has no point
+    Body eye_inside = point({128.5f, 96.5f}, 0.5);
+    eye_inside.depth |= BodyVertex::DISC;
+    renderer.draw(window, vertices({eye_inside, point({30.5f, 30.5f}, 50.0)}), plain);
+    CHECK(pixel(renderer, 128, 96) == sf::Vector3f() && pixel(renderer, 30, 30).x == 1.f);
+
+    // A disc behind another: hidden where that one covers, itself beside it
+    DiscScene two = one;
+    two.add(perspective, depth, {1.2, 0.0, 14.0}, 1.5, 1);
+    renderer.draw(window, vertices(two.bodies), plain, no_lines, two.batch);
+    const std::vector<float> front = renderer.read_nearest_discs({{128, 96}, {1, 1}});
+    const std::vector<float> back = renderer.read_nearest_discs({{145, 96}, {1, 1}});
+    CHECK(front[2] == 0.f && back[2] == 1.f && back[1] == 1.f
+            && near(pixel(renderer, 128, 96), {per_px, per_px, per_px}, 1e-5f)
+            && pixel(renderer, 145, 96).x > 0.f);
+
+    // Orthographic: a circle of R scale, depths behind the front plane, two radii in front
+    const Projection ortho = disc_projection(Kind::ORTHOGRAPHIC);
+    const Cue::Depth ortho_depth = Cue::orthographic_depth(10.0, 8.0);
+    DiscScene flat;
+    flat.add(ortho, ortho_depth, {0.0, 0.0, 10.0}, 1.0);
+    flat.bodies.push_back({.pos = {128.5f, 96.5f}, .depth = ortho_depth.code(Vec(0.0, 0.0, 11.0))});
+    flat.bodies.push_back({.pos = {126.5f, 96.5f}, .depth = ortho_depth.code(Vec(0.0, 0.0, 8.5))});
+    renderer.draw(window, vertices(flat.bodies), plain, no_lines, flat.batch);
+    const auto flat_px = static_cast<float>(1.0 / (std::numbers::pi * (100.0 + 1.0 / 12.0)));
+    CHECK(std::abs(flat.discs[0].radius_px - 10.0) < 1e-12
+            && near(pixel(renderer, 128, 96), {flat_px, flat_px, flat_px}, 1e-5f)
+            && near(pixel(renderer, 126, 96), sf::Vector3f(1.f, 1.f, 1.f) * (1.f + flat_px), 1e-5f)
+            && pixel(renderer, 116, 96).x == 0.f && pixel(renderer, 120, 96).x > 0.f);
+
+    // Selected: its own colour, the selection over a rim SELECT_RIM_PX wide
+    DiscScene selected;
+    selected.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 1, true);
+    renderer.draw(window, vertices(selected.bodies), frame(), no_lines, selected.batch);
+    CHECK(near(pixel(renderer, 128, 96), per_px * unit_orange, 1e-5f)
+            && alpha(renderer, 128, 96) == 0.f
+            && alpha(renderer, 137, 96) == 1.f && alpha(renderer, 133, 96) == 0.f);
+
+    // Trail segments behind it hidden over it, in front shown; likewise world trails' lines
+    HdrRenderer::Frame trails = plain;
+    trails.trails_fade_s = 1.0;
+    trails.frame_time_s = 0.0;
+    for (const double distance : {20.0, 5.0}) {
+        DiscScene moving = one;
+        moving.bodies.push_back(point({100.5f, 96.5f}, distance));
+        renderer.reset_trails();
+        renderer.draw(window, vertices(moving.bodies), trails, no_lines, moving.batch);
+        moving.bodies.back().pos = {156.5f, 96.5f};
+        renderer.draw(window, vertices(moving.bodies), trails, no_lines, moving.batch);
+        const float over = pixel(renderer, 128, 96).x;
+        CHECK(near(pixel(renderer, 110, 96), {1.f, 1.f, 1.f}, 1e-4f)
+                && (distance > 10.0 ? std::abs(over - per_px) < 1e-6f : over > 0.99f));
+        sf::VertexArray lines(sf::PrimitiveType::Lines);
+        append_world_line(lines, {100.5f, 140.5f}, {156.5f, 140.5f}, 0.f, 0, false,
+                depth.code(Vec(0.0, 0.0, distance)));
+        append_world_line(lines, {100.5f, 96.5f}, {156.5f, 96.5f}, 0.f, 0, false,
+                depth.code(Vec(0.0, 0.0, distance)));
+        renderer.reset_trails();
+        renderer.draw(window, vertices(one.bodies), trails, lines, one.batch);
+        CHECK(world_pixel(renderer, 110, 96).x > 0.f && world_pixel(renderer, 128, 140).x > 0.f
+                && (distance > 10.0 ? world_pixel(renderer, 128, 96).x == 0.f
+                                    : world_pixel(renderer, 128, 96).x > 0.f));
+    }
+    // A disc moved since the last frame: its trail segment is the capsule it swept, its light
+    DiscScene swept = one;
+    renderer.reset_trails();
+    renderer.draw(window, vertices(swept.bodies), trails, no_lines, swept.batch);
+    DiscScene moved;
+    moved.add(perspective, depth, {2.0, 0.0, 10.0}, 1.0);
+    const auto moved_px = static_cast<float>(1.0 / moved.discs[0].area_px);
+    renderer.draw(window, vertices(moved.bodies), trails, no_lines, moved.batch);
+    CHECK(std::abs(pixel(renderer, 138, 87).x - moved_px) < 1e-6f
+            && pixel(renderer, 138, 84).x == 0.f);
+
+    // At the white point a disc keeps its hue at full brightness, where a body turns white
+    HdrRenderer::Frame white = frame();
+    white.locked_white = per_px;
+    sf::Image image;
+    DiscScene hue;
+    hue.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 1);
+    window.clear(sf::Color::Black);
+    renderer.draw(window, vertices(hue.bodies), white, no_lines, hue.batch);
+    window.display();
+    image = window.getTexture().copyToImage();
+    const sf::Color shown = image.getPixel({128, 96});
+    CHECK(shown.r >= 250 && shown.b < 120);
+    // A dim disc alone sets the white point below AUTO_WHITE_MIN, and below the histogram's bottom
+    // without discs, 2^EXPOSURE_LOG2_MIN (within its bin, up to its upper edge), where a dim body
+    // doesn't
+    CHECK(per_px < std::exp2(EXPOSURE_LOG2_MIN));
+    renderer.set_groups(std::vector{group(sf::Color::White), group(sf::Color::White, 0.25f)});
+    renderer.resize(SIZE);  // the exposure snaps to it
+    DiscScene dim;
+    dim.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0);
+    renderer.draw(window, vertices(dim.bodies), frame(), no_lines, dim.batch);
+    const float dim_white = renderer.read_white_point() / per_px;
+    renderer.resize(SIZE);
+    Body faint = point({30.5f, 30.5f}, 10.0);
+    faint.group = 1;
+    renderer.draw(window, vertices({faint}), frame());
+    CHECK(dim_white >= 1.f && dim_white < std::exp2(1.f / EXPOSURE_BINS_PER_OCTAVE) + 1e-3f
+            && renderer.read_white_point() == AUTO_WHITE_MIN);
 }
 
 // A trail pixel of row 10 as the trail pass keeps it: alpha is the age, -1 - age for the selection
@@ -1066,6 +1292,7 @@ int main() {
     test_segments(*renderer, window);
     test_world_trails(*renderer, window);
     test_cues(*renderer, window);
+    test_discs(*renderer, window);
     test_color_modes(*renderer, window);
     test_bloom(*renderer, window);
     test_exposure(*renderer, window);

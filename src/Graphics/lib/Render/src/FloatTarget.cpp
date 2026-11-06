@@ -35,6 +35,16 @@ void resize_float_target(sf::RenderTexture& target, sf::Vector2u size, uint32_t 
     target.display();
 }
 
+void write_float_texture(sf::Texture& texture, sf::Vector2u size, const float* rgba) {
+    if (texture.getSize() != size && !texture.resize(size)) {
+        throw std::runtime_error("Failed to create a float texture");
+    }
+    sf::Texture::bind(&texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, static_cast<GLsizei>(size.x),
+            static_cast<GLsizei>(size.y), 0, GL_RGBA, GL_FLOAT, rgba);
+    sf::Texture::bind(nullptr);
+}
+
 std::vector<float> read_pixels(sf::RenderTexture& target, sf::IntRect rect) {
     const auto row_floats = static_cast<size_t>(4 * rect.size.x);
     std::vector<float> rows(row_floats * rect.size.y);

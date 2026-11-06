@@ -1,0 +1,108 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "Camera/Projection.hpp"
+#include "Render/Cue.hpp"
+#include "SFML/Graphics/Glsl.hpp"
+#include "SFML/Graphics/Vertex.hpp"
+#include "SFML/Graphics/VertexArray.hpp"
+
+
+// Bodies at their real size. A body with a radius whose disc on screen is wider than its splat is
+// drawn as an opaque, evenly lit disc: its sphere's exact silhouette, ray cast in the renderer's
+// shaders (an ellipse off the view's axis in perspective), which hides what is behind it. Its
+// light, the cue factor's (Cue.hpp), is spread over its solid angle in pixels at the view's axis
+// (f^2 per steradian; orthographic: its area), so that it looks as bright wherever it is on screen
+// and however near (its area on screen grows without bound as the eye nears its surface, its
+// solid angle doesn't), and a small one on the axis carries its splat's light. With the eye inside
+// a body, it isn't drawn at all. Pure, in double precision; the shaders' arithmetic is in
+// HdrRenderer.cpp.
+namespace Disc {
+using Vec = Projection::Vec;
+
+// How a body with a radius shows
+enum class Look { POINT, DISC, INSIDE };
+
+// What decides it: the projection, and the splats, `body_diameter_px` wide, grown by the depth cue
+// (k: 0 without it, as in orthographic)
+struct View {
+    Projection projection;
+    double target_distance_m;
+    double depth_cue;
+    double body_diameter_px;
+
+    bool operator==(const View&) const = default;
+};
+
+// A sphere's radius on screen: in perspective f tan(alpha), alpha its angular radius (the
+// silhouette's on the view's axis), infinite with the eye inside it; in orthographic R scale.
+// `centre`: camera coordinates.
+double radius_px(const Projection& projection, Vec centre, double radius_m);
+
+// The radius of a body's splat: half its diameter, grown as the shaders grow it by the depth cue at
+// its distance, at least its radius (Cue::growth())
+double splat_radius_px(const View& view, Vec centre, double radius_m);
+
+// A disc once its radius on screen exceeds its splat's, nothing with the eye inside it
+Look look(const View& view, Vec centre, double radius_m);
+
+// What a disc's light is spread over, pixels: in perspective its solid angle times f^2 (2 pi f^2
+// with the eye inside it), in orthographic its area, plus pi / 12, which an anti-aliased disc's
+// coverages add
+double area_px(const Projection& projection, Vec centre, double radius_m);
+
+// A body drawn as a disc this frame
+struct Disc {
+    uint32_t index;        // the body's
+    Vec centre;            // camera coordinates
+    double radius_m;
+    double radius_px;      // see radius_px()
+    sf::Vector2<double> lo, hi;  // its silhouette's bounds in the window; infinite where it is
+                                 // unbounded, reaching the eye's plane
+    double area_px;        // see area_px()
+};
+
+// The disc of a body that looks like one (look()), if it shows in a window of `window_size`
+std::optional<Disc> make(const View& view, uint32_t index, Vec centre, double radius_m,
+        sf::Vector2<double> window_size);
+
+// How far a point at camera coordinates is along its line of sight, which hit() measures alike:
+// its distance from the eye in perspective, its depth in orthographic
+double distance(const Projection& projection, Vec point);
+
+// Where the line of sight through window position `window_px` first meets the disc's sphere, see
+// distance(), if it does
+std::optional<double> hit(const Disc& disc, const Projection& projection,
+        sf::Vector2<double> window_px);
+
+// Whether the disc hides a point at camera coordinates: it is behind the sphere's near surface on
+// its line of sight, or inside the sphere
+bool hides(const Disc& disc, const Projection& projection, Vec point);
+
+// What the renderer draws of the discs (HdrRenderer::draw()): per disc a quad over its
+// silhouette's bounds, a pixel wider for its anti-aliased edge and clipped to the window, as two
+// triangles of its body's vertex (its codes: BodyVertex), its body's index, and DATA_TEXELS texels
+// of `data` for its shaders: its sphere (perspective: the unit direction of its centre from the eye
+// and its angular radius; orthographic: its centre and radius in window pixels), its depths
+// (perspective: its centre's distance over d_t; orthographic: its centre's depth behind the front
+// plane and its radius over d_t), 1 / area_px() and radius_px(), and the view (where its axis
+// meets the window, the focal length or the scale, and 1 in orthographic)
+constexpr uint32_t DATA_TEXELS = 3;
+
+struct Batch {
+    sf::VertexArray quads{sf::PrimitiveType::Triangles};
+    std::vector<uint32_t> indices;
+    std::vector<sf::Glsl::Vec4> data;
+
+    void clear();
+    uint32_t size() const;  // discs
+};
+
+// Appends a disc of `body` (its vertex), with the depths of `depth`, the frame's (Cue::Depth: the
+// discs' front plane in orthographic)
+void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projection& projection,
+        const Cue::Depth& depth, sf::Vector2<double> window_size);
+}  // namespace Disc

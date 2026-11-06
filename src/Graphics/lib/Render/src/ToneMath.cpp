@@ -10,7 +10,7 @@
 
 namespace ToneMath {
 float level(float intensity, float white, float beta) {
-    return std::asinh(intensity / beta) / std::asinh(std::max(white, 1e-6f) / beta);
+    return std::asinh(intensity / beta) / std::asinh(std::max(white, 1e-30f) / beta);
 }
 
 float trail_level(const TrailPixel& pixel, float fade_time, float white, float beta) {
@@ -27,7 +27,7 @@ sf::Vector3f trail_light(sf::Vector3f light, float age, float fade_time, float w
     if (!(intensity > 0.f)) {
         return {};
     }
-    const float a = std::asinh(std::max(white, 1e-6f) / beta);
+    const float a = std::asinh(std::max(white, 1e-30f) / beta);
     const float shown_level = trail_level({.light = light, .age = age}, fade_time, white, beta);
     return light * (beta * std::sinh(shown_level * a) / intensity);
 }
@@ -54,7 +54,7 @@ TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selecti
     if (intensity > 0.f && new_level >= old_level) {
         sf::Vector3f under;  // another colour's light as it shows now, where this one leaves it
         if (other && !aged.selected && old_level > 0.f) {
-            const float a = std::asinh(std::max(white, 1e-6f) / beta);
+            const float a = std::asinh(std::max(white, 1e-30f) / beta);
             under = aged.light * (beta * std::sinh(old_level * a) / Colors::luminance(aged.light)
                                          * std::max(0.f, 1.f - intensity));
         }

@@ -44,10 +44,18 @@ float marker_diameter(double mass, double max_mass, float base_px, bool scale_by
 
 // The heaviest of the named bodies whose marker, grown by HOVER_MARGIN_PX, contains `cursor`;
 // among equal masses, the one whose marker edge is nearest to it. `named` lists body indices, most
-// massive first, whose markers are sized by marker_diameter() and centred on their vertices.
+// massive first, whose markers are sized by marker_diameter() and centred on their vertices; by
+// rank (or none if empty), those `hidden` behind a body drawn at its real size have none, nor do
+// those whose own disc reaches as far as their marker (`disc_reach`, see NamedBodies::set_discs()).
 std::optional<uint32_t> pick_marker(sf::Vector2f cursor, std::span<const uint32_t> named,
         const double* mass, const sf::VertexArray& body_vertices, float base_px,
-        bool scale_by_mass);
+        bool scale_by_mass, std::span<const uint8_t> hidden = {},
+        std::span<const float> disc_reach = {});
+
+// Whether a named body's marker of `diameter_px` is drawn: not `hidden` behind a body drawn at its
+// real size, and wider than its own disc, which reaches `disc_reach_px` right of its centre (0
+// without one)
+bool marker_drawn(float diameter_px, bool hidden, float disc_reach_px);
 
 // The order markers are drawn in, far to near, so that nearer ones cover farther ones: the ranks
 // by decreasing depth (`depths`, by rank, along the view's axis), the lighter first at equal
@@ -78,7 +86,9 @@ std::vector<LabelPlacement> place_labels(std::span<const LabelBox> boxes,
         sf::Vector2f window_size, uint32_t max_labels, float gap_px);
 
 // The named bodies of a universe: their markers, drawn above the trails and sized by mass, and
-// their labels
+// their labels. Bodies at their real size (the renderer's discs) hide the markers and labels of
+// those behind them, and their own markers give way to them once as wide, their labels right of
+// them (set_discs()).
 class NamedBodies {
 public:
     // `groups`: group_ids() with NAMED_GROUP_MAX_SIZE and NAMED_SEQUENCE_MAX_SIZE
@@ -87,7 +97,10 @@ public:
     std::optional<uint32_t> rank(uint32_t index) const;  // a named body's position in indices()
     // A named body's marker diameter in pixels
     float marker_diameter(uint32_t index, float base_px, bool scale_by_mass) const;
-    // The heaviest named body under `cursor`, see pick_marker()
+    // This frame's bodies at their real size, by rank: whether a named body is hidden behind one,
+    // and how far right of its centre its own disc reaches (0 without one)
+    void set_discs(std::span<const uint8_t> hidden, std::span<const float> disc_reach_px);
+    // The heaviest named body under `cursor` whose marker is drawn, see pick_marker()
     std::optional<uint32_t> pick(sf::Vector2f cursor, const sf::VertexArray& body_vertices,
             float base_px, bool scale_by_mass) const;
     // Far to near (depth_order()), the shown selected bodies in SELECT_COLOR. `colors` and
@@ -117,6 +130,8 @@ private:
     std::vector<sf::Text> labels;                    // per rank
     std::vector<sf::FloatRect> label_bounds;         // local bounds, computed once
     std::vector<float> label_ends;                   // local x where the text ends, computed once
+    std::vector<uint8_t> hidden;                     // per rank, see set_discs(): empty, none
+    std::vector<float> disc_reach;
     sf::Text selected_label;                         // for a selected body that isn't named
     std::optional<uint32_t> selected_label_index;    // whose id it shows
     float selected_label_end = 0.f;

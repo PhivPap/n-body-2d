@@ -20,7 +20,8 @@ bodies, and speed time up or slow it down.
   window's centre pixel down to a nanometre away. A grid marks the scenario's reference plane.
 - **Long-exposure rendering:** bodies add up as light in floating-point buffers, tone mapped
   with an automatic exposure, so a galaxy's dense core and its faint tidal tails show together.
-  Near bodies are brighter and slightly bigger, big bodies brighter. Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
+  Near bodies are brighter and slightly bigger, big bodies brighter, and bodies with a known
+  radius are drawn at their real size, as opaque discs, once near enough. Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
   and watch continuous fading trails, fixed in space or moving with the followed selection,
   which named bodies keep when the camera moves.
 - Box or click selection with a centre-of-mass marker, and a follow mode.
@@ -83,9 +84,11 @@ looking around and gliding to the selection), orbital elements (in 3D, and again
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
 and their dashes, which stay as many as the screen holds at any zoom, named bodies, labels and the
 order markers are drawn in (far to near), and the renderer: its colours, tone curve, grid, depth
-and size cues (their codes, and a near body's grown splat that holds all of its light), and the
-trails it keeps in space when the camera moves, whether following or not, and its GPU passes and
-the grid as drawn, read back from the GPU
+and size cues (their codes, and a near body's grown splat that holds all of its light), bodies at
+their real size (when a body becomes a disc, its silhouette against points on its outline, where
+lines of sight meet it, what it hides, and markers behind it), and the trails it keeps in space
+when the camera moves, whether following or not, and its GPU passes (discs too: their size,
+light, depths, what they hide and their trails) and the grid as drawn, read back from the GPU
 (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
@@ -225,7 +228,9 @@ bright light, so a galaxy's dense core shows its structure next to its faint tid
 covers the grid: only light fainter than the grid's lines lets them show through.
 
 - **Exposure** is automatic: the white point follows the brightest pixels on screen (the 99.9th
-  percentile of the brightest pixel in each 8×8 block, trails aside), smoothly over 0.4 s. `[`
+  percentile of the brightest pixel in each 8×8 block, trails aside), smoothly over 0.4 s, down
+  to the light of a single body a pixel, or with discs on screen as far down as a disc's surface
+  goes (a planet filling the window from near its surface). `[`
   and `]` make the image darker or brighter by half a stop (EV), and `E` locks the current white
   point, so the brightness stops adapting, for example while two galaxies merge.
 - **Stretch** (`Ctrl`+`Up`/`Down`) lifts faint light, twice as much a step up to x256, while the
@@ -244,8 +249,17 @@ covers the grid: only light fainter than the grid's lines lets them show through
   reference_radius_m`)² as bright, so Jupiter outshines Io: the Solar System's 44 bodies have
   their radii and a reference of 100 km, which the curve's logarithm shows from the Sun down to
   Saturn's small moons (Phobos is 1/80 of a body at the reference radius). Bodies without a radius,
-  such as a disk's particles, count as the reference size. Named bodies' markers cover their
-  light: it shows in their trails and the exposure.
+  such as a disk's particles, count as the reference size.
+- **Real size.** A body with a radius whose disc on screen is wider than its point is drawn at
+  its real size: an evenly lit, opaque disc in its colour, the sphere's exact outline (an ellipse
+  off the view's centre), which hides the bodies, discs and trails behind it, while those in front
+  of it show over it. It carries the body's light, spread over its solid angle, so a body turns
+  into a disc without a jump in its light, and every disc as far away is as bright a pixel:
+  Saturn's disc is about as bright as its rings, and the near side of the rings crosses it while
+  the far side passes behind. A disc that sets the white point keeps its colour rather than
+  turning white. A disc near the eye spreads its light thinly, and a small body's disc is dim next
+  to farther and bigger ones' light (Phobos is a dark silhouette against Mars): the exposure
+  follows a disc alone down. With the eye inside a body, it isn't drawn.
 - **Colour modes** (`V` cycles them):
   - *White*: every body alike.
   - *Groups*: each group of bodies in its own colour, from the config (see `render.groups`
@@ -260,16 +274,16 @@ covers the grid: only light fainter than the grid's lines lets them show through
   Velocities are relative to the followed selection (`F`), or to the whole system's centre of
   mass, and the colours span the speeds of the bodies on screen.
 - **Selected bodies** are shown in red at full brightness in every mode, so that they stand out
-  even among thousands of others.
+  even among thousands of others; a selected disc keeps its colour inside a red rim.
 - **The legend** (`F6`, bottom left) lists the populations, the groups of bodies that aren't
   named, largest first: their colour, size and key. `1`-`9` hide or show one, `Shift`+`1`-`9`
   shows only that one, and `0` shows them all. Hidden bodies can't be hovered or selected. In
   `galaxy-collision`, `3` and `4` hide the faint violet haze of the dark-matter halos.
 - **Trails** are a phosphor: each pixel keeps the brightest light it saw lately, and every trail
   fades evenly from its body to nothing in `trails_fade_time_s`, however bright it is. A trail is
-  as wide as its body and continuous at any speed, and where a body's trail runs over another
-  body's, the newer one is on top. Selected bodies' trails keep the selection colour until they
-  fade.
+  as wide as its body and continuous at any speed (a disc's as wide as the disc), and where a
+  body's trail runs over another body's, the newer one is on top. Selected bodies' trails keep the
+  selection colour until they fade. A disc hides the trails passing behind it.
   Trails freeze while the simulation is paused. When the camera moves (turning, panning, zooming,
   flying, following, `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a
   selection of up to 1,024 bodies, or of every body of a universe of up to 2,048, stay, drawn from
@@ -307,13 +321,14 @@ The 1024 heaviest named bodies are kept.
 
 - Named bodies are drawn above the trails as markers 2 to 12 px wider than the other bodies, by
   mass, in their colour at full brightness (selected ones in red), nearer ones over farther ones:
-  a moon passing in front of its planet covers it, one behind it is hidden. They are labelled with
-  their ids, right of their
-  markers. Heaviest first: a label that would overlap one shown is hidden, and the one shown
-  gets a `+`, like `Earth +` for the Earth and the Moon from afar.
+  a moon passing in front of its planet covers it, one behind it is hidden. A body drawn at its
+  real size keeps its marker until its disc is as wide, and a body behind a disc has neither
+  marker nor label. They are labelled with their ids, right of their
+  markers (or discs). Heaviest first: a label that would overlap one shown is hidden, and the one
+  shown gets a `+`, like `Earth +` for the Earth and the Moon from afar.
 - Hovering over any body shows its id, mass and what it orbits (of several bodies under the
-  cursor, the heaviest); right-clicking it selects it, and right-clicking empty space clears the
-  selection.
+  cursor, the heaviest, but none behind a disc there); hovering anywhere on a disc shows its body.
+  Right-clicking a body selects it, and right-clicking empty space clears the selection.
 - The inspector panel shows a single selected body's position, velocity and orbital elements around
   its attractor, and for several bodies their count, total mass, centre of mass and its velocity.
   Positions and velocities are 3D (x, y, z). The elements include the orbit's orientation against
@@ -470,7 +485,7 @@ Ids that match no body are warned about. For example `{"Sun": {"relativistic": t
 
 | Key            | Meaning                                                                    |
 | -------------- | -------------------------------------------------------------------------- |
-| `radius_m`     | Equatorial radius in metres, the reference radius of the harmonics and the tides; it also makes the body brighter or dimmer (`render.reference_radius_m`) |
+| `radius_m`     | Equatorial radius in metres, the reference radius of the harmonics and the tides; it also makes the body brighter or dimmer (`render.reference_radius_m`) and draws it at its real size near enough |
 | `relativistic` | `true`: the body's field of general relativity, to first post-Newtonian order, acts on every lighter body (with `realism.relativity`) |
 | `zonal`        | The body is oblate: its zonal harmonics `[J2, J3, ...]` up to J8, each below 1 in magnitude, act on every other body (with `realism.oblateness`). Needs `radius_m` and `pole` |
 | `tesseral`     | Its tesseral harmonics, unnormalized `[C, S]` pairs of the orders 1 to n of each degree n from 2 up to 8 (`[[[C21, S21], [C22, S22]], [[C31, S31], ...], ...]`), each below 1 in magnitude, act on every other body in the body's frame, which turns with it (with `realism.tesseral`). Needs `radius_m`, `pole`, `prime_meridian` and `spin_rate_rad_s`. A body that keeps one face to its primary would need its librations, which a uniformly turning frame lacks |

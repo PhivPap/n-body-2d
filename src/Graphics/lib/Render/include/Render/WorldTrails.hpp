@@ -8,6 +8,7 @@
 #include "Camera/Projection.hpp"
 #include "Config/Config.hpp"
 #include "Render/Cue.hpp"
+#include "Render/Disc.hpp"
 #include "SFML/Graphics/VertexArray.hpp"
 #include "SFML/System/Vector3.hpp"
 
@@ -51,16 +52,19 @@ public:
     // newest samples up to now if the phosphor starts anew, and drops what faded. `vertices`: the
     // bodies' highlights.
     void update(const sf::VertexArray& vertices, const Frame& frame);
-    // The frame's trail segments through `projection` (see segments()), cut at its near plane and
-    // clipped to the window grown by `margin_px`, with the cues of `depth` and of the bodies with a
-    // radius (`sized`, by index)
-    void build(const sf::VertexArray& vertices, const Projection& projection,
+    // The frame's trail segments through the projection of `discs` (see segments()), cut at its
+    // near plane and clipped to the window grown by `margin_px`, with the depth codes of `depth`
+    // and the cues of the bodies with a radius (`sized`, by index), which `discs` tells where they
+    // would be drawn at their real size
+    void build(const sf::VertexArray& vertices, const Disc::View& discs,
             sf::Vector2f window_size, float margin_px, Config::Graphics::ColorMode color_mode,
             const Cue::Depth& depth, std::span<const Cue::SizedBody> sized);
     // Lines from where a body was to where it was next, up to the phosphor's last start, newest
-    // first, both ends with the latter's render group, highlight and cue (BodyVertex), and in their
-    // texture coordinates its speed (Speed: x) or its velocity along the line of sight (Doppler:
-    // y), and the line's age (seconds, its newer end's: y, or x in Doppler)
+    // first, both ends with the latter's render group, highlight and size cue (BodyVertex), its
+    // light per pixel where its body would be drawn at its real size then (its disc's: Disc.hpp),
+    // each end with its depth code (the shaders' cue takes the newer end's), and in their texture
+    // coordinates its speed (Speed: x) or its velocity along the line of sight (Doppler: y), and
+    // the line's age (seconds, its newer end's: y, or x in Doppler)
     const sf::VertexArray& segments() const;
     uint64_t sample_count() const;  // kept, in all trails
 
@@ -98,7 +102,7 @@ private:
     size_t sized_for = 0;          // the trails `capacity` was worked out for
     // What build() drew the lines for: as long as it holds, they stay where they are
     struct View {
-        Projection projection;
+        Disc::View discs;
         sf::Vector2f window_size;
         float margin_px;
         Config::Graphics::ColorMode color_mode;
@@ -110,18 +114,18 @@ private:
         bool operator==(const View&) const = default;
     };
     // A sample in camera coordinates, and in the window if it is in front of the near plane, with
-    // its depth cue
+    // its cues' codes
     struct Projected {
         Projection::Vec camera;
         sf::Vector2<double> window;
         bool in_front;
         uint16_t depth;
+        uint8_t size;
     };
     // Every trail's samples up to the phosphor's start, oldest first, from first_projected[trail]
     // on: build()'s, reused
     std::vector<Projected> projected;
     std::vector<size_t> first_projected;
-    std::vector<uint8_t> trail_sizes;  // per trail, its body's size cue
     std::optional<View> drawn;       // what `lines` were drawn for
     sf::VertexArray lines{sf::PrimitiveType::Lines};
     std::vector<double> line_times;  // per line, its newer end's trail time

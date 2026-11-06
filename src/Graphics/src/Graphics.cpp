@@ -96,13 +96,15 @@ struct HeaviestBody {
 };
 
 // Offers `heaviest` the bodies begin..end whose vertices are within `radius` of `point`, of the
-// render groups drawn (`group_visible`)
+// render groups drawn (`group_visible`), that `shown` takes (those not behind a disc there)
+template <typename Shown>
 void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
         const sf::VertexArray& vertices, const double* mass,
-        const std::vector<uint8_t>& group_visible, uint64_t begin, uint64_t end) {
+        const std::vector<uint8_t>& group_visible, uint64_t begin, uint64_t end, Shown shown) {
     for (uint64_t i = begin; i < end; i++) {
         const float distance_squared = (vertices[i].position - point).lengthSquared();
-        if (distance_squared < radius * radius && group_visible[BodyVertex::group(vertices[i])]) {
+        if (distance_squared < radius * radius && group_visible[BodyVertex::group(vertices[i])]
+                && shown(static_cast<uint32_t>(i))) {
             heaviest.offer(static_cast<uint32_t>(i), mass[i], distance_squared);
         }
     }
@@ -110,12 +112,12 @@ void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
 
 // The window positions of `n` bodies through `projection`, of kind K, which stop OFF_SCREEN_PX out
 // along x and y: bodies behind the near plane go there too (NaN, which the clamp from below takes
-// to -OFF_SCREEN_PX). With DEPTH (in perspective), each body's code of `depth` at its distance
-// from the eye too (Cue.hpp). Chunks of HOVER_CHUNK_SIZE bodies with one within
-// sqrt(radius_squared) of `cursor` (none for a negative radius) are passed to `search`. Each chunk
-// is projected one body per lane into arrays, tested against the cursor, then interleaved into
-// the vertices: projected straight into them, GCC builds the interleaved pairs and works out the
-// cursor test apart (at 1M bodies, 0.57 ms against 0.45 orthographic, 0.92 against 0.63 in
+// to -OFF_SCREEN_PX). With DEPTH, each body's code of `depth` too (Cue.hpp): in perspective at its
+// distance from the eye, in orthographic at its depth. Chunks of HOVER_CHUNK_SIZE bodies with one
+// within sqrt(radius_squared) of `cursor` (none for a negative radius) are passed to `search`. Each
+// chunk is projected one body per lane into arrays, tested against the cursor, then interleaved
+// into the vertices: projected straight into them, GCC builds the interleaved pairs and works out
+// the cursor test apart (at 1M bodies, 0.57 ms against 0.45 orthographic, 0.92 against 0.63 in
 // perspective). Clamping, not selecting, what is stored keeps the float conversion out of a
 // branch: a conversion may trap, and the loop wouldn't vectorize. Positions are taken from the
 // projection's origin first only FROM_ORIGIN, where it isn't zero: that costs the pass 5%, and the
@@ -154,8 +156,11 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
                     std::max(-OFF_SCREEN_PX, static_cast<float>(x + axis.x)));
             ys[i] = std::min(OFF_SCREEN_PX,
                     std::max(-OFF_SCREEN_PX, static_cast<float>(y + axis.y)));
-            if constexpr (DEPTH) {
+            if constexpr (DEPTH && K == Projection::Kind::PERSPECTIVE) {
                 codes[i] = Cue::depth_bits(depth.ratio_sq(offset.dot(offset)));
+            }
+            else if constexpr (DEPTH) {
+                codes[i] = Cue::depth_bits(depth.behind_sq(offset.dot(forward)));
             }
         }
         bool near = false;
@@ -293,15 +298,15 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
         if (entry.data.radius_m) {
             const double radius = *entry.data.radius_m;
             body_radii[index] = radius;
-            sized_bodies.push_back({.index = index,
-                    .size_code = Cue::size_code(
-                            Cue::size_log2(radius, graphics_cfg.reference_radius_m)),
-                    .radius_sq = radius * radius});
+            const float size_log2 = Cue::size_log2(radius, graphics_cfg.reference_radius_m);
+            sized_bodies.push_back({.index = index, .size_code = Cue::size_code(size_log2),
+                    .size_log2 = size_log2, .radius_m = radius});
             BodyVertex::set_size(body_vertex_array[index], sized_bodies.back().size_code);
         }
     }
     std::sort(sized_bodies.begin(), sized_bodies.end(),
             [](const Cue::SizedBody& a, const Cue::SizedBody& b) { return a.index < b.index; });
+    sized_looks.assign(sized_bodies.size(), Disc::Look::POINT);
     update_tracked_bodies();
 }
 
@@ -430,43 +435,103 @@ float Graphics::hover_radius() const {
     return std::max(HOVER_RADIUS_PX, body_diameter_pixels / 2.f + HOVER_MARGIN_PX);
 }
 
-// The bodies' window positions and depth cues, and the heaviest body within hover_radius() of the
-// hover cursor (the nearest of equal masses). The vectorized projection also tells whether chunks
-// of bodies have one near the cursor, with a pixel to spare for the rounding of the search's own
-// sums, and only those chunks are searched: a search in the pass would keep it from vectorizing.
-// It works out the depth cue only while it acts, so that it costs nothing otherwise: the
-// renderer's k is 0 then, whatever the vertices hold.
+// What decides which bodies are drawn at their real size: the splats, grown by the depth cue in
+// perspective
+Disc::View Graphics::disc_view(const Projection& projection) const {
+    return {.projection = projection, .target_distance_m = camera.view().distance_m,
+            .depth_cue = projection.kind == Projection::Kind::PERSPECTIVE ? depth_cue : 0.0,
+            .body_diameter_px = static_cast<double>(body_diameter_pixels)};
+}
+
+// The bodies at their real size this frame (Disc.hpp), at most DISCS_MAX of them (the others stay
+// points), and the depth codes the frame takes: in perspective while the depth cue acts or discs
+// show, in orthographic while discs show, measured behind a plane two radii in front of the
+// nearest
+void Graphics::update_discs() {
+    disc_projection = camera.projection();
+    const Disc::View view = disc_view(disc_projection);
+    const sf::Vector2<double> window_size = camera.window_size();
+    discs.clear();
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        const Cue::SizedBody& body = sized_bodies[k];
+        const Projection::Vec centre = disc_projection.to_camera(body_positions_cache[body.index]);
+        sized_looks[k] = Disc::look(view, centre, body.radius_m);
+        if (sized_looks[k] != Disc::Look::DISC
+                || !render_groups.visibility()[render_groups.of_body()[body.index]]) {
+            continue;
+        }
+        if (discs.size() == Constants::Graphics::DISCS_MAX) {
+            sized_looks[k] = Disc::Look::POINT;
+        }
+        else if (auto disc = Disc::make(view, body.index, centre, body.radius_m, window_size)) {
+            discs.push_back(*disc);
+        }
+    }
+    const Camera::View& camera_view = camera.view();
+    if (camera_view.kind == Projection::Kind::PERSPECTIVE) {
+        depth_codes = Cue::depth(camera_view.distance_m, depth_cue > 0.0 || !discs.empty());
+    }
+    else if (!discs.empty()) {
+        double front_m = std::numeric_limits<double>::infinity();
+        for (const Disc::Disc& disc : discs) {
+            front_m = std::min(front_m, disc.centre.z - 2.0 * disc.radius_m);
+        }
+        depth_codes = Cue::orthographic_depth(camera_view.distance_m, front_m);
+    }
+    else {
+        depth_codes = {};
+    }
+}
+
+// The bodies' window positions and depth codes, and the heaviest body within hover_radius() of the
+// hover cursor (the nearest of equal masses), but behind a disc there. The vectorized projection
+// also tells whether chunks of bodies have one near the cursor, with a pixel to spare for the
+// rounding of the search's own sums, and only those chunks are searched: a search in the pass
+// would keep it from vectorizing. It works out the depth codes only while the frame takes them
+// (update_discs()), so that they cost nothing otherwise: the renderer's k is 0 then, and no disc
+// reads them.
 std::optional<uint32_t> Graphics::transform_bodies() {
     using Kind = Projection::Kind;
     if (bodies.n == 0) {
         return std::nullopt;
     }
-    const Projection projection = camera.projection();
-    const Cue::Depth depth = cue_depth();
+    const Projection& projection = disc_projection;
+    const Cue::Depth& depth = depth_codes;
     const float radius = hover_radius();
     const sf::Vector2f cursor = hover_cursor.value_or(sf::Vector2f());
     const float radius_squared = hover_cursor ? (radius + 1.f) * (radius + 1.f) : -1.f;
+    const std::optional<DiscHit> hit = hover_cursor ? disc_at(*hover_cursor) : std::nullopt;
     HeaviestBody heaviest;
     const auto search = [&](uint64_t begin, uint64_t end) {
         find_bodies_near(heaviest, *hover_cursor, radius, body_vertex_array, bodies.mass_data(),
-                render_groups.visibility(), begin, end);
+                render_groups.visibility(), begin, end,
+                [&](uint32_t i) { return !hit || !behind(*hit, i); });
     };
     const sf::Vector3<double>* positions = body_positions_cache.data();
     sf::Vertex* vertices = &body_vertex_array[0];
     const bool from_origin = projection.origin != sf::Vector3<double>();
-    if (depth.active && from_origin) {
+    const bool perspective = projection.kind == Kind::PERSPECTIVE;
+    if (depth.active && perspective && from_origin) {
         project_bodies<Kind::PERSPECTIVE, true, true>(projection, depth, positions, vertices,
                 bodies.n, cursor, radius_squared, search);
     }
-    else if (depth.active) {
+    else if (depth.active && perspective) {
         project_bodies<Kind::PERSPECTIVE, false, true>(projection, depth, positions, vertices,
                 bodies.n, cursor, radius_squared, search);
     }
-    else if (projection.kind == Kind::PERSPECTIVE && from_origin) {
+    else if (depth.active && from_origin) {
+        project_bodies<Kind::ORTHOGRAPHIC, true, true>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
+    }
+    else if (depth.active) {
+        project_bodies<Kind::ORTHOGRAPHIC, false, true>(projection, depth, positions, vertices,
+                bodies.n, cursor, radius_squared, search);
+    }
+    else if (perspective && from_origin) {
         project_bodies<Kind::PERSPECTIVE, true, false>(projection, depth, positions, vertices,
                 bodies.n, cursor, radius_squared, search);
     }
-    else if (projection.kind == Kind::PERSPECTIVE) {
+    else if (perspective) {
         project_bodies<Kind::PERSPECTIVE, false, false>(projection, depth, positions, vertices,
                 bodies.n, cursor, radius_squared, search);
     }
@@ -478,39 +543,96 @@ std::optional<uint32_t> Graphics::transform_bodies() {
         project_bodies<Kind::ORTHOGRAPHIC, false, false>(projection, depth, positions, vertices,
                 bodies.n, cursor, radius_squared, search);
     }
-    if (depth.active) {
-        update_sized_depths(projection);
-    }
+    update_sized_vertices();
     return heaviest.index;
 }
 
-// The depth cue of this frame's view: in perspective only, where the eye is
-Cue::Depth Graphics::cue_depth() const {
-    return camera.view().kind == Projection::Kind::PERSPECTIVE
-                   ? Cue::depth(depth_cue, camera.view().distance_m)
-                   : Cue::Depth{};
-}
-
-// The depth cues of the bodies with a radius, at a distance from the eye of at least their radius,
-// after transform_bodies() gave every body its own
-void Graphics::update_sized_depths(const Projection& projection) {
-    const Cue::Depth depth = cue_depth();
-    for (const Cue::SizedBody& body : sized_bodies) {
-        const Projection::Vec c = projection.to_camera(body_positions_cache[body.index]);
-        BodyVertex::set_depth(body_vertex_array[body.index], Cue::depth_code(body, depth, c.dot(c)));
+// The depth codes of the bodies with a radius, at least their radius away from the eye, after
+// transform_bodies() gave every body its own, and the flag of those drawn as discs or not at all
+// (BodyVertex::DISC), which leaves their points dark
+void Graphics::update_sized_vertices() {
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        const Cue::SizedBody& body = sized_bodies[k];
+        uint16_t code = Cue::DEPTH_NEUTRAL;
+        if (depth_codes.active) {
+            code = depth_codes.code(disc_projection.to_camera(body_positions_cache[body.index]),
+                    body.radius_m);
+        }
+        BodyVertex::set_depth(body_vertex_array[body.index],
+                sized_looks[k] == Disc::Look::POINT ? code : code | BodyVertex::DISC);
     }
 }
 
-// The heaviest body drawn under `point`: of the named bodies whose markers it is on, and
-// `heaviest_near`, the heaviest body within hover_radius()
+std::optional<Graphics::DiscHit> Graphics::disc_at(sf::Vector2f point) const {
+    std::optional<DiscHit> nearest;
+    for (size_t k = 0; k < discs.size(); k++) {
+        const std::optional<double> distance =
+                Disc::hit(discs[k], disc_projection, sf::Vector2<double>(point));
+        if (distance && (!nearest || *distance < nearest->distance)) {
+            nearest = DiscHit{.disc = k, .distance = *distance};
+        }
+    }
+    return nearest;
+}
+
+// Whether a body is farther along the line of sight than where it meets the disc it hit
+bool Graphics::behind(const DiscHit& hit, uint32_t body) const {
+    return body != discs[hit.disc].index
+           && Disc::distance(disc_projection, disc_projection.to_camera(body_positions_cache[body]))
+                      > hit.distance;
+}
+
+// The heaviest body within hover_radius() of a window position, but behind a disc there, as the
+// last frame drew them: every body searched
+std::optional<uint32_t> Graphics::heaviest_near(sf::Vector2f point) const {
+    const std::optional<DiscHit> hit = disc_at(point);
+    HeaviestBody heaviest;
+    find_bodies_near(heaviest, point, hover_radius(), body_vertex_array, bodies.mass_data(),
+            render_groups.visibility(), 0, bodies.n,
+            [&](uint32_t i) { return !hit || !behind(*hit, i); });
+    return heaviest.index;
+}
+
+// The heaviest body drawn under `point`: of the named bodies whose markers it is on (those drawn),
+// of the disc there, and `heaviest_near`, the heaviest body within hover_radius() not behind it.
+// A marker behind the disc there isn't what the window shows.
 std::optional<uint32_t> Graphics::pick_body(sf::Vector2f point,
         std::optional<uint32_t> heaviest_near) const {
-    const std::optional<uint32_t> marker =
+    const std::optional<DiscHit> hit = disc_at(point);
+    std::optional<uint32_t> picked =
             named_bodies.pick(point, body_vertex_array, body_diameter_pixels, scale_named_by_mass);
-    if (heaviest_near && (!marker || bodies.mass(*heaviest_near) > bodies.mass(*marker))) {
-        return heaviest_near;
+    if (picked && hit && behind(*hit, *picked)) {
+        picked = std::nullopt;
     }
-    return marker;
+    for (const std::optional<uint32_t> body :
+            {heaviest_near, hit ? std::optional(discs[hit->disc].index) : std::nullopt}) {
+        if (body && (!picked || bodies.mass(*body) > bodies.mass(*picked))) {
+            picked = body;
+        }
+    }
+    return picked;
+}
+
+// The named bodies hidden behind discs, and how far right of their centres their own discs reach:
+// their markers give way to discs as wide, their labels go right of them, and hidden ones have
+// neither (NamedBodies::set_discs())
+void Graphics::update_named_discs() {
+    const std::vector<uint32_t>& named = named_bodies.indices();
+    named_hidden.assign(named.size(), 0);
+    named_disc_reach.assign(named.size(), 0.f);
+    for (const Disc::Disc& disc : discs) {
+        if (const std::optional<uint32_t> rank = named_bodies.rank(disc.index)) {
+            named_disc_reach[*rank] =
+                    static_cast<float>(disc.hi.x - body_vertex_array[disc.index].position.x);
+        }
+    }
+    for (size_t rank = 0; rank < named.size() && !discs.empty(); rank++) {
+        const Projection::Vec c = disc_projection.to_camera(body_positions_cache[named[rank]]);
+        named_hidden[rank] = std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
+            return disc.index != named[rank] && Disc::hides(disc, disc_projection, c);
+        });
+    }
+    named_bodies.set_discs(named_hidden, named_disc_reach);
 }
 
 // The body under the hover cursor. Its velocity is read now if snapshot_velocities() didn't.
@@ -563,6 +685,7 @@ void Graphics::draw_grid() {
 // Doppler write the bodies' velocities into their vertices, read live like their positions, in a
 // loop of their own so that transform_bodies() stays vectorized. The world trails are sampled
 // every frame and drawn up to the last camera change, clipped beyond the reach of a body's light.
+// The bodies at their real size go with their vertices' colours and velocities.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
@@ -582,10 +705,16 @@ void Graphics::draw_bodies() {
             {.positions = body_positions_cache.data(), .velocities = body_velocities_cache.data(),
                     .reference = reference_velocity(), .frame_time_s = paused ? 0.0 : frame_time_s,
                     .fade_s = trails_fade.count()});
-    const Cue::Depth depth = cue_depth();
-    world_trails.build(body_vertex_array, camera.projection(), sf::Vector2f(camera.window_size()),
+    world_trails.build(body_vertex_array, disc_view(disc_projection),
+            sf::Vector2f(camera.window_size()),
             body_diameter_pixels * Constants::Graphics::CUE_GROWTH_MAX / 2.f + 2.f, color_mode,
-            depth, sized_bodies);
+            depth_codes, sized_bodies);
+    disc_batch.clear();
+    for (const Disc::Disc& disc : discs) {
+        Disc::append(disc_batch, disc, body_vertex_array[disc.index], disc_projection, depth_codes,
+                camera.window_size());
+    }
+    const bool depth_cue_acts = disc_projection.kind == Projection::Kind::PERSPECTIVE;
     renderer.draw(window, body_vertex_array,
             {.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
                     .trails_fade_s = trails_fade.count(), .paused = paused,
@@ -593,8 +722,9 @@ void Graphics::draw_bodies() {
                     .exposure_ev = exposure_ev, .locked_white = locked_white,
                     .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
                             static_cast<float>(stretch_steps)),
-                    .bloom = bloom, .depth_cue = depth.active ? static_cast<float>(depth_cue) : 0.f},
-            world_trails.segments());
+                    .bloom = bloom,
+                    .depth_cue = depth_cue_acts ? static_cast<float>(depth_cue) : 0.f},
+            world_trails.segments(), disc_batch);
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
@@ -884,19 +1014,31 @@ void Graphics::draw_selection_overlay() {
     }
 }
 
+// Around the hovered body's marker, or its splat, or its disc (its silhouette's bounds' circle)
 void Graphics::draw_hover_ring() {
     if (!hovered_body) {
         return;
     }
     const uint32_t index = *hovered_body;
-    const float diameter = named_bodies.rank(index)
-                                   ? named_bodies.marker_diameter(index, body_diameter_pixels,
-                                             scale_named_by_mass)
-                                   : body_diameter_pixels;
+    const auto disc = std::find_if(discs.begin(), discs.end(),
+            [index](const Disc::Disc& disc) { return disc.index == index; });
+    sf::Vector2f centre = body_vertex_array[index].position;
+    float diameter = named_bodies.rank(index)
+                             ? named_bodies.marker_diameter(index, body_diameter_pixels,
+                                       scale_named_by_mass)
+                             : body_diameter_pixels;
+    if (disc != discs.end()) {
+        const sf::Vector2<double> half = 0.5 * (disc->hi - disc->lo);
+        if (!std::isfinite(half.x + half.y)) {
+            return;  // it reaches the eye's plane: no ring would go round it
+        }
+        centre = sf::Vector2f(0.5 * (disc->lo + disc->hi));
+        diameter = std::max(diameter, 2.f * static_cast<float>(std::max(half.x, half.y)));
+    }
     const float radius = diameter / 2.f + Constants::Graphics::HOVER_MARGIN_PX;
     sf::CircleShape ring(radius);
     ring.setOrigin({radius, radius});
-    ring.setPosition(body_vertex_array[index].position);
+    ring.setPosition(centre);
     ring.setFillColor(sf::Color::Transparent);
     ring.setOutlineColor(Constants::Graphics::HOVER_COLOR);
     ring.setOutlineThickness(1.5f);
@@ -1088,10 +1230,7 @@ void Graphics::release_select(sf::Vector2i position) {
     if (click) {
         // What the window shows under the press, which may not have been hovered: the last frame's
         // vertices, searched once
-        HeaviestBody heaviest;
-        find_bodies_near(heaviest, sf::Vector2f(press), hover_radius(), body_vertex_array,
-                bodies.mass_data(), render_groups.visibility(), 0, bodies.n);
-        clicked = pick_body(sf::Vector2f(press), heaviest.index);
+        clicked = pick_body(sf::Vector2f(press), heaviest_near(sf::Vector2f(press)));
     }
     if (clicked) {
         selector.select_body(*clicked);
@@ -1441,7 +1580,10 @@ void Graphics::draw_frame() {
     }
     snapshot_velocities();
     update_selection_tracking();
-    update_hover(transform_bodies());
+    update_discs();
+    const std::optional<uint32_t> heaviest_near_cursor = transform_bodies();
+    update_named_discs();
+    update_hover(heaviest_near_cursor);
     update_selection_orbit();
     if (inspector_update_pending) {
         update_inspector_panel();
