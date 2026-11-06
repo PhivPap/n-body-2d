@@ -147,6 +147,7 @@ Config::Config(const fs::path& path, const RealismOverrides& realism) {
                 .named_bodies_scale_by_mass = j_named_bodies.at("scale_by_mass"),
                 .trails_fade = std::chrono::duration<double>(j_graphics.at("trails_fade_time_s")
                         .get<double>()),
+                .trails_frame_str = j_graphics.at("trails_frame"),
                 .color_mode_str = j_render.at("color_mode"),
                 .exposure_ev = j_render.at("exposure_ev"),
                 .bloom = j_render.at("bloom"),
@@ -825,6 +826,7 @@ std::string Config::Graphics::to_string() const {
     show_labels:         {}
     scale_by_mass:       {}
     trails_fade_time_s:  {}
+    trails_frame:        `{}`
     color_mode:          `{}`
     exposure_ev:         {}
     bloom:               {}
@@ -836,7 +838,30 @@ std::string Config::Graphics::to_string() const {
             show_action_log_panel, show_inspector_panel, show_legend_panel, panel_update_hz,
             selection_show, selection_show_center_of_mass, follow_selected, selection_show_orbit,
             named_bodies_show_labels, named_bodies_scale_by_mass, trails_fade.count(),
-            color_mode_str, exposure_ev, bloom, group_styles.size());
+            trails_frame_str, color_mode_str, exposure_ev, bloom, group_styles.size());
+}
+
+std::string_view Config::Graphics::trails_frame_to_string(TrailsFrame trails_frame) {
+    switch (trails_frame) {
+    case TrailsFrame::WORLD:
+        return "World";
+    case TrailsFrame::FOLLOWED:
+        return "Followed";
+    }
+    assert(false);
+    return {};
+}
+
+bool Config::Graphics::parse_trails_frame() {
+    const auto trails_frame_str_lower = to_lower(trails_frame_str);
+    for (const TrailsFrame frame : {TrailsFrame::WORLD, TrailsFrame::FOLLOWED}) {
+        if (trails_frame_str_lower == to_lower(trails_frame_to_string(frame))) {
+            trails_frame = frame;
+            trails_frame_str = trails_frame_to_string(frame);
+            return true;
+        }
+    }
+    return false;
 }
 
 std::string_view Config::Graphics::color_mode_to_string(ColorMode color_mode) {
@@ -940,6 +965,12 @@ bool Config::Graphics::validate() {
     if (trails_fade.count() < 0) {
         ok = false;
         Log::error("Config::Graphics::trails_fade_time_s (={}) must be >= 0", trails_fade.count());
+    }
+    if (!parse_trails_frame()) {
+        ok = false;
+        Log::error("Config::Graphics::trails_frame `{}` is not one of `{}`, `{}`", trails_frame_str,
+                trails_frame_to_string(TrailsFrame::WORLD),
+                trails_frame_to_string(TrailsFrame::FOLLOWED));
     }
     if (!parse_color_mode()) {
         ok = false;

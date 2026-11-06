@@ -167,7 +167,8 @@ void Controller::handle_events(sf::RenderWindow& window) {
                 graphics.toggle_selection_show_center_of_mass();
                 break;
             case sf::Keyboard::Scan::F:
-                graphics.toggle_follow_selected();
+                key_pressed->shift ? graphics.toggle_trails_frame()
+                                   : graphics.toggle_follow_selected();
                 break;
             case sf::Keyboard::Scan::C:
                 key_pressed->shift ? graphics.frame_selection()

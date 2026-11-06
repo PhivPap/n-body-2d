@@ -55,6 +55,7 @@
             "scale_by_mass": true
         },
         "trails_fade_time_s": 3,
+        "trails_frame": "World",
         "render": {
             "color_mode": "Groups",
             "exposure_ev": 0.0,
@@ -194,7 +195,7 @@
         "expected_iterations_per_s": 1310000.0,
         "simulated_seconds_per_second": 12500000.0,
         "tips": [
-            "Right-drag around a planet to select it with its moons, press F to follow it and C to centre it, then zoom in with the mouse wheel.",
+            "Right-drag around a planet to select it with its moons, press F to follow it and C to centre it, then zoom in with the mouse wheel; Shift+F shows the moons' loops around it.",
             "Slow time down (Left arrow) to watch the moons; the speed-up limit (timestep_max_s) is set by Phobos.",
             "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; left-drag turns the view, T looks down on the ecliptic."
         ],

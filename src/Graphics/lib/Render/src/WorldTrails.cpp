@@ -29,10 +29,18 @@ void WorldTrails::shift(sf::Vector3<double> delta) {
     origin += delta;
 }
 
+void WorldTrails::clear() {
+    trails.clear();
+    tracking_changed = true;
+    origin = {};
+    drawn = std::nullopt;
+    lines.clear();
+    line_times.clear();
+}
+
 void WorldTrails::update(const sf::VertexArray& vertices, const Frame& frame) {
     if (!(frame.fade_s > 0.0)) {  // trails off: they start anew, as the phosphor does
-        trails.clear();
-        tracking_changed = true;
+        clear();
         restarting = false;
         fade_s = 0.0;
         return;
@@ -44,22 +52,35 @@ void WorldTrails::update(const sf::VertexArray& vertices, const Frame& frame) {
         fade_s = frame.fade_s;
         resize_rings();
     }
-    if (changed || restarting || clock_s - last_tick_s >= interval_s) {
+    const auto sample_now = [&](uint32_t body) {
+        return Sample{.position = frame.positions[body] - origin,
+                .velocity = frame.velocities[body] - frame.reference, .time_s = clock_s,
+                .highlighted = BodyVertex::highlighted(vertices[body])};
+    };
+    if (changed || clock_s - last_tick_s >= interval_s) {
         tick++;
         last_tick_s = clock_s;
         for (Trail& trail : trails) {
             if (trail.tracked || trail.stopping) {
-                const uint32_t body = trail.body;
                 const auto size = static_cast<uint32_t>(trail.ring.size());
                 trail.newest = trail.count == 0 || trail.newest + 1 == size ? 0 : trail.newest + 1;
-                trail.ring[trail.newest] = {.position = frame.positions[body] - origin,
-                        .velocity = frame.velocities[body] - frame.reference, .time_s = clock_s,
-                        .highlighted = BodyVertex::highlighted(vertices[body])};
+                trail.ring[trail.newest] = sample_now(trail.body);
                 trail.count = std::min(trail.count + 1, size);
                 trail.newest_tick = tick;
                 trail.stopping = false;
             }
         }
+    }
+    else if (restarting) {
+        // The phosphor starts anew before a sample is due: the newest samples move up to now, so
+        // that the trails meet it there and still span the fade time while the camera moves every
+        // frame, at any frame rate and while paused
+        for (Trail& trail : trails) {
+            if (trail.tracked && trail.count > 0) {
+                trail.ring[trail.newest] = sample_now(trail.body);
+            }
+        }
+        drawn = std::nullopt;
     }
     if (restarting) {
         restart_tick = tick;

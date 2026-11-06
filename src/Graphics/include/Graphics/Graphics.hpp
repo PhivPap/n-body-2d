@@ -77,6 +77,8 @@ public:
     void toggle_selection_show();
     void toggle_selection_show_center_of_mass();
     void toggle_follow_selected();
+    // Trails fixed in space, or moving with the followed selection
+    void toggle_trails_frame();
     void toggle_selection_orbit();
     void toggle_named_orbits();
     void toggle_labels();
@@ -134,6 +136,7 @@ private:
     bool show_named_orbits = false;  // not in the config
     bool scale_named_by_mass = graphics_cfg.named_bodies_scale_by_mass;
     std::chrono::duration<double> trails_fade = graphics_cfg.trails_fade;
+    Config::Graphics::TrailsFrame trails_frame = graphics_cfg.trails_frame;
     Config::Graphics::ColorMode color_mode = graphics_cfg.color_mode;
     double exposure_ev = graphics_cfg.exposure_ev;
     std::optional<float> locked_white{};  // bodies/px, while the exposure is locked
@@ -169,7 +172,7 @@ private:
     NamedBodies named_bodies{bodies, id_groups};
     RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
     std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
-    WorldTrails world_trails;  // the named bodies', and a small selection's
+    WorldTrails world_trails;  // the tracked bodies', see update_tracked_bodies()
     // The bodies with world trails, see update_tracked_bodies(), and those that had them before
     // its last call, whose trails may take a last sample at the next frame
     std::vector<uint32_t> tracked_bodies, previously_tracked;

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <numeric>
 #include <random>
 #include <string>
@@ -639,7 +640,7 @@ void test_world_trails() {
     // Then it shows up to that frame, newest first and continuous, for the fade time
     trails.restart();
     positions[1] = {151.0, 0.0, 0.0};
-    lines = frame(0.001, 1.0);
+    lines = frame(0.01, 1.0);
     bool ordered = true, continuous = true;
     for (size_t k = 1; k < lines.size(); k++) {
         ordered &= lines[k].age >= lines[k - 1].age;
@@ -758,6 +759,35 @@ void test_world_trails() {
                 .reference = {}, .frame_time_s = 0.001, .fade_s = 1.0});
     }
     CHECK(fast.sample_count() >= 20 && fast.sample_count() <= 26);
+    // The camera moving every frame of 1 ms, the phosphor starting anew each time: the newest
+    // sample moves up to the body, and the trail still spans the fade time; paused, as many
+    // restarts keep it as it was
+    WorldTrails turning;
+    turning.track({3});
+    const auto turned = [&](double frame_time_s) {
+        turning.restart();
+        turning.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
+                .reference = {}, .frame_time_s = frame_time_s, .fade_s = 1.0});
+        turning.build(vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS);
+        return world_lines(turning, ColorMode::GROUPS);
+    };
+    for (int k = 0; k <= 1500; k++) {
+        positions[3] = {0.1 * k, 50.0, 0.0};
+        lines = turned(0.001);
+    }
+    CHECK(near_point(lines.front().to, {550.f, 250.f}) && lines.front().age == 0.f
+            && max_age(lines) > 0.99f && max_age(lines) < 1.f
+            && turning.sample_count() <= 1.0 / 0.004 + 2);
+    std::vector<WorldLine> still_paused;
+    for (int k = 0; k < 1000; k++) {
+        still_paused = turned(0.0);
+    }
+    bool kept_paused = still_paused.size() == lines.size();
+    for (size_t k = 0; kept_paused && k < lines.size(); k++) {
+        kept_paused = still_paused[k].from == lines[k].from && still_paused[k].to == lines[k].to
+                      && still_paused[k].age == lines[k].age;
+    }
+    CHECK(kept_paused);
 
     // 600 trails of 30 s: WORLD_TRAIL_SAMPLES_MAX samples in all, far enough apart to span it
     const uint32_t many = 600;
@@ -781,6 +811,110 @@ void test_world_trails() {
     crowded.build(many_vertices, top_view(Kind::ORTHOGRAPHIC), window, margin, ColorMode::GROUPS);
     const float oldest = max_age(world_lines(crowded, ColorMode::GROUPS));
     CHECK(crowded.sample_count() <= WORLD_TRAIL_SAMPLES_MAX && oldest > 29.f && oldest < 30.f);
+}
+
+// World trails while the view follows body 0, which moves 1 m a frame along x, with body 1 10 m
+// above it rising 0.5 m a frame. Fixed in space, they start anew every frame the view moves and
+// show the paths through space up to the bodies, continuous; in the followed selection's frame
+// they move with the view (shift()), showing body 1's motion around body 0 and none of body 0's.
+// clear() forgets every trail at once, and every shift: then the samples are the positions
+// themselves, and a trail 1.5e11 m out, seen from an ulp away, ends on its body to the bit.
+void test_world_trails_following() {
+    using Kind = Projection::Kind;
+    const sf::Vector2f window(800.f, 600.f);
+    const float margin = 3.f;
+    std::vector<Vector> positions(2), velocities(2);
+    sf::VertexArray vertices(sf::PrimitiveType::Points, 2);
+    BodyVertex::set_group(vertices[0], 0);
+    BodyVertex::set_group(vertices[1], 1);
+    const auto place = [&](int k) {
+        positions[0] = {1.0 * k, 0.0, 0.0};
+        positions[1] = {1.0 * k, 10.0 + 0.5 * k, 0.0};
+    };
+    const auto frame = [&](WorldTrails& trails, const Projection& projection) {
+        trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
+                .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
+        trails.build(vertices, projection, window, margin, ColorMode::GROUPS);
+        return world_lines(trails, ColorMode::GROUPS);
+    };
+    // A body's lines, newest first: continuous, from `tail` to `head`
+    const auto trail_of = [](const std::vector<WorldLine>& lines, uint8_t group) {
+        std::vector<WorldLine> of_body;
+        std::copy_if(lines.begin(), lines.end(), std::back_inserter(of_body),
+                [group](const WorldLine& line) { return line.group == group; });
+        return of_body;
+    };
+    const auto runs = [](const std::vector<WorldLine>& lines, sf::Vector2f tail, sf::Vector2f head,
+                              size_t count) {
+        bool continuous = lines.size() == count;
+        for (size_t k = 1; continuous && k < lines.size(); k++) {
+            continuous = lines[k].to == lines[k - 1].from;
+        }
+        return continuous && near_point(lines.front().to, head)
+               && near_point(lines.back().from, tail);
+    };
+
+    // Fixed in space: the camera's target on body 0, the trails starting anew every frame
+    WorldTrails in_space;
+    in_space.track({0, 1});
+    std::vector<WorldLine> lines;
+    for (int k = 0; k <= 50; k++) {
+        place(k);
+        in_space.restart();
+        lines = frame(in_space, top_view(Kind::ORTHOGRAPHIC, positions[0]));
+    }
+    CHECK(runs(trail_of(lines, 0), {350.f, 300.f}, {400.f, 300.f}, 50));
+    CHECK(runs(trail_of(lines, 1), {350.f, 290.f}, {400.f, 265.f}, 50));
+
+    // In the followed frame: moved with the view, shown once the phosphor starts anew
+    WorldTrails followed;
+    followed.track({0, 1});
+    for (int k = 0; k <= 50; k++) {
+        place(k);
+        if (k > 0) {
+            followed.shift({1.0, 0.0, 0.0});
+        }
+        if (k == 50) {
+            followed.restart();
+        }
+        lines = frame(followed, top_view(Kind::ORTHOGRAPHIC, positions[0]));
+        if (k == 49) {
+            CHECK(lines.empty());
+        }
+    }
+    CHECK(trail_of(lines, 0).empty());
+    CHECK(runs(trail_of(lines, 1), {400.f, 290.f}, {400.f, 265.f}, 50));
+
+    // Cleared: no line left, the tracked bodies start anew
+    followed.clear();
+    CHECK(followed.segments().getVertexCount() == 0);
+    place(51);
+    followed.restart();
+    CHECK(frame(followed, top_view(Kind::ORTHOGRAPHIC, positions[0])).empty()
+            && followed.sample_count() == 2);
+
+    // 1.5e11 m out, moving an ulp (2^-15 m) a frame, seen 10 px an ulp from a camera whose
+    // positions are taken from its target on the body: after a long follow in the followed frame
+    // (samples 3.5e11 m from its origin, of twice the ulp), cleared
+    WorldTrails far;
+    far.track({0});
+    far.shift({-2e11, 0.0, 0.0});
+    far.clear();
+    const double ulp = std::ldexp(1.0, -15);
+    for (int k = 0; k <= 20; k++) {
+        positions[0] = {1.5e11 + k * ulp, 0.0, 0.0};
+        far.restart();
+        Projection projection = top_view(Kind::ORTHOGRAPHIC);
+        projection.origin = positions[0];
+        projection.scale = projection.reference_scale = 10.0 / ulp;
+        lines = frame(far, projection);
+    }
+    CHECK(runs(trail_of(lines, 0), {200.f, 300.f}, {400.f, 300.f}, 20));
+    bool even = true;
+    for (size_t k = 0; k < lines.size(); k++) {
+        even &= lines[k].to == sf::Vector2f(400.f - 10.f * k, 300.f);
+    }
+    CHECK(even);
 }
 
 void test_white_from_histogram() {
@@ -842,6 +976,7 @@ int main() {
     test_visibility();
     test_trail_segments();
     test_world_trails();
+    test_world_trails_following();
     test_write_velocities();
     test_velocity_quantile();
     test_grid_math();

@@ -14,6 +14,7 @@
 using json = nlohmann::json;
 using SimType = Config::Simulation::SimType;
 using ColorMode = Config::Graphics::ColorMode;
+using TrailsFrame = Config::Graphics::TrailsFrame;
 using Projection = Config::Graphics::Camera::Projection;
 
 
@@ -57,6 +58,7 @@ json valid_config() {
                     "show_orbit": true},
             "named_bodies": {"show_labels": true, "scale_by_mass": false},
             "trails_fade_time_s": 3,
+            "trails_frame": "World",
             "render": {
                 "color_mode": "Groups",
                 "exposure_ev": 0.5,
@@ -129,6 +131,8 @@ void test_valid(const fs::path& dir) {
     CHECK(cfg.graphics.named_bodies_show_labels);
     CHECK(!cfg.graphics.named_bodies_scale_by_mass);
     CHECK(cfg.graphics.trails_fade.count() == 3.0);
+    CHECK(cfg.graphics.trails_frame == TrailsFrame::WORLD
+            && cfg.graphics.trails_frame_str == "World");
     CHECK(cfg.graphics.show_legend_panel);
     CHECK(cfg.graphics.color_mode == ColorMode::GROUPS && cfg.graphics.color_mode_str == "Groups");
     CHECK(cfg.graphics.exposure_ev == 0.5);
@@ -401,6 +405,14 @@ void test_color_mode_case(const fs::path& dir) {
             == ColorMode::DENSITY);
 }
 
+void test_trails_frame_case(const fs::path& dir) {
+    const Config cfg = parse(dir, with("/Graphics/trails_frame", "fOLLOWED"));
+    CHECK(cfg.graphics.trails_frame == TrailsFrame::FOLLOWED
+            && cfg.graphics.trails_frame_str == "Followed");
+    CHECK(parse(dir, with("/Graphics/trails_frame", "world")).graphics.trails_frame
+            == TrailsFrame::WORLD);
+}
+
 void test_projection_case(const fs::path& dir) {
     const Config cfg = parse(dir, with("/Graphics/camera/projection", "oRTHOGRAPHIC"));
     CHECK(cfg.graphics.camera.projection == Projection::ORTHOGRAPHIC);
@@ -471,6 +483,8 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups", json::array())));
     CHECK_THROWS(parse(dir, without("/Graphics/render/groups/G1-d/brightness")));
     CHECK_THROWS(parse(dir, with("/Graphics/render/color_mode", "Rainbow")));
+    CHECK_THROWS(parse(dir, without("/Graphics/trails_frame")));
+    CHECK_THROWS(parse(dir, with("/Graphics/trails_frame", "Screen")));
     for (const char* color : {"#12345", "red", "#gg0000", "12345678", "#1234567", "#-12345"}) {
         CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/color", color)));
     }
@@ -600,6 +614,7 @@ int main() {
     test_realism(dir.path);
     test_realism_overrides(dir.path);
     test_color_mode_case(dir.path);
+    test_trails_frame_case(dir.path);
     test_projection_case(dir.path);
     test_camera_limits(dir.path);
     test_invalid(dir.path);

@@ -2176,7 +2176,8 @@ def solar_system(rng, scale):
             show_period=orbital_period(G * M_SUN, a_jup), show_seconds=30, pairs=pairs,
             trails=3, check_time=2 * orbital_period(G * M_SUN, a_jup),
             tips=["Right-drag around a planet to select it with its moons, press F to follow it "
-                    "and C to centre it, then zoom in with the mouse wheel.",
+                    "and C to centre it, then zoom in with the mouse wheel; Shift+F shows the "
+                    "moons' loops around it.",
                     "Slow time down (Left arrow) to watch the moons; the speed-up limit "
                     "(timestep_max_s) is set by Phobos.",
                     "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
@@ -2295,7 +2296,7 @@ def solar_system_1976(rng, scale):
                     "states of 2026-10-23, and the moons after a year with those of 1977; "
                     "output.bodies.json has the poles that precessed.",
                     "Right-drag around a planet to select it with its moons, F to follow it, C to "
-                    "centre it, then zoom in."],
+                    "centre it, then zoom in; Shift+F shows the moons' loops around it."],
             styles=PLANET_STYLES, body_data=solar_system_data(EPOCH_1976),
             realism=SOLAR_SYSTEM_1976_REALISM,
             realism_options=SOLAR_SYSTEM_1976_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
@@ -3667,6 +3668,7 @@ def make_config(name, sc, p, csv_path):
                     "show_orbit": True},
             "named_bodies": {"show_labels": True, "scale_by_mass": True},
             "trails_fade_time_s": sc.trails,
+            "trails_frame": "World",  # fixed in space, or "Followed": with the followed selection
             "render": {"color_mode": sc.color_mode, "exposure_ev": 0.0, "bloom": True,
                     "groups": sc.styles},
         },

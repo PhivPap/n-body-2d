@@ -18,19 +18,21 @@ struct Command {
 
 constexpr Command COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"}, {"G", "Grid"},
         {"S", "Selection highlight"}, {"D", "Selection centre of mass"},
-        {"F", "Follow the selection"}, {"C / Shift + C", "Centre / frame the selection"},
-        {"Tab", "Flight"}, {"P / R / T", "Projection / reset / top view"},
-        {"O / A", "Selection / named orbits"}, {"L / M", "Labels / mass sizes"},
-        {"F1 – F6", "Panels"}, {"Left / Right", "Timestep − / +"},
-        {"Up / Down", "Body size + / −"}, {"Ctrl + Left / Right", "Trails − / +"},
-        {"Scroll", "Zoom", true}, {"Left-drag", "Turn", true},
-        {"Shift / middle-drag", "Pan", true}, {"Right-click (drag)", "Select body (bodies)", true}};
+        {"F / Shift + F", "Follow / trails' frame"},
+        {"C / Shift + C", "Centre / frame the selection"}, {"Tab", "Flight"},
+        {"P / R / T", "Projection / reset / top view"}, {"O / A", "Selection / named orbits"},
+        {"L / M", "Labels / mass sizes"}, {"F1 – F6", "Panels"},
+        {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size + / −"},
+        {"Ctrl + Left / Right", "Trails − / +"}, {"Scroll", "Zoom", true},
+        {"Left-drag", "Turn", true}, {"Shift / middle-drag", "Pan", true},
+        {"Right-click (drag)", "Select body (bodies)", true}};
 
 // In flight, as many rows: W, A, S, D, Q and E fly, Shift speeds up and left-drag looks around
 constexpr Command FLIGHT_COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"},
         {"Tab", "Leave flight"}, {"W / S", "Forward / back (Shift: faster)"},
         {"A / D / Q / E", "Left / right / down / up"}, {"G", "Grid"},
-        {"F", "Follow the selection"}, {"C / Shift + C", "Centre / frame the selection"},
+        {"F / Shift + F", "Follow / trails' frame"},
+        {"C / Shift + C", "Centre / frame the selection"},
         {"P / R / T", "Projection / reset / top view"}, {"O", "Selection orbit"},
         {"L / M", "Labels / mass sizes"}, {"F1 – F6", "Panels"},
         {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size + / −"},

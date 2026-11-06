@@ -363,13 +363,20 @@ void Graphics::snapshot_velocities() {
     previously_tracked.clear();
 }
 
-// World trails for the named bodies, and for the selected ones if there are at most
-// WORLD_TRAILS_SELECTION_MAX of them
+// World trails for every body of a universe of at most WORLD_TRAILS_ALL_MAX bodies, else for the
+// named bodies, and for the selected ones if there are at most WORLD_TRAILS_SELECTION_MAX of them
 void Graphics::update_tracked_bodies() {
+    using namespace Constants::Graphics;
     previously_tracked.insert(previously_tracked.end(), tracked_bodies.begin(),
             tracked_bodies.end());
+    if (bodies.n <= WORLD_TRAILS_ALL_MAX) {
+        tracked_bodies.resize(bodies.n);
+        std::iota(tracked_bodies.begin(), tracked_bodies.end(), 0u);
+        world_trails.track(tracked_bodies);
+        return;
+    }
     tracked_bodies = named_bodies.indices();
-    if (selector.num_selected() <= Constants::Graphics::WORLD_TRAILS_SELECTION_MAX) {
+    if (selector.num_selected() <= WORLD_TRAILS_SELECTION_MAX) {
         for (const uint32_t index : selector.selected()) {
             if (!named_bodies.rank(index)) {
                 tracked_bodies.push_back(index);
@@ -658,14 +665,17 @@ void Graphics::update_selection_tracking() {
 
     const auto new_selection_stats = selector.compute_stats();
 
-    // The camera's target moves with the centre of mass, and the trails with it (the phosphor's
-    // stay on screen): they show motion relative to it. The camera's moves add up exactly
-    // (Camera::move_target()), so that it keeps its offset from the centre of mass. A go-to
+    // The camera's target moves with the centre of mass. The camera's moves add up exactly
+    // (Camera::move_target()), so that it keeps its offset from the centre of mass. With the
+    // trails fixed in space, they start anew every frame the camera moves, and the world trails
+    // show the tracked bodies' paths through space; in the followed selection's frame, the
+    // trails move with it (the phosphor's stay on screen) and show motion relative to it. A go-to
     // places the camera relative to the centre of mass itself, every frame.
     if (cached_selection_stats) {
         const sf::Vector3<double> moved =
                 new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass;
-        if (follow_selected) {
+        const bool in_space = trails_frame == Config::Graphics::TrailsFrame::WORLD;
+        if (follow_selected && !in_space) {
             world_trails.shift(moved);
         }
         if (go_to) {
@@ -676,6 +686,9 @@ void Graphics::update_selection_tracking() {
         }
         else if (follow_selected) {
             camera.move_target(moved);
+            if (in_space && moved != sf::Vector3<double>()) {
+                reset_trails();
+            }
         }
     }
 
@@ -890,10 +903,10 @@ void Graphics::update_camera_panel() {
     data.window_px = sf::Vector2<uint32_t>(camera.window_size());
 }
 
-// Trails start anew after the camera changes, but for following the selection: they are drawn on
-// screen, where every body would draw a segment across the jump. The world trails then stand in
-// for the tracked bodies' trails up to this frame. A resize re-creates the renderer's buffers, with
-// raw GL.
+// Trails start anew after the camera changes, but for following the selection in its frame: they
+// are drawn on screen, where every body would draw a segment across the jump. The world trails then
+// stand in for the tracked bodies' trails up to this frame. A resize re-creates the renderer's
+// buffers, with raw GL.
 void Graphics::reset_trails(bool resize) {
     world_trails.restart();
     if (resize) {
@@ -1101,6 +1114,19 @@ void Graphics::toggle_follow_selected() {
     follow_selected = !follow_selected;
     config_panel.data().selection_follow_center_of_mass = follow_selected;
     action_log.log(fmt::format("Selection follow: {}", follow_selected ? "Enabled" : "Disabled"));
+}
+
+// While the view follows the selection, the trails drawn in one frame are wrong in the other:
+// they all start anew
+void Graphics::toggle_trails_frame() {
+    using TrailsFrame = Config::Graphics::TrailsFrame;
+    trails_frame = trails_frame == TrailsFrame::WORLD ? TrailsFrame::FOLLOWED : TrailsFrame::WORLD;
+    if (follow_selected && selector.has_selection()) {
+        world_trails.clear();
+        reset_trails();
+    }
+    action_log.log(fmt::format("Trails: {}",
+            trails_frame == TrailsFrame::WORLD ? "fixed in space" : "with the followed selection"));
 }
 
 void Graphics::toggle_selection_orbit() {

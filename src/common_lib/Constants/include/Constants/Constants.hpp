@@ -203,10 +203,12 @@ constexpr float SEGMENT_GUARD_PX = 1e5f;
 // in bends, keeps its brightest light
 constexpr float TRAIL_TAKEOVER_MIN = 0.5f;
 constexpr float TRAIL_HUE_TOLERANCE = 0.05f;
-// World trails, which survive the camera's moves: the named bodies' and those of a selection of at
-// most WORLD_TRAILS_SELECTION_MAX bodies. Their positions are kept at least
+// World trails, which survive the camera's moves: every body's in a universe of at most
+// WORLD_TRAILS_ALL_MAX bodies, else the named bodies' and those of a selection of at most
+// WORLD_TRAILS_SELECTION_MAX bodies. Their positions are kept at least
 // WORLD_TRAIL_SAMPLE_INTERVAL of trail time apart, WORLD_TRAIL_SAMPLES_MAX of them in all at most
 // (further apart where more would be needed)
+constexpr uint32_t WORLD_TRAILS_ALL_MAX = 2048;
 constexpr uint32_t WORLD_TRAILS_SELECTION_MAX = 1024;
 constexpr auto WORLD_TRAIL_SAMPLE_INTERVAL = std::chrono::milliseconds(4);
 constexpr uint32_t WORLD_TRAIL_SAMPLES_MAX = 1 << 18;
@@ -310,7 +312,8 @@ static_assert(SEGMENT_MAX_PX < SEGMENT_GUARD_PX);
 static_assert(TRAIL_TAKEOVER_MIN > 0 && TRAIL_TAKEOVER_MIN <= 1 && TRAIL_HUE_TOLERANCE > 0);
 static_assert(WORLD_TRAIL_SAMPLE_INTERVAL.count() > 0);
 // Every trail keeps at least its newest sample, the one before and one that faded
-static_assert(WORLD_TRAIL_SAMPLES_MAX >= 3 * (NAMED_BODIES_MAX + WORLD_TRAILS_SELECTION_MAX));
+static_assert(WORLD_TRAIL_SAMPLES_MAX >= 3 * (NAMED_BODIES_MAX + WORLD_TRAILS_SELECTION_MAX)
+              && WORLD_TRAIL_SAMPLES_MAX >= 3 * WORLD_TRAILS_ALL_MAX);
 static_assert(VELOCITY_SCALE_QUANTILE > 0 && VELOCITY_SCALE_QUANTILE < 1);
 static_assert(VELOCITY_SCALE_MIN_SAMPLES >= 1);
 static_assert(VELOCITY_SCALE_MIN_SAMPLES <= VELOCITY_SCALE_SAMPLES);

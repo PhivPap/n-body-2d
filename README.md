@@ -21,7 +21,8 @@ bodies, and speed time up or slow it down.
 - **Long-exposure rendering:** bodies add up as light in floating-point buffers, tone mapped
   with an automatic exposure, so a galaxy's dense core and its faint tidal tails show together.
   Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
-  and watch continuous fading trails, which named bodies keep when the camera moves.
+  and watch continuous fading trails, fixed in space or moving with the followed selection,
+  which named bodies keep when the camera moves.
 - Box or click selection with a centre-of-mass marker, and a follow mode.
 - Named bodies (planets, moons, stars, black holes) are labelled and drawn by mass. Hover any body
   for its name, mass and orbit; the inspector panel shows the selection, and a single body's
@@ -81,7 +82,7 @@ place, following a planet without drifting and staying exact a hair's breadth fr
 looking around and gliding to the selection), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
 and their dashes, which stay as many as the screen holds at any zoom, named bodies and labels, and the renderer: its colours, tone curve, grid and the trails it keeps in
-space when the camera moves, and its GPU passes and the grid as drawn, read back from the GPU
+space when the camera moves, whether following or not, and its GPU passes and the grid as drawn, read back from the GPU
 (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
@@ -123,7 +124,8 @@ config).
 The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
 moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
 look at a planet's moons, right-drag a box around the planet and press Shift+C to frame it, then
-F to follow it; zoom in further with the mouse wheel.
+F to follow it; zoom in further with the mouse wheel. The trails show the paths through space, and
+Shift+F the moons' loops around the planet.
 
 - The simulation starts right away. Close the window (or press Ctrl+C in the terminal) to stop.
 - With `Graphics.enabled` set to `false` in the config it runs without a window, logging its
@@ -165,6 +167,7 @@ F to follow it; zoom in further with the mouse wheel.
 | S                   | Show or hide the selection                                 |
 | D                   | Show or hide the selection's centre of mass                |
 | F                   | Follow the selection                                       |
+| Shift + F           | Trails fixed in space, or moving with the followed selection |
 | C                   | Centre the view on the selection, gliding there            |
 | Shift + C           | Frame the selection: glide to it and zoom to fit it        |
 | O                   | Show or hide the selection's predicted orbit               |
@@ -204,7 +207,8 @@ second, following it if it moves meanwhile; `Shift`+`C` also zooms so that the s
 bounding sphere fills most of the window (a single body with a radius in the `Bodies` section,
 like the Solar System's planets, fills it; one without keeps the distance). Any other camera
 input stops the glide where it is. Following (`F`) keeps the view exactly where it is relative to
-the selection, at any zoom.
+the selection, at any zoom. The trails stay fixed in space meanwhile, unless `Shift`+`F` makes
+them move with the selection (see Trails below).
 
 ## Colours, exposure and trails
 
@@ -247,9 +251,13 @@ covers the grid: only light fainter than the grid's lines lets them show through
   body's, the newer one is on top. Selected bodies' trails keep the selection colour until they
   fade.
   Trails freeze while the simulation is paused. When the camera moves (turning, panning, zooming,
-  flying, `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a selection of up to 1,024
-  bodies stay, drawn from where the bodies were in space, while every other body's trail starts
-  anew. Following the selection changes neither: the trails then show motion relative to it.
+  flying, following, `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a
+  selection of up to 1,024 bodies, or of every body of a universe of up to 2,048, stay, drawn from
+  where the bodies were in space, while every other body's trail starts anew.
+  Trails are fixed in space (`trails_frame` `"World"`): following a body, its trail shows its
+  path through space behind it. `Shift`+`F` makes them move with the followed selection instead
+  (`"Followed"`): they then show motion relative to it, such as a moon's loops around its planet,
+  and following keeps every body's trail. Switching while following starts every trail anew.
 - **Bloom** (`B`) adds a soft glow around light brighter than about half the white point, such
   as galaxy cores and dense clusters.
 - **The grid** (`G`) lies in the x-y plane, the scenario's reference plane, on a disc centred
@@ -427,6 +435,7 @@ doesn't know are ignored.
 | `selection`             | `show`, `show_center_of_mass`, `follow` and `show_orbit`: the selection settings at startup |
 | `named_bodies`          | `show_labels` and `scale_by_mass`: how named bodies are drawn at startup |
 | `trails_fade_time_s`    | Seconds a trail takes to fade (0 for no trails)            |
+| `trails_frame`          | `"World"`: trails fixed in space; `"Followed"`: moving with the followed selection (in any letter case; `Shift`+`F` switches) |
 | `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. Populations not styled take an automatic palette, other bodies white. |
 | `enabled`               | Open a window. `false` runs headless until `iterations` or Ctrl+C |
 
