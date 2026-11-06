@@ -187,7 +187,10 @@ void trace(const Elements& el, Vec focus, const Projection& projection,
 // Dashes along segments, as pairs of vertices for sf::PrimitiveType::Lines. They are laid out by
 // the segments' lengths along the orbit from its periapsis, so they keep their places on it
 // whatever part of it the window shows and from wherever it is seen: a followed body passes them,
-// as it passes the grid's lines.
+// as it passes the grid's lines. Where the orbit is seen squeezed twice or more on screen, far
+// beyond the camera's target or foreshortened, the pattern is that many times longer, rounded down
+// to a power of two, so that it starts at the same places and a segment has at most two dashes per
+// period of its length on screen.
 void append_dashes(std::span<const Segment> segments, float dash_px, float gap_px,
         sf::Color color, sf::VertexArray& lines);
 }  // namespace Orbit

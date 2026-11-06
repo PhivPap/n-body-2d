@@ -1078,58 +1078,119 @@ void test_dashes() {
     // After a jump along the orbit: 100 px is 2 px into a dash
     CHECK(dashes({{{0.f, 0.f}, {10.f, 0.f}, 0.0, 10.0}, {{30.f, 0.f}, {40.f, 0.f}, 100.0, 110.0}})
             == Xs({0.f, 8.f, 30.f, 36.f}));
-    // A segment foreshortened to 10 px of 28 px along the orbit: dashes 0..8 and 14..22 of it
-    const Xs foreshortened = dashes({{{0.f, 0.f}, {10.f, 0.f}, 0.0, 28.0}});
+    // A segment foreshortened to 20 px of 28 px along the orbit: dashes 0..8 and 14..22 of it
+    const Xs foreshortened = dashes({{{0.f, 0.f}, {20.f, 0.f}, 0.0, 28.0}});
     CHECK(foreshortened.size() == 4);
     if (foreshortened.size() == 4) {
-        const float expected[] = {0.f, 80.f / 28.f, 140.f / 28.f, 220.f / 28.f};
+        const float expected[] = {0.f, 160.f / 28.f, 280.f / 28.f, 440.f / 28.f};
         for (size_t i = 0; i < 4; i++) {
             CHECK_NEAR(foreshortened[i], expected[i], 1e-5);
         }
     }
-    // Twice as deep at its end: of 28 px along the orbit, f is 2 f / (1 + f) of the way on screen
-    const Xs deeper = dashes({{{0.f, 0.f}, {10.f, 0.f}, 0.0, 28.0, 2.0}});
+    // 1.25 times as deep at its end: of 28 px along the orbit, f is 1.25 f / (1 + 0.25 f) of the
+    // way on screen
+    const Xs deeper = dashes({{{0.f, 0.f}, {20.f, 0.f}, 0.0, 28.0, 1.25}});
     CHECK(deeper.size() == 4);
     if (deeper.size() == 4) {
-        const float expected[] = {0.f, 10.f * (16.f / 28.f) / (36.f / 28.f),
-                10.f * (28.f / 28.f) / (42.f / 28.f), 10.f * (44.f / 28.f) / (50.f / 28.f)};
+        const auto on_screen = [](float f) { return 20.f * 1.25f * f / (1.f + 0.25f * f); };
+        const float expected[] = {0.f, on_screen(8.f / 28.f), on_screen(14.f / 28.f),
+                on_screen(22.f / 28.f)};
         for (size_t i = 0; i < 4; i++) {
             CHECK_NEAR(deeper[i], expected[i], 1e-5);
         }
     }
-    // A segment along no length of the orbit draws nothing
+    // Squeezed 2.8 times: the pattern twice as long, dashes 0..16 and 28..44 of 56 px along the
+    // orbit; 4 times as deep at its end too, squeezed 11.2 times there: 8 times as long, 0..64
+    const Xs squeezed = dashes({{{0.f, 0.f}, {20.f, 0.f}, 0.0, 56.0}});
+    CHECK(squeezed.size() == 4);
+    if (squeezed.size() == 4) {
+        const float expected[] = {0.f, 20.f * 16.f / 56.f, 10.f, 20.f * 44.f / 56.f};
+        for (size_t i = 0; i < 4; i++) {
+            CHECK_NEAR(squeezed[i], expected[i], 1e-5);
+        }
+    }
+    CHECK(dashes({{{0.f, 0.f}, {20.f, 0.f}, 0.0, 56.0, 4.0}}) == Xs({0.f, 20.f}));
+    // 14 2^40 px along the orbit seen in 7 px, squeezed 2^42 times: a pattern 2^42 times as long,
+    // one of whose dashes starts in the segment's middle, 5 of its periods along the orbit
+    const double unit = std::ldexp(1.0, 40);
+    CHECK(dashes({{{0.f, 0.f}, {7.f, 0.f}, 273.0 * unit, 287.0 * unit}}) == Xs({3.5f, 7.f}));
+    // A segment along no length of the orbit, or of none on screen, draws nothing
     CHECK(dashes({{{5.f, 5.f}, {6.f, 5.f}, 3.0, 3.0}}).empty());
+    CHECK(dashes({{{5.f, 5.f}, {5.f, 5.f}, 3.0, 9.0}}).empty());
 }
 
-// Dashes keep their places on an orbit as the view moves along it, as when it follows a body
+// Chasing a body along its orbit from 100 km behind it, the orbit is billions of the target's
+// pixels long, squeezed on screen: in perspective its far side, in orthographic the stretch
+// running away from the eye. Its segments have at most two dashes per period of their length on
+// screen, far fewer than the target's pixels would give.
+void test_dashes_bounded() {
+    using namespace Constants::Graphics;
+    const double period = static_cast<double>(ORBIT_DASH_PX) + ORBIT_GAP_PX;
+    const Orbit::Elements el = ellipse();
+    const double nu = 2.5, elevation = 0.1 * PI / 180.0;
+    const Vec target = el.position_at(nu);
+    const Vec ahead = el.position_at(nu + 1e-6) - target;
+    const Vec back = -std::cos(elevation) * ahead / ahead.length()
+                     + std::sin(elevation) * Vec(0.0, 0.0, 1.0);
+    for (const Projection::Kind kind : {Projection::Kind::PERSPECTIVE,
+                 Projection::Kind::ORTHOGRAPHIC}) {
+        const Projection projection =
+                camera_view(kind, target, 1e5, std::atan2(back.y, back.x), std::asin(back.z));
+        const auto segments = trace(el, projection);
+        sf::VertexArray lines(sf::PrimitiveType::Lines);
+        Orbit::append_dashes(segments, ORBIT_DASH_PX, ORBIT_GAP_PX, sf::Color::White, lines);
+        double bound = 0.0, unbounded = 0.0;
+        for (const Orbit::Segment& segment : segments) {
+            bound += 2.0 * (segment.b - segment.a).length() / period + 1.0;
+            unbounded += (segment.arc_b_px - segment.arc_a_px) / period;
+        }
+        const size_t count = lines.getVertexCount() / 2;
+        CHECK(count > 0 && count <= bound && 100.0 * count < unbounded);
+        if (!(count > 0 && count <= bound && 100.0 * count < unbounded)) {
+            fmt::println("  {} dashes, at most {}, {} at the reference scale", count, bound,
+                    unbounded);
+        }
+    }
+}
+
+// Dashes keep their places on an orbit as the view moves along it, as when it follows a body, and
+// so do the longer dashes of an orbit squeezed 3 times on screen (a reference scale 3 times the
+// scale), twice as long
 void test_dashes_stay_put() {
     const Orbit::Elements el = ellipse();
     const double ppm = 1e-7;  // the orbit is 1e5 px around
     const Vec shift(400.0, 150.0, 0.0);
-    const Projection view =
-            top_view(el.position_at(1.0) - Vec(WINDOW.x, WINDOW.y, 0.0) / 2.0 / ppm, ppm);
-    const Projection moved = top_view(view.eye + shift / ppm, ppm);
-    sf::VertexArray dashes(sf::PrimitiveType::Lines), moved_dashes(sf::PrimitiveType::Lines);
-    Orbit::append_dashes(trace(el, view), 8.f, 6.f, sf::Color::White, dashes);
-    Orbit::append_dashes(trace(el, moved), 8.f, 6.f, sf::Color::White, moved_dashes);
-    const auto well_inside = [](sf::Vector2f p) {
-        return p.x > 40.f && p.x < WINDOW.x - 40.f && p.y > 40.f && p.y < WINDOW.y - 40.f;
-    };
-    size_t compared = 0, matched = 0;
-    for (size_t i = 0; i < dashes.getVertexCount(); i++) {
-        const sf::Vector2f end = dashes[i].position;
-        const sf::Vector2f moved_end = end - sf::Vector2f(shift.x, shift.y);
-        if (!well_inside(end) || !well_inside(moved_end)) {
-            continue;
+    std::vector<size_t> counts;
+    for (const double squeeze : {1.0, 3.0}) {
+        Projection view =
+                top_view(el.position_at(1.0) - Vec(WINDOW.x, WINDOW.y, 0.0) / 2.0 / ppm, ppm);
+        Projection moved = top_view(view.eye + shift / ppm, ppm);
+        view.reference_scale = moved.reference_scale = squeeze * ppm;
+        sf::VertexArray dashes(sf::PrimitiveType::Lines), moved_dashes(sf::PrimitiveType::Lines);
+        Orbit::append_dashes(trace(el, view), 8.f, 6.f, sf::Color::White, dashes);
+        Orbit::append_dashes(trace(el, moved), 8.f, 6.f, sf::Color::White, moved_dashes);
+        const auto well_inside = [](sf::Vector2f p) {
+            return p.x > 40.f && p.x < WINDOW.x - 40.f && p.y > 40.f && p.y < WINDOW.y - 40.f;
+        };
+        size_t compared = 0, matched = 0;
+        for (size_t i = 0; i < dashes.getVertexCount(); i++) {
+            const sf::Vector2f end = dashes[i].position;
+            const sf::Vector2f moved_end = end - sf::Vector2f(shift.x, shift.y);
+            if (!well_inside(end) || !well_inside(moved_end)) {
+                continue;
+            }
+            compared++;
+            float nearest = INF;
+            for (size_t j = 0; j < moved_dashes.getVertexCount(); j++) {
+                nearest = std::min(nearest, (moved_dashes[j].position - moved_end).length());
+            }
+            matched += nearest < 0.05f;
         }
-        compared++;
-        float nearest = INF;
-        for (size_t j = 0; j < moved_dashes.getVertexCount(); j++) {
-            nearest = std::min(nearest, (moved_dashes[j].position - moved_end).length());
-        }
-        matched += nearest < 0.05f;
+        CHECK(compared > 20 && matched == compared);
+        counts.push_back(dashes.getVertexCount());
     }
-    CHECK(compared > 20 && matched == compared);
+    // 3 times as many periods along the orbit, each twice as long
+    CHECK(counts.size() == 2 && std::abs(2.0 * counts[1] / (3.0 * counts[0]) - 1.0) < 0.01);
 }
 
 // The distance from a window point to a segment
@@ -1679,6 +1740,7 @@ int main(int argc, const char* argv[]) {
     test_trace_close_to_eye();
     test_dashes_turning();
     test_dashes_chasing();
+    test_dashes_bounded();
     if (argc > 2) {
         test_golden(argv[1], argv[2]);
     }

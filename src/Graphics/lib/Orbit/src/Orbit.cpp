@@ -795,16 +795,28 @@ void append_dashes(std::span<const Segment> segments, float dash_px, float gap_p
     if (!(dash_px > 0.f && gap_px > 0.f)) {
         return;
     }
-    const double period = static_cast<double>(dash_px) + gap_px;
+    const double base_period = static_cast<double>(dash_px) + gap_px;
     for (const Segment& segment : segments) {
         // The pattern runs along the orbit: a point a fraction f of the way from `a` to `b` along
         // it is f r / (1 - f + f r) of the way on screen, r being the depth ratio
         const double length = segment.arc_b_px - segment.arc_a_px;
-        if (!(length > 0.0)) {
-            continue;
-        }
         const sf::Vector2f direction = segment.b - segment.a;
         const double r = segment.depth_ratio;
+        // How many times shorter the pattern is on screen than at the reference scale where the
+        // segment shows least of the orbit, at its deeper end: there a step along the orbit moves
+        // the point min(r, 1 / r) times as far as it does on average
+        const double squeeze =
+                length / std::hypot(direction.x, direction.y) * std::max(r, 1.0 / r);
+        if (!(length > 0.0) || !std::isfinite(squeeze)) {
+            continue;
+        }
+        // Squeezed twice or more, the pattern is scaled by the power of two that keeps it at least
+        // half as long on screen, so that a segment has at most two dashes per period of its
+        // length on screen, however far along the orbit it reaches: an orbit far beyond a target
+        // close to the camera spans billions of the target's pixels in a few of the window's.
+        // Dashes still start at multiples of the period, and so stay at their places on the orbit.
+        const double level = squeeze >= 2.0 ? std::ldexp(1.0, std::ilogb(squeeze)) : 1.0;
+        const double period = level * base_period, dash = level * dash_px;
         const auto point = [&](double t) {
             const double f = t / length;
             return segment.a + direction * static_cast<float>(f * r / (1.0 - f + f * r));
@@ -820,10 +832,10 @@ void append_dashes(std::span<const Segment> segments, float dash_px, float gap_p
         }
         double t = 0.0;  // along the orbit from the segment's start
         while (t < length) {
-            if (phase < dash_px) {
-                append(t, std::min(length, t + dash_px - phase));
-                t += dash_px - phase;
-                phase = dash_px;
+            if (phase < dash) {
+                append(t, std::min(length, t + dash - phase));
+                t += dash - phase;
+                phase = dash;
             }
             else {
                 t += period - phase;
