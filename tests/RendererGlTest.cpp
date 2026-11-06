@@ -679,12 +679,13 @@ void test_tonemap(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(shown(20, 30).r > 120 && shown(28, 30).r >= 254);
     // Over the grid's grey: light as bright as it hides it, fainter light doesn't darken it (a
     // single body is shown at 44/255), and unlit pixels leave it
-    const sf::Color grey(64, 64, 64);
+    const uint8_t grid = Constants::Graphics::GRID_COLOR.a;
+    const sf::Color grey(grid, grid, grid);
     window.clear(grey);
     renderer.draw(window, vertices(bodies), locked);
     window.display();
     image = window.getTexture().copyToImage();
-    CHECK(shown(5, 5) == grey && std::abs(shown(20, 30).r - 64) <= 1);
+    CHECK(shown(5, 5) == grey && std::abs(shown(20, 30).r - grid) <= 1);
     CHECK(shown(28, 30).r >= 254 && shown(40, 30).r > 100 && shown(40, 30).g <= 1);
     // Trails half way through their fade: at half their level, the selection's at half its colour
     HdrRenderer::Frame trails = locked;
@@ -828,6 +829,10 @@ void test_grid() {
     const sf::Image on_target = draw(looking_down(Kind::ORTHOGRAPHIC, {}, scale, size), {});
     CHECK(on_target.getPixel({255, 63}).r == Constants::Graphics::GRID_COLOR.a);
     CHECK(on_target.getPixel({255 - 24, 30}).r == Constants::Graphics::GRID_COLOR.a / 4);
+    // The coarsest lines' extra width: a pixel 1 px from one is lit by half of it
+    const float extra_px = (Constants::Graphics::GRID_FULL_WIDTH_PX - 1.f) / 2.f;
+    CHECK(std::abs(on_target.getPixel({256, 30}).r - Constants::Graphics::GRID_COLOR.a * extra_px)
+            <= 1.f);
     // In perspective, the plane 4 times as far as a target above it: lines by their spacing there,
     // a level coarser than the target's, on a disc as wide in metres
     const Vec above(1e3 + 100.0, -37.0, 3.0 * 1000.0 / scale);

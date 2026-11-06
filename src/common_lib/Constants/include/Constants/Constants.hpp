@@ -85,7 +85,8 @@ constexpr double FRAME_FILL = 0.8;
 // The reference grid: lines in the world's x-y plane at the multiples of powers of
 // GRID_SPACING_FACTOR metres, which fade in from GRID_MIN_SPACING_PX apart on screen to
 // GRID_FULL_SPACING_PX, in GRID_COLOR: a pixel takes GRID_LEVELS levels from the finest that fades
-// in there, at most GRID_LEVEL_SPAN levels finer or coarser than at the camera's target. They are
+// in there, at most GRID_LEVEL_SPAN levels finer or coarser than at the camera's target. Lines are
+// 1 px wide up to half their full weight, then widen to GRID_FULL_WIDTH_PX at it. They are
 // drawn on a disc around the point under the target, GRID_RADIUS half window heights wide there,
 // which fades out from GRID_FADE_START of its radius, and they fade out as the view turns edge-on,
 // as the sine of the angle between the line of sight and the plane falls through
@@ -95,6 +96,7 @@ constexpr float GRID_MIN_SPACING_PX = 12.f;
 constexpr float GRID_FULL_SPACING_PX = 192.f;
 constexpr int GRID_LEVELS = 3;
 constexpr int GRID_LEVEL_SPAN = 3;
+constexpr float GRID_FULL_WIDTH_PX = 1.5f;
 constexpr double GRID_RADIUS = 2.0;
 constexpr float GRID_FADE_START = 0.5f;
 constexpr Range<float> GRID_EDGE_ON_SINES = {0.05f, 0.25f};
@@ -102,7 +104,7 @@ constexpr auto TRAILS_FADE_CHANGE_STEP = std::chrono::milliseconds(100);
 constexpr uint8_t INIT_BODY_PIXEL_DIAMETER = 1;
 constexpr Range<uint8_t> BODY_DIAMETER_PIXELS_RANGE = {1, 50};
 constexpr sf::Color BG_COLOR(0, 0, 0, 255);
-constexpr sf::Color GRID_COLOR(255, 255, 255, 64);
+constexpr sf::Color GRID_COLOR(255, 255, 255, 80);
 constexpr sf::Color SELECT_COLOR(255, 0, 0, 255);
 // Selected bodies are shown in SELECT_COLOR at full brightness, over SELECT_COVERAGE_GAIN times
 // their coverage of a pixel: a body 1 px wide covers at least a quarter of its brightest pixel
@@ -277,7 +279,7 @@ static_assert([] {
     }
     return GRID_LEVELS >= 1 && coarsest_px >= GRID_FULL_SPACING_PX;
 }());
-static_assert(GRID_LEVEL_SPAN >= 0 && GRID_RADIUS > 0);
+static_assert(GRID_LEVEL_SPAN >= 0 && GRID_FULL_WIDTH_PX >= 1 && GRID_RADIUS > 0);
 static_assert(GRID_FADE_START >= 0 && GRID_FADE_START < 1);
 static_assert(GRID_EDGE_ON_SINES.first >= 0 && GRID_EDGE_ON_SINES.first < GRID_EDGE_ON_SINES.second
               && GRID_EDGE_ON_SINES.second <= 1);

@@ -423,6 +423,19 @@ void test_grid_math() {
                   && spacing_px <= GRID_SPACING_FACTOR * GRID_MIN_SPACING_PX * (1.0 + 1e-9);
     }
     CHECK(finest);
+    // The finest level at full weight, at least GRID_FULL_SPACING_PX apart and at most a level more
+    bool full = true;
+    for (double unit_px = 1e-60; unit_px < 1e20; unit_px *= 1.37) {
+        const double spacing_px =
+                std::pow(GRID_SPACING_FACTOR, GridMath::full_level(unit_px)) * unit_px;
+        full &= spacing_px >= GRID_FULL_SPACING_PX * (1.0 - 1e-9)
+                && spacing_px < GRID_SPACING_FACTOR * GRID_FULL_SPACING_PX * (1.0 + 1e-9)
+                && GridMath::line_weight(static_cast<float>(spacing_px)) > 0.999f;
+    }
+    CHECK(full);
+    CHECK(GridMath::full_level(GRID_FULL_SPACING_PX) == 0
+            && GridMath::full_level(GRID_FULL_SPACING_PX * 1.01) == 0
+            && GridMath::full_level(GRID_FULL_SPACING_PX / 1.01) == 1);
     CHECK(GridMath::finest_level(GRID_MIN_SPACING_PX * 2.0) == 0);
     CHECK(GridMath::finest_level(GRID_MIN_SPACING_PX / 2.0) == 1);
     CHECK(GridMath::finest_level(GRID_MIN_SPACING_PX * 5.0) == -1);
@@ -443,6 +456,22 @@ void test_grid_math() {
             1e-5);
     CHECK(GridMath::lines(0.5f, per_px) == 0.f
             && GridMath::lines(1.f + 1.5f * per_px, per_px) == 0.f);
+    // Widths: 1 px up to half the full weight, GRID_FULL_WIDTH_PX at it, so a pixel 1.1 px from a
+    // line of the coarsest level is lit by its extra width, and one as far from the finest's isn't
+    CHECK(GridMath::line_width(0.f) == 1.f && GridMath::line_width(0.5f) == 1.f
+            && GridMath::line_width(1.f) == GRID_FULL_WIDTH_PX);
+    CHECK_NEAR(GridMath::line_width(0.75f), (1.f + GRID_FULL_WIDTH_PX) / 2.f, 1e-6);
+    CHECK_NEAR(GridMath::lines(1.1f * per_px, per_px), (GRID_FULL_WIDTH_PX + 1.f) / 2.f - 1.1f,
+            1e-5);
+    CHECK(GridMath::lines(1.f + 1.1f * per_px, per_px) == 0.f);
+    // Where zooming out takes another level (lines a unit apart FACTOR / MIN_SPACING_PX px
+    // apart), the coarsest level's lines become the next one's, as wide: a pixel 1 px from one
+    // that isn't a line of the coarser level taken is lit alike on either side
+    const auto change = static_cast<float>(GRID_SPACING_FACTOR / GRID_MIN_SPACING_PX);
+    const float line = coarsest * static_cast<float>(GRID_SPACING_FACTOR);
+    const float near_line = GridMath::lines(line + change, change * 0.9999f);
+    CHECK_NEAR(near_line, (GRID_FULL_WIDTH_PX - 1.f) / 2.f, 1e-3);
+    CHECK_NEAR(GridMath::lines(line + change, change * 1.0001f), near_line, 1e-3);
     // At most GRID_LEVEL_SPAN levels from the unit's: far coarser, the lines fade out (a unit
     // 1e-4 px wide), and far finer, they are no finer than that allows (a unit 1e4 px wide: no
     // lines 1/256 units, 39 px, apart)

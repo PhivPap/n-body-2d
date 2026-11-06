@@ -42,7 +42,7 @@ void ConfigPanel::draw_contents() {
     Ui::row("Window", fmt::format("{} × {} px", d.window_px.x, d.window_px.y));
     Ui::flag_row("Vsync", d.vsync);
     Ui::row("Max FPS", fmt::format("{}", d.max_fps));
-    Ui::flag_row("Grid", d.grid);
+    Ui::flag_row("Grid", d.grid, Log::Distance::from(d.grid_spacing_m).to_string());
     Ui::gap_row();
     Ui::flag_row("Selection", d.selection_show);
     Ui::flag_row("Centre of mass", d.selection_show_center_of_mass);

@@ -197,6 +197,14 @@ void flag_row(std::string_view label, bool on) {
     on_off(on);
 }
 
+void flag_row(std::string_view label, bool on, std::string_view detail) {
+    flag_row(label, on);
+    if (on) {
+        ImGui::SameLine();
+        text(detail, fonts().mono, Constants::Ui::TEXT);
+    }
+}
+
 void gap_row() {
     ImGui::TableNextRow(ImGuiTableRowFlags_None, Constants::Ui::ROW_GAP_PX);
 }

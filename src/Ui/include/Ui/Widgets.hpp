@@ -49,5 +49,7 @@ void row(std::string_view label, std::string_view value);
 // `items` separated by commas, as many to a row as its value's width holds, the first by `label`
 void list_rows(std::string_view label, std::span<const std::string> items);
 void flag_row(std::string_view label, bool on);
+// With `detail` (mono) after "On"
+void flag_row(std::string_view label, bool on, std::string_view detail);
 void gap_row();  // a little space between groups of rows
 }  // namespace Ui

@@ -264,8 +264,9 @@ covers the grid: only light fainter than the grid's lines lets them show through
   straight below (or above) the point the camera looks at. Its lines are at the multiples of
   powers of 4 metres, and they show by how far apart they are on screen: as you zoom in, finer
   lines fade in and coarser ones spread out, so the grid never jumps, and nearer parts of the plane
-  show finer lines than farther ones. The grid fades out at the disc's rim and as the view turns
-  edge-on.
+  show finer lines than farther ones. Lines at full brightness are drawn a little wider (1.5 px).
+  The grid fades out at the disc's rim and as the view turns edge-on. While it shows, the config
+  panel's Grid row gives the spacing of its full lines at the point the camera looks at.
 
 ## Named bodies and the inspector
 

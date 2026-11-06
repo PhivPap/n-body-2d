@@ -49,7 +49,7 @@ in vec2 plane;
 // GridMath::lines(). With u the level whose lines would be MIN_SPACING_PX apart here, level k's
 // are FACTOR^(k - u) times that apart, at a weight of (k - u) LOG2_FACTOR / LOG2_FULL_OVER_MIN:
 // a logarithm a pixel, not a level, and no divisions (an integrated GPU's grid took 0.87 ms at
-// 1600x900 with them)
+// 1600x900 with them). A line w px wide covers a pixel up to (w + 1) / 2 px from it.
 float lines(float p, float units_per_px) {
     float u = log2(MIN_SPACING_PX * units_per_px) / LOG2_FACTOR;
     float level = clamp(floor(u) + 1.0, -float(LEVEL_SPAN), float(LEVEL_SPAN));
@@ -58,8 +58,9 @@ float lines(float p, float units_per_px) {
     float lit = 0.0;
     for (int k = 0; k < LEVELS; k++) {
         float weight = clamp((level + float(k) - u) * LOG2_FACTOR / LOG2_FULL_OVER_MIN, 0.0, 1.0);
+        float reach = 1.0 + HALF_WIDENING_PX * clamp(2.0 * weight - 1.0, 0.0, 1.0);
         float coverage =
-                clamp(1.0 - abs(fract(p * per_unit + 0.5) - 0.5) * spacing_px, 0.0, 1.0);
+                clamp(reach - abs(fract(p * per_unit + 0.5) - 0.5) * spacing_px, 0.0, 1.0);
         lit = max(lit, weight * coverage);
         per_unit *= 1.0 / FACTOR;
         spacing_px *= FACTOR;
@@ -96,13 +97,14 @@ std::string shader_source(std::string_view body) {
                        "#define LOG2_FULL_OVER_MIN {:.9f}\n"
                        "#define LEVELS {}\n"
                        "#define LEVEL_SPAN {}\n"
+                       "#define HALF_WIDENING_PX {:.6f}\n"
                        "#define FADE_START {:.6f}\n"
                        "#define EDGE_ON_MIN {:.6f}\n"
                        "#define EDGE_ON_FULL {:.6f}\n",
                    GRID_SPACING_FACTOR, std::log2(GRID_SPACING_FACTOR), GRID_MIN_SPACING_PX,
                    std::log2(GRID_FULL_SPACING_PX / GRID_MIN_SPACING_PX), GRID_LEVELS,
-                   GRID_LEVEL_SPAN, GRID_FADE_START, GRID_EDGE_ON_SINES.first,
-                   GRID_EDGE_ON_SINES.second)
+                   GRID_LEVEL_SPAN, (GRID_FULL_WIDTH_PX - 1.f) / 2.f, GRID_FADE_START,
+                   GRID_EDGE_ON_SINES.first, GRID_EDGE_ON_SINES.second)
            + std::string(body);
 }
 
@@ -121,11 +123,22 @@ int GridMath::finest_level(double unit_px) {
            + 1;
 }
 
+int GridMath::full_level(double unit_px) {
+    using namespace Constants::Graphics;
+    return static_cast<int>(std::ceil(
+            std::log(GRID_FULL_SPACING_PX / unit_px) / std::log(GRID_SPACING_FACTOR)));
+}
+
 float GridMath::line_weight(float spacing_px) {
     using namespace Constants::Graphics;
     return std::clamp(std::log2(spacing_px / GRID_MIN_SPACING_PX)
                               / std::log2(GRID_FULL_SPACING_PX / GRID_MIN_SPACING_PX),
             0.f, 1.f);
+}
+
+float GridMath::line_width(float weight) {
+    const float widening = std::clamp(2.f * weight - 1.f, 0.f, 1.f);
+    return 1.f + (Constants::Graphics::GRID_FULL_WIDTH_PX - 1.f) * widening;
 }
 
 float GridMath::lines(float p, float units_per_px) {
@@ -136,10 +149,11 @@ float GridMath::lines(float p, float units_per_px) {
     float lit = 0.f;
     for (int k = 0; k < GRID_LEVELS; k++) {
         const float spacing_px = spacing / units_per_px;
+        const float weight = line_weight(spacing_px);
         const float x = p / spacing + 0.5f;
-        const float coverage =
-                std::clamp(1.f - std::abs(x - std::floor(x) - 0.5f) * spacing_px, 0.f, 1.f);
-        lit = std::max(lit, line_weight(spacing_px) * coverage);
+        const float distance_px = std::abs(x - std::floor(x) - 0.5f) * spacing_px;
+        const float coverage = std::clamp((line_width(weight) + 1.f) / 2.f - distance_px, 0.f, 1.f);
+        lit = std::max(lit, weight * coverage);
         spacing *= static_cast<float>(GRID_SPACING_FACTOR);
     }
     return lit;

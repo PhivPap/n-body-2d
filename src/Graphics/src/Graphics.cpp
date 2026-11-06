@@ -895,11 +895,13 @@ void Graphics::draw_ui() {
     draw_tooltip();
 }
 
-// The config panel's camera: what the wheel, P and R change
+// The config panel's camera, and the grid's scale at its target: what the wheel, P and R change
 void Graphics::update_camera_panel() {
     ConfigDisplayedData& data = config_panel.data();
     data.projection = projection_name(camera.view().kind);
     data.camera_distance_m = camera.view().distance_m;
+    data.grid_spacing_m = std::pow(Constants::Graphics::GRID_SPACING_FACTOR,
+            GridMath::full_level(camera.target_scale()));
     data.window_px = sf::Vector2<uint32_t>(camera.window_size());
 }
 

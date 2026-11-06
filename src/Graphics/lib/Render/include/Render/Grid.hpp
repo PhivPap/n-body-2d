@@ -11,12 +11,19 @@ namespace GridMath {
 // The finest level whose lines are more than GRID_MIN_SPACING_PX apart where lines a unit apart
 // are `unit_px` (> 0) apart: up to GRID_SPACING_FACTOR times that
 int finest_level(double unit_px);
+// The finest level whose lines are at full weight there, at least GRID_FULL_SPACING_PX apart: up
+// to GRID_SPACING_FACTOR times that
+int full_level(double unit_px);
 // How bright lines `spacing_px` apart on screen are: 0 up to GRID_MIN_SPACING_PX, rising with the
 // spacing's logarithm to 1 at GRID_FULL_SPACING_PX
 float line_weight(float spacing_px);
+// How wide (px) lines of a weight are: 1 px up to half the full weight, then up to
+// GRID_FULL_WIDTH_PX at it. Lines of the coarsest level a pixel takes are at full weight, so their
+// width doesn't jump either as zooming changes the levels.
+float line_width(float weight);
 // How much the lines across an axis light a pixel `p` units along it, where it spans
 // `units_per_px`: GRID_LEVELS levels from the finest that fades in there (at most GRID_LEVEL_SPAN
-// levels from the target's either way), each line 1 px wide, box-filtered, at its weight
+// levels from the target's either way), each line line_width() wide, box-filtered, at its weight
 float lines(float p, float units_per_px);
 // The disc's fade at `r` of its radius from its centre: none up to GRID_FADE_START, out at 1
 float radial_fade(float r);
