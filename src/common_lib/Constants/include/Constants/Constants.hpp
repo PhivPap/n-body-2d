@@ -71,6 +71,17 @@ constexpr double ZOOM_FACTOR = 1.08;
 // The camera's eye is placed in world coordinates while their rounding moves what is at its
 // target's depth by at most CAMERA_ROUNDING_MAX_PX, and relative to its target closer in
 constexpr double CAMERA_ROUNDING_MAX_PX = 1e-3;
+// Free flight (Tab) moves the camera FLIGHT_SPEED times its distance a second, FLIGHT_FAST_FACTOR
+// times that with Shift, easing towards the keys' velocity with the time constant
+// FLIGHT_EASE_TIME, and stops below FLIGHT_STOP_FRACTION of FLIGHT_SPEED. Going to the selection
+// (C, Shift+C) takes GO_TO_TIME, eased in and out; framing it (Shift+C) spans its bounding sphere
+// across FRAME_FILL of the window's smaller side.
+constexpr double FLIGHT_SPEED = 0.5;
+constexpr double FLIGHT_FAST_FACTOR = 5.0;
+constexpr auto FLIGHT_EASE_TIME = std::chrono::milliseconds(150);
+constexpr double FLIGHT_STOP_FRACTION = 1e-3;
+constexpr auto GO_TO_TIME = std::chrono::milliseconds(500);
+constexpr double FRAME_FILL = 0.8;
 // The reference grid: lines in the world's x-y plane at the multiples of powers of
 // GRID_SPACING_FACTOR metres, which fade in from GRID_MIN_SPACING_PX apart on screen to
 // GRID_FULL_SPACING_PX, in GRID_COLOR: a pixel takes GRID_LEVELS levels from the finest that fades
@@ -247,6 +258,9 @@ static_assert(CAMERA_PITCH_DEG_RANGE.first >= -90 && CAMERA_PITCH_DEG_RANGE.seco
 static_assert(CAMERA_TURN_RAD_PER_PX > 0);
 static_assert(CAMERA_NEAR_FRACTION > 0 && CAMERA_NEAR_FRACTION < 1);
 static_assert(CAMERA_ROUNDING_MAX_PX > 0);
+static_assert(FLIGHT_SPEED > 0 && FLIGHT_FAST_FACTOR >= 1 && FLIGHT_EASE_TIME.count() > 0);
+static_assert(FLIGHT_STOP_FRACTION > 0 && FLIGHT_STOP_FRACTION < 1);
+static_assert(GO_TO_TIME.count() > 0 && FRAME_FILL > 0 && FRAME_FILL <= 1);
 static_assert(ZOOM_FACTOR > 1.0);
 // A whole factor: a coarser level's lines are lines of every finer level
 static_assert(GRID_SPACING_FACTOR >= 2.0

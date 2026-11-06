@@ -1,7 +1,11 @@
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 #include "Camera/Camera.hpp"
+#include "Camera/Motion.hpp"
 #include "Camera/Projection.hpp"
 #include "Check.hpp"
 #include "Constants/Constants.hpp"
@@ -368,6 +372,238 @@ void test_projection_origin() {
     }
 }
 
+// Looking around turns the view as turning around the target does, the same yaw and pitch, but
+// around the eye, which stays put; the target moves with the view, at the same distance
+void test_look() {
+    using Constants::Graphics::CAMERA_TURN_RAD_PER_PX;
+    for (Camera camera : assorted_cameras()) {
+        Camera turned = camera;
+        const Projection before = camera.projection();
+        const Vec target = camera.view().target;  // the projection's origin
+        const double distance = camera.view().distance_m;
+        const sf::Vector2<double> drag(37.0, -21.0);
+        camera.look(drag);
+        turned.orbit(drag);
+        const Projection after = camera.projection();
+        CHECK(camera.view().yaw_rad == turned.view().yaw_rad);
+        CHECK(camera.view().pitch_rad == turned.view().pitch_rad);
+        CHECK_VEC(after.forward, turned.projection().forward, 1e-15);
+        // The eye from the old target, as it was (to the rounding of its world coordinates)
+        CHECK_VEC(camera.target_offset(target) - distance * after.forward,
+                before.eye_position() - target, 1e-4);
+        CHECK(camera.view().distance_m == distance);
+        // Away from the poles, the view turns right and up: what was ahead moves left and down
+        if (std::abs(before.forward.z) < 0.99) {
+            CHECK(after.forward.dot(before.right) > 0.0 && after.forward.dot(before.down) < 0.0);
+            CHECK_NEAR(std::acos(after.forward.dot(before.forward)),
+                    CAMERA_TURN_RAD_PER_PX * drag.length(), 0.2 * CAMERA_TURN_RAD_PER_PX * 40.0);
+        }
+    }
+    // At the pole the pitch stops, and the eye still stays put
+    const Vec target(1e11, 0.0, 0.0);
+    Camera camera(view(Kind::PERSPECTIVE, target, 1e9, 10.0, 85.0), WINDOW);
+    const Vec eye = camera.projection().eye_position();
+    camera.look({0.0, 1e4});
+    CHECK(camera.view().pitch_rad == PI / 2.0);
+    CHECK_VEC(camera.target_offset(target) - 1e9 * camera.projection().forward, eye - target,
+            1e-4);
+}
+
+// Translating moves the eye and the target together along the camera's axes, which stay: what is
+// at the target's depth moves the other way on screen, in perspective nearer by the forward step
+void test_translate() {
+    for (Camera camera : assorted_cameras()) {
+        const Projection before = camera.projection();
+        const Camera::View view_before = camera.view();
+        const Vec point = under(camera, {500.0, 300.0});
+        const Vec step(2e7, -1e7, 5e8);
+        camera.translate(step);
+        const Projection after = camera.projection();
+        const Vec moved = step.x * before.right + step.y * before.down + step.z * before.forward;
+        CHECK_VEC(camera.target_offset(view_before.target), moved, 1e-6);
+        CHECK_VEC(after.eye_position() - before.eye_position(), moved, 1e-4);
+        CHECK(after.forward == before.forward && after.right == before.right);
+        CHECK(camera.view().distance_m == view_before.distance_m);
+        CHECK(camera.view().yaw_rad == view_before.yaw_rad);
+        CHECK(camera.view().pitch_rad == view_before.pitch_rad);
+        // Sideways: the point moves against the step; forward, it stays in orthographic and
+        // spreads out from the centre in perspective, 6/5 times as far at 5/6 of the distance
+        const sf::Vector2<double> offset(500.0 - 800.0, 300.0 - 450.0);
+        const double k = before.kind == Kind::PERSPECTIVE ? 3e9 / (3e9 - 5e8) : 1.0;
+        const sf::Vector2<double> expected = WINDOW / 2.0
+                                             + k * (offset - before.reference_scale
+                                                                     * sf::Vector2<double>(
+                                                                             step.x, step.y));
+        CHECK_VEC(window_of(camera, point), expected, 1e-6);
+    }
+}
+
+// Framing: a sphere at the target spans FRAME_FILL of the window's smaller side, its outline in
+// perspective, in both projections and window shapes; within the distance's range
+void test_framing() {
+    using namespace Constants::Graphics;
+    for (const Kind kind : KINDS) {
+        for (const sf::Vector2<double> window : {WINDOW, sf::Vector2<double>(600.0, 1000.0)}) {
+            Camera camera(view(kind, {1e11, 2e10, 0.0}, 1e10, 20.0, 30.0), window);
+            const double radius = 7e8;
+            camera.set_distance(camera.framing_distance(radius));
+            const Projection projection = camera.projection();
+            const double d = camera.view().distance_m;
+            // The outline's radius on screen: the tangent from the eye in perspective
+            const double outline = kind == Kind::PERSPECTIVE
+                                           ? projection.scale * radius
+                                                     / std::sqrt(d * d - radius * radius)
+                                           : projection.scale * radius;
+            CHECK_NEAR(outline, FRAME_FILL * std::min(window.x, window.y) / 2.0, 1e-9);
+        }
+    }
+    Camera camera(view(Kind::PERSPECTIVE, {}, 1.0, 0.0, 0.0), WINDOW);
+    CHECK(camera.framing_distance(1e60) == CAMERA_DISTANCE_RANGE.second);
+    CHECK(camera.framing_distance(0.0) == CAMERA_DISTANCE_RANGE.first);
+    camera.set_distance(1e-20);
+    CHECK(camera.view().distance_m == CAMERA_DISTANCE_RANGE.first);
+    camera.set_distance(5.0);
+    CHECK(camera.view().distance_m == 5.0);
+}
+
+// Free flight: eased in, forward at FLIGHT_SPEED distances a second, FLIGHT_FAST_FACTOR times
+// that with the fast key, sideways and down along the window, easing out to a stop once released;
+// the same at 50 and 500 frames a second; stopped at once; and the velocity turns with the view
+void test_flight() {
+    using namespace Constants::Graphics;
+    using Key = Flight::Key;
+    const double tau = std::chrono::duration<double>(FLIGHT_EASE_TIME).count();
+    const auto fly = [](Camera& camera, Flight& flight, double seconds, double fps) {
+        const auto frames = static_cast<int>(std::lround(seconds * fps));
+        for (int frame = 0; frame < frames; frame++) {
+            flight.advance(camera, 1.0 / fps);
+        }
+    };
+    for (const Kind kind : KINDS) {
+        const double distance = 2e9;
+        const Camera start(view(kind, {1.5e11, 0.0, 0.0}, distance, -60.0, 20.0), WINDOW);
+        const Projection axes = start.projection();
+        // Eased in: from rest it moves by w (t - tau (1 - e^(-t / tau))) at the speed w, then
+        // after a few time constants at full speed
+        Camera camera = start;
+        Flight flight;
+        CHECK(!flight.advance(camera, 0.01));
+        flight.set_key(Key::FORWARD, true);
+        fly(camera, flight, 0.05, 100.0);
+        CHECK_VEC(camera.target_offset(start.view().target),
+                FLIGHT_SPEED * distance * (0.05 - tau * (1.0 - std::exp(-0.05 / tau)))
+                        * axes.forward,
+                1e-9 * distance);
+        fly(camera, flight, 1.95, 100.0);
+        Vec at = camera.view().target;
+        fly(camera, flight, 1.0, 100.0);
+        CHECK_VEC(camera.target_offset(at), FLIGHT_SPEED * distance * axes.forward,
+                1e-6 * distance);
+        // Twice as fast with the fast key, and down and left at full speed too
+        flight.set_key(Key::FAST, true);
+        flight.set_key(Key::FORWARD, false);
+        flight.set_key(Key::DOWN, true);
+        flight.set_key(Key::LEFT, true);
+        fly(camera, flight, 2.0, 100.0);
+        at = camera.view().target;
+        fly(camera, flight, 1.0, 100.0);
+        CHECK_VEC(camera.target_offset(at),
+                FLIGHT_FAST_FACTOR * FLIGHT_SPEED * distance * (axes.down - axes.right),
+                1e-6 * distance);
+        // Released, it eases out: by the speed times the time constant, then stops
+        flight.release_keys();
+        at = camera.view().target;
+        fly(camera, flight, 20.0 * tau, 100.0);
+        CHECK_VEC(camera.target_offset(at),
+                FLIGHT_FAST_FACTOR * FLIGHT_SPEED * distance * tau * (axes.down - axes.right),
+                1e-3 * distance);
+        CHECK(!flight.advance(camera, 0.01));
+        CHECK(camera.view().distance_m == distance);
+
+        // Frame rates: half a second forward and up, then released for half a second (before
+        // the stop, which comes at a frame)
+        std::vector<Vec> ends;
+        for (const double fps : {50.0, 500.0}) {
+            Camera flown = start;
+            Flight keys;
+            keys.set_key(Key::FORWARD, true);
+            keys.set_key(Key::UP, true);
+            fly(flown, keys, 0.5, fps);
+            keys.release_keys();
+            fly(flown, keys, 0.5, fps);
+            ends.push_back(flown.target_offset(start.view().target));
+        }
+        CHECK_VEC(ends[0], ends[1], 1e-9 * distance);
+        CHECK(ends[0].dot(axes.forward) > 0.0 && ends[0].dot(axes.down) < 0.0);
+
+        // Stopped at once while coasting, and with a key held, eased in again from rest
+        Flight stopping;
+        stopping.set_key(Key::FAST, true);
+        stopping.set_key(Key::BACK, true);
+        Camera stopped = start;
+        fly(stopped, stopping, 0.5, 100.0);
+        stopping.set_key(Key::BACK, false);
+        fly(stopped, stopping, 0.1, 100.0);
+        stopping.stop();
+        CHECK(!stopping.advance(stopped, 0.01));
+        stopping.set_key(Key::BACK, true);
+        at = stopped.view().target;
+        stopping.stop();
+        fly(stopped, stopping, 0.05, 100.0);
+        CHECK_VEC(stopped.target_offset(at),
+                -FLIGHT_FAST_FACTOR * FLIGHT_SPEED * distance
+                        * (0.05 - tau * (1.0 - std::exp(-0.05 / tau))) * axes.forward,
+                1e-9 * distance);
+
+        // Looking around while flying forward: it goes where the camera looks
+        Camera steered = start;
+        Flight ahead;
+        ahead.set_key(Key::FORWARD, true);
+        fly(steered, ahead, 1.0, 100.0);
+        steered.look({200.0, 0.0});
+        at = steered.view().target;
+        fly(steered, ahead, 0.1, 100.0);
+        const Vec step = steered.target_offset(at);
+        CHECK_NEAR(step.dot(steered.projection().forward) / step.length(), 1.0, 1e-12);
+    }
+}
+
+// Going to a point that moves meanwhile: eased from where the target was relative to it onto it,
+// the distance by equal factors, at rest at both ends, and there exactly after GO_TO_TIME
+void test_go_to() {
+    using namespace Constants::Graphics;
+    const double duration = std::chrono::duration<double>(GO_TO_TIME).count();
+    for (const Kind kind : KINDS) {
+        Camera camera(view(kind, {1e11, -2e11, 3e9}, 4e10, 30.0, 10.0), WINDOW);
+        Vec point(1.4e11, -2.2e11, 1e9);
+        const Vec offset = camera.target_offset(point);
+        const Vec velocity(3e4, 1e4, 0.0);
+        GoTo go_to(camera, point, 1e8);
+        const int frames = 100;
+        const double dt = duration / frames;
+        std::vector<double> shares;  // of the offset left
+        for (int frame = 1; frame <= frames; frame++) {
+            point += velocity * dt;
+            const bool going = go_to.advance(camera, point, dt);
+            CHECK(going == (frame < frames));
+            shares.push_back(camera.target_offset(point).dot(offset) / offset.lengthSquared());
+            const double s = 1.0 - shares.back();
+            CHECK_NEAR(std::log(camera.view().distance_m),
+                    std::log(4e10) + s * (std::log(1e8) - std::log(4e10)), 1e-9);
+        }
+        // Eased: slow at both ends, half way at half time, monotonic
+        CHECK(shares[0] > 0.999);
+        CHECK_NEAR(shares[frames / 2 - 1], 0.5, 1e-9);
+        CHECK(shares[frames - 2] < 1e-3 && shares[frames - 1] == 0.0);
+        CHECK(std::is_sorted(shares.rbegin(), shares.rend()));
+        CHECK(camera.target_offset(point) == Vec() && camera.view().distance_m == 1e8);
+        CHECK_VEC(window_of(camera, point), WINDOW / 2.0, 1e-9);
+        // A frame past the end changes nothing
+        CHECK(!go_to.advance(camera, point, 1.0));
+        CHECK(camera.target_offset(point) == Vec() && camera.view().distance_m == 1e8);
+    }
+}
+
 void test_orthographic() {
     const Projection projection =
             looking_along_y(Projection::Kind::ORTHOGRAPHIC, {10.0, -50.0, 20.0}, 4.0);
@@ -503,5 +739,10 @@ int main() {
     test_reset_top_view_and_resize();
     test_following();
     test_projection_origin();
+    test_look();
+    test_translate();
+    test_framing();
+    test_flight();
+    test_go_to();
     return Check::result();
 }

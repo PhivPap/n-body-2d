@@ -3,12 +3,14 @@
 #include <chrono>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "ActionLog/ActionLog.hpp"
 #include "Body/Body.hpp"
 #include "BufferedMeanCalculator/BufferedMeanCalculator.hpp"
 #include "Camera/Camera.hpp"
+#include "Camera/Motion.hpp"
 #include "Camera/Projection.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
@@ -41,8 +43,9 @@ public:
         double simulated_elapsed_s;
         double timestep_s;
     };
-    // What dragging the grabbed view does to the camera
-    enum class ViewDrag { TURN, PAN };
+    // What dragging the grabbed view does to the camera: turn it around its target, pan it, or
+    // turn it around its eye (looking around, in flight)
+    enum class ViewDrag { TURN, PAN, LOOK };
 
     // Draws `bodies` on `window`, which it applies the config's frame rate and vsync to, with
     // their entries of the Bodies section (`body_data`) and the date the simulation starts at,
@@ -54,8 +57,8 @@ public:
     void resize_view(sf::Vector2f new_size);
     // A wheel step dollies towards the point under `position` (the event's) at the target's depth
     void zoom_view(double delta, sf::Vector2i position);
-    // The view follows the cursor until it is released: it turns around the camera's target, or
-    // pans it
+    // The view follows the cursor until it is released: it turns around the camera's target, pans
+    // it or looks around
     void grab_view(ViewDrag drag);
     void release_view();
     void toggle_projection();
@@ -89,7 +92,15 @@ public:
     void toggle_group(uint32_t row);
     void solo_group(uint32_t row);
     void show_all_groups();
+    // Both go to the selection's centre of mass over GO_TO_TIME, following it meanwhile; framing
+    // it also sets the distance to show the selection (Camera::framing_distance())
     void center_on_selection_center_of_mass();
+    void frame_selection();
+    // Free flight: the flight keys move the camera while it is on (Flight)
+    void toggle_flight();
+    bool is_flying() const;
+    void set_flight_key(Flight::Key key, bool held);
+    void release_flight_keys();
     void toggle_config_panel();
     void toggle_stats_panel();
     void toggle_commands_panel();
@@ -137,7 +148,8 @@ private:
     sf::RenderWindow& window;
     HdrRenderer renderer{window.getSize()};
     Grid grid;
-    StopWatch frame_sw;  // since the last frame, for the trail fade and the exposure
+    StopWatch frame_sw;  // since the last frame
+    double frame_time_s = 0.0;  // since the last frame, at most FRAME_TIME_MAX
     // Speed and Doppler: velocities relative to the followed selection's, else to the
     // barycentre's, coloured up to velocity_scale (m/s), measured on screen
     sf::Vector3<double> barycentre_velocity;
@@ -147,6 +159,10 @@ private:
     StopWatch velocity_scale_sw;  // since its last measurement
     std::vector<float> velocity_samples;
     Camera camera;
+    bool flying = false;
+    Flight flight;
+    // To the selection, while it goes: any other camera input stops it where it is
+    std::optional<GoTo> go_to{};
     Selector selector;
     IdGroups id_groups = group_ids(bodies, Constants::Graphics::NAMED_GROUP_MAX_SIZE,
             Constants::Graphics::NAMED_SEQUENCE_MAX_SIZE);
@@ -159,6 +175,7 @@ private:
     std::vector<uint32_t> tracked_bodies, previously_tracked;
     std::vector<int32_t> primaries;  // per named body, see Orbit::find_primaries
     std::vector<Orbit::Vec> named_poles;  // per named body, its pole or zero, see Orbit::body_orbit
+    std::unordered_map<uint32_t, double> body_radii;  // of the bodies with one in the Bodies section
     RLCaller primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
     std::optional<Orbit::BodyOrbit> selection_orbit{};
     uint64_t frame = 0;
@@ -196,6 +213,7 @@ private:
     uint8_t body_diameter_pixels = Constants::Graphics::INIT_BODY_PIXEL_DIAMETER;
 
     void drag_view();
+    void fly();
     void update_select_drag();
     bool is_box_selecting() const;
     void cancel_select();

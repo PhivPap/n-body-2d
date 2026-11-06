@@ -15,8 +15,9 @@ bodies, and speed time up or slow it down.
   web. A generator script sets each one up in equilibrium, picks its algorithm, timestep and
   softening, and can check it by running the simulator.
 - **An orbit camera**, in perspective or orthographic projection: drag to turn it around the
-  point it looks at, pan that point, and zoom towards the cursor. A grid marks the scenario's
-  reference plane.
+  point it looks at, pan that point, and zoom towards the cursor; glide to the selection or frame
+  it, or fly freely with the keyboard. It stays exact at any zoom: a followed planet stays on the
+  window's centre pixel down to a nanometre away. A grid marks the scenario's reference plane.
 - **Long-exposure rendering:** bodies add up as light in floating-point buffers, tone mapped
   with an automatic exposure, so a galaxy's dense core and its faint tidal tails show together.
   Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
@@ -76,9 +77,10 @@ probe's Jacobi integral in their turning field, tides move a moon out or in at t
 and the Earth's pole precesses under the Sun's and the Moon's pulls on its bulge as theory says,
 the orbits' and the spins' angular momenta adding up to the same. They also check the viewer's
 projections, its camera (turning, panning, and zooming that keeps the point under the cursor in
-place), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
-inclinations to its planets' equators), orbits traced through perspective and orthographic views,
-named bodies and labels, and the renderer: its colours, tone curve, grid and the trails it keeps in
+place, following a planet without drifting and staying exact a hair's breadth from it, flying,
+looking around and gliding to the selection), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
+inclinations to its planets' equators), orbits traced through perspective and orthographic views
+and their dashes, which stay as many as the screen holds at any zoom, named bodies and labels, and the renderer: its colours, tone curve, grid and the trails it keeps in
 space when the camera moves, and its GPU passes and the grid as drawn, read back from the GPU
 (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
@@ -120,8 +122,8 @@ config).
 
 The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
 moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
-look at a planet's moons, right-drag a box around the planet, press F to follow it and zoom in with
-the mouse wheel.
+look at a planet's moons, right-drag a box around the planet and press Shift+C to frame it, then
+F to follow it; zoom in further with the mouse wheel.
 
 - The simulation starts right away. Close the window (or press Ctrl+C in the terminal) to stop.
 - With `Graphics.enabled` set to `false` in the config it runs without a window, logging its
@@ -154,6 +156,7 @@ the mouse wheel.
 | Mouse wheel         | Zoom: move the camera towards or away from the cursor      |
 | Left-drag           | Turn the camera around the point it looks at               |
 | Shift + left-drag, middle-drag | Pan: move that point with the cursor            |
+| Tab                 | Free flight on or off (below)                              |
 | Right-click         | Select the body under the cursor, or clear the selection   |
 | Right-drag          | Select the bodies in a box                                 |
 | P                   | Perspective or orthographic projection                     |
@@ -162,7 +165,8 @@ the mouse wheel.
 | S                   | Show or hide the selection                                 |
 | D                   | Show or hide the selection's centre of mass                |
 | F                   | Follow the selection                                       |
-| C                   | Centre the view on the selection                           |
+| C                   | Centre the view on the selection, gliding there            |
+| Shift + C           | Frame the selection: glide to it and zoom to fit it        |
 | O                   | Show or hide the selection's predicted orbit               |
 | A                   | Show or hide the predicted orbits of all named bodies      |
 | L                   | Show or hide the names of named bodies                     |
@@ -176,6 +180,31 @@ the mouse wheel.
 | Shift + 1 - 9       | Show only that group of the legend                         |
 | 0                   | Show every group                                           |
 | F1 / F2 / F3 / F4 / F5 / F6 | Show or hide the commands, config, stats, message, inspector and legend panels |
+
+**Free flight** (`Tab`, again to leave) moves the camera itself, the point it looks at and the eye
+together, as in a flight simulator. While it is on, the commands panel lists its keys, and these
+keys fly instead of doing their usual jobs:
+
+| Input (in flight)   | Action                                                     |
+| ------------------- | ---------------------------------------------------------- |
+| W / S               | Forward / back                                             |
+| A / D               | Left / right                                               |
+| Q / E               | Down / up, along the window                                |
+| Shift (held)        | Five times as fast                                         |
+| Left-drag           | Look around: turn the view around the eye                  |
+| Mouse wheel         | Zoom as usual, which also sets the speed                   |
+
+Each second it flies half the distance between the eye and the point it looks at, so zooming in
+slows the flight down along with the view, and it eases in and out over a fraction of a second. Looking
+around turns the view the way turning it does, but around the eye, which stays put. Flying moves
+along the camera's own axes, so it goes where the camera looks.
+
+**Going to the selection.** `C` glides the view onto the selection's centre of mass over half a
+second, following it if it moves meanwhile; `Shift`+`C` also zooms so that the selection's
+bounding sphere fills most of the window (a single body with a radius in the `Bodies` section,
+like the Solar System's planets, fills it; one without keeps the distance). Any other camera
+input stops the glide where it is. Following (`F`) keeps the view exactly where it is relative to
+the selection, at any zoom.
 
 ## Colours, exposure and trails
 
@@ -218,7 +247,7 @@ covers the grid: only light fainter than the grid's lines lets them show through
   body's, the newer one is on top. Selected bodies' trails keep the selection colour until they
   fade.
   Trails freeze while the simulation is paused. When the camera moves (turning, panning, zooming,
-  `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a selection of up to 1,024
+  flying, `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a selection of up to 1,024
   bodies stay, drawn from where the bodies were in space, while every other body's trail starts
   anew. Following the selection changes neither: the trails then show motion relative to it.
 - **Bloom** (`B`) adds a soft glow around light brighter than about half the white point, such
@@ -278,7 +307,9 @@ The 1024 heaviest named bodies are kept.
   as the view shows it: from above, an inclined orbit is foreshortened. Bodies selected together
   have none, since they may be far apart. `A` shows every named body's orbit in light gray (off at
   startup). Dashes keep their places along an orbit, counted from its periapsis, so a followed body
-  moves past them, as it does past the grid.
+  moves past them, as it does past the grid. Where an orbit is seen squeezed on screen, far beyond
+  the point the camera looks at or foreshortened, every second, fourth or further dash is drawn,
+  longer, so that orbits cost no more to draw at any zoom.
 - While the simulation runs, velocities lag positions by half a step, so the elements carry a tiny
   error. They are exact while it's paused.
 

@@ -16,6 +16,33 @@
 static_assert(std::atomic<bool>::is_always_lock_free);
 std::atomic<bool> Controller::sigint_flag = false;
 
+namespace {
+// The keys free flight takes over: W, S, A, D, Q and E, and Shift, whose state is kept whether it
+// is on or not
+std::optional<Flight::Key> flight_key(sf::Keyboard::Scancode code) {
+    using Scan = sf::Keyboard::Scan;
+    switch (code) {
+    case Scan::W:
+        return Flight::Key::FORWARD;
+    case Scan::S:
+        return Flight::Key::BACK;
+    case Scan::A:
+        return Flight::Key::LEFT;
+    case Scan::D:
+        return Flight::Key::RIGHT;
+    case Scan::Q:
+        return Flight::Key::DOWN;
+    case Scan::E:
+        return Flight::Key::UP;
+    case Scan::LShift:
+    case Scan::RShift:
+        return Flight::Key::FAST;
+    default:
+        return std::nullopt;
+    }
+}
+}  // namespace
+
 Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, Ui::Context& ui,
         Hub::ScenarioHub& hub, const std::filesystem::path& config_path,
         std::optional<Hub::ScenarioInfo> scenario)
@@ -27,9 +54,12 @@ Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, U
 // Dear ImGui gets every event first. The view ignores presses and scrolls over the hub (as of the
 // last frame), and the app's keys while it is open, except Esc, which opens and closes it. Releases
 // always reach the view, or a drag that ends over the hub would go on. A press of any key or
-// button also dismisses the intro card. The left button turns the camera (pans it with Shift), the
-// middle button pans it, and the right button selects. The button that grabs the view drags it
-// until it is released: the other one changes nothing meanwhile, and a right press cancels it.
+// button also dismisses the intro card. The left button turns the camera (pans it with Shift;
+// looks around in flight), the middle button pans it, and the right button selects. The button
+// that grabs the view drags it until it is released: the other one changes nothing meanwhile, and
+// a right press cancels it. Flight keys are held from their press to their release (or until the
+// window loses the focus), which reaches the view while the hub is open too: polling the keyboard
+// would miss what the window doesn't see.
 void Controller::handle_events(sf::RenderWindow& window) {
     while (const std::optional event = window.pollEvent()) {
         ui.process_event(*event);
@@ -55,6 +85,10 @@ void Controller::handle_events(sf::RenderWindow& window) {
         else if (event->is<sf::Event::MouseEntered>()) {
             graphics.set_cursor_in_window(true);
         }
+        else if (event->is<sf::Event::FocusLost>()) {
+            graphics.release_flight_keys();
+            tab_held = false;
+        }
         else if (const auto* mouse_clicked = event->getIf<sf::Event::MouseButtonPressed>()) {
             if (over_ui) {
                 continue;
@@ -62,7 +96,9 @@ void Controller::handle_events(sf::RenderWindow& window) {
             if (mouse_clicked->button == sf::Mouse::Button::Left && !view_button) {
                 const bool shift = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift)
                                    || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RShift);
-                graphics.grab_view(shift ? Graphics::ViewDrag::PAN : Graphics::ViewDrag::TURN);
+                graphics.grab_view(graphics.is_flying() ? Graphics::ViewDrag::LOOK
+                                   : shift              ? Graphics::ViewDrag::PAN
+                                                        : Graphics::ViewDrag::TURN);
                 view_button = mouse_clicked->button;
             }
             else if (mouse_clicked->button == sf::Mouse::Button::Middle && !view_button) {
@@ -83,6 +119,14 @@ void Controller::handle_events(sf::RenderWindow& window) {
                 graphics.release_select(mouse_released->position);
             }
         }
+        else if (const auto* key_released = event->getIf<sf::Event::KeyReleased>()) {
+            if (key_released->scancode == sf::Keyboard::Scan::Tab) {
+                tab_held = false;
+            }
+            else if (const auto key = flight_key(key_released->scancode)) {
+                graphics.set_flight_key(*key, false);
+            }
+        }
         else if (const auto* key_pressed = event->getIf<sf::Event::KeyPressed>()) {
             if (key_pressed->scancode == sf::Keyboard::Scan::Escape) {
                 hub.is_open() ? hub.close() : hub.open(config_path);
@@ -91,7 +135,18 @@ void Controller::handle_events(sf::RenderWindow& window) {
             if (hub.is_open()) {
                 continue;  // typed into the hub
             }
+            if (const auto key = flight_key(key_pressed->scancode);
+                    key && (*key == Flight::Key::FAST || graphics.is_flying())) {
+                graphics.set_flight_key(*key, true);
+                continue;
+            }
             switch (key_pressed->scancode) {
+            case sf::Keyboard::Scan::Tab:
+                if (!tab_held) {
+                    graphics.toggle_flight();
+                }
+                tab_held = true;
+                break;
             case sf::Keyboard::Scan::Space:
                 if (sim.get_state() == Simulation::State::PAUSED) {
                     sim.run();
@@ -115,7 +170,8 @@ void Controller::handle_events(sf::RenderWindow& window) {
                 graphics.toggle_follow_selected();
                 break;
             case sf::Keyboard::Scan::C:
-                graphics.center_on_selection_center_of_mass();
+                key_pressed->shift ? graphics.frame_selection()
+                                   : graphics.center_on_selection_center_of_mass();
                 break;
             case sf::Keyboard::Scan::P:
                 graphics.toggle_projection();

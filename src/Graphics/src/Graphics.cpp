@@ -271,9 +271,13 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
     primaries.assign(named_bodies.indices().size(), -1);
     named_poles.assign(named_bodies.indices().size(), {});
     for (const Config::IndexedBodyData& entry : body_data) {
-        const auto rank = named_bodies.rank(static_cast<uint32_t>(entry.index));
+        const auto index = static_cast<uint32_t>(entry.index);
+        const auto rank = named_bodies.rank(index);
         if (entry.data.pole && rank) {
             named_poles[*rank] = *entry.data.pole;
+        }
+        if (entry.data.radius_m) {
+            body_radii[index] = *entry.data.radius_m;
         }
     }
     update_tracked_bodies();
@@ -283,7 +287,8 @@ sf::RenderWindow& Graphics::get_window() {
     return window;
 }
 
-// While the view is grabbed, the cursor's motion since the last frame turns the camera or pans it
+// While the view is grabbed, the cursor's motion since the last frame turns the camera, pans it or
+// looks around
 void Graphics::drag_view() {
     if (opt_view_grabbed_pos) {
         const sf::Vector2i new_cursor_pos = sf::Mouse::getPosition(window);
@@ -291,10 +296,21 @@ void Graphics::drag_view() {
         if (view_drag == ViewDrag::TURN) {
             camera.orbit(drag);
         }
-        else {
+        else if (view_drag == ViewDrag::PAN) {
             camera.pan(drag);
         }
+        else {
+            camera.look(drag);
+        }
         opt_view_grabbed_pos = new_cursor_pos;
+        reset_trails();
+    }
+}
+
+// In flight, the camera moves by the frame's flight: like any other move, it stops a go-to
+void Graphics::fly() {
+    if (flying && flight.advance(camera, frame_time_s)) {
+        go_to.reset();
         reset_trails();
     }
 }
@@ -502,20 +518,16 @@ void Graphics::draw_bodies() {
         }
         update_marker_colors();
     }
-    const auto frame_time = std::min(frame_sw.duration<std::chrono::duration<double>>(),
-            std::chrono::duration<double>(Constants::Graphics::FRAME_TIME_MAX));
-    frame_sw.reset();
     world_trails.update(body_vertex_array,
             {.positions = body_positions_cache.data(), .velocities = body_velocities_cache.data(),
-                    .reference = reference_velocity(),
-                    .frame_time_s = paused ? 0.0 : frame_time.count(),
+                    .reference = reference_velocity(), .frame_time_s = paused ? 0.0 : frame_time_s,
                     .fade_s = trails_fade.count()});
     world_trails.build(body_vertex_array, camera.projection(), sf::Vector2f(camera.window_size()),
             body_diameter_pixels / 2.f + 2.f, color_mode);
     renderer.draw(window, body_vertex_array,
             {.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
                     .trails_fade_s = trails_fade.count(), .paused = paused,
-                    .frame_time_s = frame_time.count(), .velocity_scale = velocity_scale,
+                    .frame_time_s = frame_time_s, .velocity_scale = velocity_scale,
                     .exposure_ev = exposure_ev, .locked_white = locked_white,
                     .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
                             static_cast<float>(stretch_steps)),
@@ -635,23 +647,36 @@ void Graphics::draw_named_bodies() {
     }
 }
 
-// The selection's stats, every frame for the view to follow them, which the inspector shows at
-// the panel refresh rate
+// The selection's stats, every frame for the view to follow them or go to them, which the
+// inspector shows at the panel refresh rate
 void Graphics::update_selection_tracking() {
     if (!selector.has_selection()) {
         cached_selection_stats = std::nullopt;
+        go_to.reset();
         return;
     }
 
     const auto new_selection_stats = selector.compute_stats();
 
     // The camera's target moves with the centre of mass, and the trails with it (the phosphor's
-    // stay on screen): they show motion relative to it
-    if (follow_selected && cached_selection_stats) {
+    // stay on screen): they show motion relative to it. The camera's moves add up exactly
+    // (Camera::move_target()), so that it keeps its offset from the centre of mass. A go-to
+    // places the camera relative to the centre of mass itself, every frame.
+    if (cached_selection_stats) {
         const sf::Vector3<double> moved =
                 new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass;
-        camera.move_target(moved);
-        world_trails.shift(moved);
+        if (follow_selected) {
+            world_trails.shift(moved);
+        }
+        if (go_to) {
+            if (!go_to->advance(camera, new_selection_stats.center_of_mass, frame_time_s)) {
+                go_to.reset();
+            }
+            reset_trails();
+        }
+        else if (follow_selected) {
+            camera.move_target(moved);
+        }
     }
 
     cached_selection_stats = new_selection_stats;
@@ -888,6 +913,7 @@ void Graphics::resize_view(sf::Vector2f new_size) {
 }
 
 void Graphics::zoom_view(double delta, sf::Vector2i position) {
+    go_to.reset();
     if (delta > 0.0 && !camera.dolly(1.0, sf::Vector2<double>(position))) {
         Log::warning("Reached max zoom, cannot zoom in");
     }
@@ -897,18 +923,21 @@ void Graphics::zoom_view(double delta, sf::Vector2i position) {
     reset_trails();
 }
 
-// The cursor shows what the drag does: four arrows while turning, a cross while panning
+// The cursor shows what the drag does: four arrows while turning or looking around, a cross while
+// panning
 void Graphics::grab_view(ViewDrag drag) {
     cancel_select();
+    go_to.reset();
     static const std::optional turn_cursor =
             sf::Cursor::createFromSystem(sf::Cursor::Type::SizeAll);
     static const std::optional pan_cursor = sf::Cursor::createFromSystem(sf::Cursor::Type::Cross);
-    const std::optional<sf::Cursor>& cursor = drag == ViewDrag::TURN ? turn_cursor : pan_cursor;
+    const bool turning = drag != ViewDrag::PAN;
+    const std::optional<sf::Cursor>& cursor = turning ? turn_cursor : pan_cursor;
     if (cursor) {
         window.setMouseCursor(*cursor);
     }
     else {
-        Log::warning("Failed to create {} cursor", drag == ViewDrag::TURN ? "size-all" : "cross");
+        Log::warning("Failed to create {} cursor", turning ? "size-all" : "cross");
     }
     view_drag = drag;
     opt_view_grabbed_pos = sf::Mouse::getPosition(window);
@@ -928,6 +957,7 @@ void Graphics::release_view() {
 // Perspective or orthographic, at the target's scale
 void Graphics::toggle_projection() {
     using Kind = Projection::Kind;
+    go_to.reset();
     camera.set_projection(
             camera.view().kind == Kind::PERSPECTIVE ? Kind::ORTHOGRAPHIC : Kind::PERSPECTIVE);
     update_camera_panel();
@@ -937,6 +967,7 @@ void Graphics::toggle_projection() {
 
 // The config's view
 void Graphics::reset_view() {
+    go_to.reset();
     camera.reset();
     update_camera_panel();
     reset_trails();
@@ -944,6 +975,7 @@ void Graphics::reset_view() {
 }
 
 void Graphics::top_view() {
+    go_to.reset();
     camera.top_view();
     reset_trails();
     action_log.log("Top view");
@@ -999,6 +1031,7 @@ void Graphics::release_select(sf::Vector2i position) {
     }
     cached_selection_stats = selector.has_selection() ? std::optional(selector.compute_stats())
                                                       : std::nullopt;
+    go_to.reset();  // it went to the old selection
     // The next frame works out the orbit, with velocities read with its positions
     selection_orbit = std::nullopt;
     inspector_update_pending = true;
@@ -1179,10 +1212,49 @@ void Graphics::show_all_groups() {
 
 void Graphics::center_on_selection_center_of_mass() {
     if (cached_selection_stats) {
-        camera.centre_on(cached_selection_stats->center_of_mass);
-        reset_trails();
-        action_log.log("Centered on selection CoM");
+        go_to.emplace(camera, cached_selection_stats->center_of_mass, camera.view().distance_m);
+        flight.stop();  // its coasting would stop the go-to
+        action_log.log("Centering on selection CoM");
     }
+}
+
+// The selection's bounding sphere around its centre of mass, with the radii of the bodies that
+// have one: a single body with a radius fills the view, one without keeps the distance
+void Graphics::frame_selection() {
+    if (!cached_selection_stats) {
+        return;
+    }
+    const sf::Vector3<double> centre = cached_selection_stats->center_of_mass;
+    double radius_m = 0.0;
+    for (const uint32_t index : selector.selected()) {
+        const auto body_radius = body_radii.find(index);
+        radius_m = std::max(radius_m,
+                std::sqrt((body_positions_cache[index] - centre).lengthSquared())
+                        + (body_radius != body_radii.end() ? body_radius->second : 0.0));
+    }
+    go_to.emplace(camera, centre,
+            radius_m > 0.0 ? camera.framing_distance(radius_m) : camera.view().distance_m);
+    flight.stop();
+    action_log.log("Framing the selection");
+}
+
+void Graphics::toggle_flight() {
+    flying = !flying;
+    flight.stop();  // no coasting from an earlier flight
+    commands_panel.set_flight(flying);
+    action_log.log(fmt::format("Flight mode: {}", flying ? "Enabled" : "Disabled"));
+}
+
+bool Graphics::is_flying() const {
+    return flying;
+}
+
+void Graphics::set_flight_key(Flight::Key key, bool held) {
+    flight.set_key(key, held);
+}
+
+void Graphics::release_flight_keys() {
+    flight.release_keys();
 }
 
 void Graphics::toggle_config_panel() {
@@ -1249,7 +1321,12 @@ void Graphics::update_simulation_stats(const SimulationStats& sim_stats) {
 
 void Graphics::draw_frame() {
     window.clear(Constants::Graphics::BG_COLOR);
+    const auto frame_time = std::min(frame_sw.duration<std::chrono::duration<double>>(),
+            std::chrono::duration<double>(Constants::Graphics::FRAME_TIME_MAX));
+    frame_time_s = frame_time.count();
+    frame_sw.reset();
     drag_view();
+    fly();
     update_select_drag();
     update_hover_cursor();
     if (bodies.n > 0) {  // an empty universe's data() may be null, which memcpy may not take

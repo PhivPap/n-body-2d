@@ -44,6 +44,7 @@ private:
     Hub::IntroCard intro_card;
     RLCaller stats_update_rate_limiter;
     std::optional<sf::Mouse::Button> view_button;  // the button dragging the view, if any
+    bool tab_held = false;  // so that its key repeats don't toggle flight again
 
     void handle_events(sf::RenderWindow& window);
     void update_panels();

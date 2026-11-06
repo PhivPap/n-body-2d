@@ -37,10 +37,16 @@ public:
     Projection projection() const;
     // The target's offset from `point`, to the precision of their difference
     Projection::Vec target_offset(Projection::Vec point) const;
+    // The distance at which a sphere of `radius_m` around the target spans FRAME_FILL of the
+    // window's smaller side (its outline in perspective), within CAMERA_DISTANCE_RANGE
+    double framing_distance(double radius_m) const;
 
     // Turns the camera around the target by a drag of the cursor (px), CAMERA_TURN_RAD_PER_PX a
     // pixel: what is in front of the target follows it, and the pitch stops at the poles
     void orbit(sf::Vector2<double> drag_px);
+    // Turns the camera around its eye as orbit() turns it around the target: the view turns the
+    // same way, and the target moves so that the eye stays put
+    void look(sf::Vector2<double> drag_px);
     // Moves the target in the view plane by a drag of the cursor (px): what is under the cursor at
     // the target's depth follows it
     void pan(sf::Vector2<double> drag_px);
@@ -50,7 +56,12 @@ public:
     // camera stays, if the distance would leave CAMERA_DISTANCE_RANGE.
     bool dolly(double steps, sf::Vector2<double> cursor_px);
     void move_target(Projection::Vec offset);  // the eye moves along
+    // Moves the eye and the target together by an offset in camera coordinates: along window
+    // right, window down and forward
+    void translate(Projection::Vec camera_offset);
     void centre_on(Projection::Vec point);
+    // Within CAMERA_DISTANCE_RANGE
+    void set_distance(double distance_m);
     void top_view();  // looking down the z axis (pitch 90 degrees), keeping the yaw
     void reset();
     void set_projection(Projection::Kind kind);

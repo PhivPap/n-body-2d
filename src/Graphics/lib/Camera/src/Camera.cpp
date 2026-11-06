@@ -73,6 +73,17 @@ Vec Camera::target_offset(Vec point) const {
     return (current.target - point) + target_error;
 }
 
+// A sphere of radius R at the distance d from the eye shows its outline at R / sqrt(d^2 - R^2)
+// times the focal length from the centre in perspective, and at R / d times it in orthographic
+double Camera::framing_distance(double radius_m) const {
+    using Constants::Graphics::CAMERA_DISTANCE_RANGE;
+    const double q = Constants::Graphics::FRAME_FILL * std::min(size.x, size.y) / 2.0 / focal_px();
+    const double distance_m = current.kind == Projection::Kind::PERSPECTIVE
+                                      ? radius_m * std::sqrt(1.0 + 1.0 / (q * q))
+                                      : radius_m / q;
+    return std::clamp(distance_m, CAMERA_DISTANCE_RANGE.first, CAMERA_DISTANCE_RANGE.second);
+}
+
 // Right moves the eye towards window left around the target, so that what is in front of it
 // follows the cursor, and down raises it: the view turns right and down
 void Camera::turn(sf::Vector2<double> drag_px) {
@@ -86,6 +97,13 @@ void Camera::turn(sf::Vector2<double> drag_px) {
 
 void Camera::orbit(sf::Vector2<double> drag_px) {
     turn(drag_px);
+}
+
+// The eye, at target + distance * direction, stays where it was
+void Camera::look(sf::Vector2<double> drag_px) {
+    const Vec before = eye_direction();
+    turn(drag_px);
+    move_target(current.distance_m * (before - eye_direction()));
 }
 
 void Camera::pan(sf::Vector2<double> drag_px) {
@@ -130,11 +148,22 @@ void Camera::move_target(Vec offset) {
     add(current.target.z, target_error.z, offset.z);
 }
 
+void Camera::translate(Vec camera_offset) {
+    const Projection projection = this->projection();
+    move_target(camera_offset.x * projection.right + camera_offset.y * projection.down
+                + camera_offset.z * projection.forward);
+}
+
 void Camera::centre_on(Vec point) {
     current.target = point;
     target_error = {};
 }
 
+void Camera::set_distance(double distance_m) {
+    using Constants::Graphics::CAMERA_DISTANCE_RANGE;
+    current.distance_m =
+            std::clamp(distance_m, CAMERA_DISTANCE_RANGE.first, CAMERA_DISTANCE_RANGE.second);
+}
 
 void Camera::top_view() {
     current.pitch_rad = std::numbers::pi / 2.0;
