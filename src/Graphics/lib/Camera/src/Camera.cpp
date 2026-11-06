@@ -2,11 +2,22 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include "Constants/Constants.hpp"
 
 using Vec = Projection::Vec;
+
+namespace {
+// a + b = sum + error exactly, whatever their sizes (Knuth's TwoSum)
+double two_sum(double a, double b, double& error) {
+    const double sum = a + b;
+    const double b_part = sum - a;
+    error = (a - (sum - b_part)) + (b - b_part);
+    return sum;
+}
+}  // namespace
 
 
 Camera::Camera(const View& initial, sf::Vector2<double> window_size)
@@ -28,23 +39,43 @@ double Camera::target_scale() const {
     return focal_px() / current.distance_m;
 }
 
+Vec Camera::eye_direction() const {
+    const double cos_pitch = std::cos(current.pitch_rad);
+    return {cos_pitch * std::cos(current.yaw_rad), cos_pitch * std::sin(current.yaw_rad),
+            std::sin(current.pitch_rad)};
+}
+
+// The eye from the target, or in world coordinates where their rounding (half an ulp) moves what
+// is at the target's depth by at most CAMERA_ROUNDING_MAX_PX: the bodies' projection then has no
+// origin to subtract
 Projection Camera::projection() const {
-    const double cos_pitch = std::cos(current.pitch_rad), sin_pitch = std::sin(current.pitch_rad);
-    const double cos_yaw = std::cos(current.yaw_rad), sin_yaw = std::sin(current.yaw_rad);
-    const Vec forward(-cos_pitch * cos_yaw, -cos_pitch * sin_yaw, -sin_pitch);
-    const Vec right(-sin_yaw, cos_yaw, 0.0);
+    const Vec forward = -eye_direction();
+    const Vec right(-std::sin(current.yaw_rad), std::cos(current.yaw_rad), 0.0);
     const double focal = focal_px();
     const bool perspective = current.kind == Projection::Kind::PERSPECTIVE;
-    return {.kind = current.kind, .eye = current.target - current.distance_m * forward,
-            .right = right, .down = forward.cross(right), .forward = forward,
+    const Vec eye = target_error - current.distance_m * forward;
+    const Vec eye_world = current.target + eye;
+    const auto ulp = [](double x) {
+        return std::nextafter(std::abs(x), std::numeric_limits<double>::infinity()) - std::abs(x);
+    };
+    const bool in_world = 0.5 * std::max({ulp(eye_world.x), ulp(eye_world.y), ulp(eye_world.z)})
+                                  * focal / current.distance_m
+                          <= Constants::Graphics::CAMERA_ROUNDING_MAX_PX;
+    return {.kind = current.kind, .origin = in_world ? Vec() : current.target,
+            .eye = in_world ? eye_world : eye, .right = right, .down = forward.cross(right),
+            .forward = forward,
             .scale = perspective ? focal : focal / current.distance_m, .axis_px = size / 2.0,
             .near_m = Constants::Graphics::CAMERA_NEAR_FRACTION * current.distance_m,
             .reference_scale = focal / current.distance_m};
 }
 
-// Right moves the eye towards window left, so that what is in front of the target follows the
-// cursor, and down raises it
-void Camera::orbit(sf::Vector2<double> drag_px) {
+Vec Camera::target_offset(Vec point) const {
+    return (current.target - point) + target_error;
+}
+
+// Right moves the eye towards window left around the target, so that what is in front of it
+// follows the cursor, and down raises it: the view turns right and down
+void Camera::turn(sf::Vector2<double> drag_px) {
     using Constants::Graphics::CAMERA_TURN_RAD_PER_PX;
     constexpr double PI = std::numbers::pi;
     current.yaw_rad =
@@ -53,10 +84,14 @@ void Camera::orbit(sf::Vector2<double> drag_px) {
             -PI / 2.0, PI / 2.0);
 }
 
+void Camera::orbit(sf::Vector2<double> drag_px) {
+    turn(drag_px);
+}
+
 void Camera::pan(sf::Vector2<double> drag_px) {
     const Projection projection = this->projection();
-    current.target -= (drag_px.x * projection.right + drag_px.y * projection.down)
-                      / projection.reference_scale;
+    move_target(-(drag_px.x * projection.right + drag_px.y * projection.down)
+                / projection.reference_scale);
 }
 
 // The point P under the cursor at the target's depth is at the target plus the cursor's offset
@@ -75,21 +110,31 @@ bool Camera::dolly(double steps, sf::Vector2<double> cursor_px) {
     }
     const Projection projection = this->projection();
     const sf::Vector2<double> offset_px = cursor_px - projection.axis_px;
-    const Vec under_cursor = current.target
-                             + (offset_px.x * projection.right + offset_px.y * projection.down)
-                                       / projection.reference_scale;
-    current.target = under_cursor + k * (current.target - under_cursor);
+    const Vec to_cursor = (offset_px.x * projection.right + offset_px.y * projection.down)
+                          / projection.reference_scale;
+    move_target((1.0 - k) * to_cursor);
     current.distance_m = distance_m;
     return true;
 }
 
+// The rounding of each coordinate's sum goes into the error, and the error into the coordinate
+// once it reaches half an ulp of it
 void Camera::move_target(Vec offset) {
-    current.target += offset;
+    const auto add = [](double& sum, double& error, double offset) {
+        double rounding = 0.0;
+        const double moved = two_sum(sum, offset, rounding);
+        sum = two_sum(moved, error + rounding, error);
+    };
+    add(current.target.x, target_error.x, offset.x);
+    add(current.target.y, target_error.y, offset.y);
+    add(current.target.z, target_error.z, offset.z);
 }
 
 void Camera::centre_on(Vec point) {
     current.target = point;
+    target_error = {};
 }
+
 
 void Camera::top_view() {
     current.pitch_rad = std::numbers::pi / 2.0;
@@ -97,6 +142,7 @@ void Camera::top_view() {
 
 void Camera::reset() {
     current = initial;
+    target_error = {};
 }
 
 void Camera::set_projection(Projection::Kind kind) {

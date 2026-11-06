@@ -332,14 +332,15 @@ void test_write_velocities() {
         CHECK(speeds_written && receding_written);
     }
 
-    // Many bodies through a turned camera, in the loops' vectors and their remainders: as one
-    // body through Projection::line_of_sight()
+    // Many bodies through a turned camera whose positions are taken from an origin, in the loops'
+    // vectors and their remainders: as one body through Projection::line_of_sight()
     std::mt19937 rng(3);
     std::uniform_real_distribution<double> uniform(-1.0, 1.0);
     const Vector forward = Vector(0.3, -0.5, -0.8).normalized();
     const Vector right = Vector(0.0, 0.0, 1.0).cross(forward).normalized();
     for (const Kind kind : {Kind::PERSPECTIVE, Kind::ORTHOGRAPHIC}) {
-        const Projection turned = {.kind = kind, .eye = {4e11, -1e11, 3e11}, .right = right,
+        const Projection turned = {.kind = kind, .origin = {3e11, 2e11, -1e11},
+                .eye = {1e11, -3e11, 4e11}, .right = right,
                 .down = forward.cross(right), .forward = forward, .scale = 1000.0,
                 .axis_px = {800.0, 450.0}, .near_m = 1e8, .reference_scale = 1e-9};
         const uint64_t n = 37;

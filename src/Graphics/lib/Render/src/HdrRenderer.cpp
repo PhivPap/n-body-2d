@@ -593,17 +593,20 @@ void fill_speeds(const sf::Vector3<double>* velocities, sf::Vector3<double> refe
     }
 }
 
-// write_velocities()'s velocities along the lines of sight of a projection of kind K
-template <Projection::Kind K>
+// write_velocities()'s velocities along the lines of sight of a projection of kind K, from its
+// origin only FROM_ORIGIN (see Projection::origin)
+template <Projection::Kind K, bool FROM_ORIGIN>
 void fill_receding(const Projection& projection, const sf::Vector3<double>* positions,
         const sf::Vector3<double>* velocities, sf::Vector3<double> reference,
         sf::Vertex* vertices, uint64_t n) {
-    const sf::Vector3<double> eye = projection.eye, forward = projection.forward;
+    const sf::Vector3<double> origin = projection.origin, eye = projection.eye,
+                              forward = projection.forward;
     for (uint64_t i = 0; i < n; i++) {
         const sf::Vector3<double> v = velocities[i] - reference;
         double receding = v.dot(forward);
         if constexpr (K == Projection::Kind::PERSPECTIVE) {  // Projection::line_of_sight()
-            const sf::Vector3<double> offset = positions[i] - eye;
+            const sf::Vector3<double> offset =
+                    FROM_ORIGIN ? (positions[i] - origin) - eye : positions[i] - eye;
             receding = v.dot(offset)
                        / std::sqrt(std::max(offset.dot(offset),
                                std::numeric_limits<double>::min()));
@@ -625,12 +628,16 @@ void write_velocities(sf::VertexArray& bodies, const Projection& projection,
     if (!line_of_sight) {
         fill_speeds(velocities, reference, &bodies[0], n);
     }
-    else if (projection.kind == Kind::PERSPECTIVE) {
-        fill_receding<Kind::PERSPECTIVE>(projection, positions, velocities, reference,
+    else if (projection.kind == Kind::ORTHOGRAPHIC) {
+        fill_receding<Kind::ORTHOGRAPHIC, false>(projection, positions, velocities, reference,
+                &bodies[0], n);
+    }
+    else if (projection.origin != sf::Vector3<double>()) {
+        fill_receding<Kind::PERSPECTIVE, true>(projection, positions, velocities, reference,
                 &bodies[0], n);
     }
     else {
-        fill_receding<Kind::ORTHOGRAPHIC>(projection, positions, velocities, reference,
+        fill_receding<Kind::PERSPECTIVE, false>(projection, positions, velocities, reference,
                 &bodies[0], n);
     }
 }

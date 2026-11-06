@@ -67,7 +67,8 @@ void test_camera_projection() {
     const double distance = 1e12, scale = focal_px / distance;
     const Camera above(view(Kind::PERSPECTIVE, target, distance, -90.0, 90.0), WINDOW);
     const Projection projection = above.projection();
-    CHECK_VEC(projection.eye, target + Vec(0.0, 0.0, distance), 1e-3);
+    CHECK(projection.origin == Vec());  // world coordinates place the eye to 1e-16 px
+    CHECK_VEC(projection.eye_position(), target + Vec(0.0, 0.0, distance), 1e-3);
     CHECK_VEC(projection.forward, Vec(0.0, 0.0, -1.0), 1e-15);
     CHECK_VEC(projection.right, Vec(1.0, 0.0, 0.0), 1e-15);
     CHECK_VEC(projection.down, Vec(0.0, -1.0, 0.0), 1e-15);
@@ -87,7 +88,7 @@ void test_camera_projection() {
 
     const Camera side(view(Kind::PERSPECTIVE, target, distance, -90.0, 0.0), WINDOW);
     const Projection from_side = side.projection();
-    CHECK_VEC(from_side.eye, target + Vec(0.0, -distance, 0.0), 1e-3);
+    CHECK_VEC(from_side.eye_position(), target + Vec(0.0, -distance, 0.0), 1e-3);
     CHECK_VEC(from_side.down, Vec(0.0, 0.0, -1.0), 1e-15);
     CHECK_VEC(from_side.to_window(target + Vec(1e9, 0.0, 2e9)),
             Vec(800.0 + 1e9 * scale, 450.0 - 2e9 * scale, distance), 1e-3);
@@ -115,7 +116,8 @@ void test_camera_projection() {
         CHECK_NEAR(p.right.dot(p.down), 0.0, 1e-15);
         CHECK_VEC(p.right.cross(p.down), p.forward, 1e-15);
         CHECK(p.right.z == 0.0);
-        CHECK_VEC(p.eye + camera.view().distance_m * p.forward, camera.view().target, 1e-4);
+        CHECK_VEC(p.eye_position() + camera.view().distance_m * p.forward, camera.view().target,
+                1e-4);
     }
 }
 
@@ -138,7 +140,7 @@ void test_pan_and_dolly() {
         const Vec held = under(camera, cursor);
         const Projection before = camera.projection();
         const Vec nearer = before.kind == Kind::PERSPECTIVE
-                                   ? before.eye + 0.6 * (held - before.eye)
+                                   ? before.eye_position() + 0.6 * (held - before.eye_position())
                                    : held - 0.4 * distance * before.forward;
         CHECK_VEC(window_of(camera, nearer), cursor, 1e-6);
         CHECK(camera.dolly(3.0, cursor));
@@ -184,7 +186,8 @@ void test_orbit() {
         const Projection right = camera.projection();
         CHECK_NEAR(camera.view().yaw_rad,
                 30.0 * DEG - 20.0 * Constants::Graphics::CAMERA_TURN_RAD_PER_PX, 1e-15);
-        CHECK((right.eye - before.eye).dot(before.right) < 0.0);  // what is in front moves right
+        // What is in front moves right
+        CHECK((right.eye_position() - before.eye_position()).dot(before.right) < 0.0);
         CHECK_VEC(right.to_window(target), Vec(800.0, 450.0, 2e9), 1e-6);
         camera.orbit({0.0, 10.0});
         CHECK(camera.projection().eye.z > right.eye.z);  // dragged down: from higher up
@@ -283,9 +286,9 @@ void test_reset_top_view_and_resize() {
     CHECK(reset.distance_m == start.distance_m && reset.yaw_rad == start.yaw_rad);
     CHECK(reset.pitch_rad == start.pitch_rad && reset.fov_rad == start.fov_rad);
 
-    const Vec eye = camera.projection().eye;
+    const Vec eye = camera.projection().eye_position();
     camera.move_target({5e8, -5e8, 2e8});
-    CHECK_VEC(camera.projection().eye, eye + Vec(5e8, -5e8, 2e8), 1e-6);
+    CHECK_VEC(camera.projection().eye_position(), eye + Vec(5e8, -5e8, 2e8), 1e-6);
     camera.centre_on({1.0, 2.0, 3.0});
     CHECK(camera.view().target == Vec(1.0, 2.0, 3.0));
     CHECK_VEC(window_of(camera, {1.0, 2.0, 3.0}), WINDOW / 2.0, 1e-9);
@@ -295,6 +298,74 @@ void test_reset_top_view_and_resize() {
     CHECK(camera.window_size() == sf::Vector2<double>(800.0, 1800.0));
     CHECK_VEC(window_of(camera, {1.0, 2.0, 3.0}), sf::Vector2<double>(400.0, 900.0), 1e-9);
     CHECK_NEAR(camera.target_scale(), 2.0 * scale, 1e-12 * scale);
+}
+
+// Following a body far from the origin, the target moves by each frame's change of the body's
+// position, and those moves add up exactly: through 100,000 frames the target keeps an offset
+// from the body that its coordinates can't hold, a tenth of their ulp, to the last bit. The camera,
+// 100 um from it, then shows the body and the next point of the world's grid beside it, 30 um
+// away, where a camera at the origin shows them, and pans and dollies there as that one does: an
+// eye placed in world coordinates would round to that ulp.
+void test_following() {
+    for (const Kind kind : KINDS) {
+        Vec body(1.4e11, -5.3e10, 2.1e7);
+        Camera camera(view(kind, body, 1e-4, 30.0, 40.0), WINDOW);
+        const Vec offset(3e-6, -2e-6, 1e-6);
+        camera.move_target(offset);
+        // 100 s of an orbit at 30 km/s, in frames of 1 to 1.5 ms
+        const Vec velocity(-1.1e4, 2.8e4, 15.0);
+        for (int frame = 0; frame < 100000; frame++) {
+            const Vec moved = body + (1e-3 + 5e-4 * std::sin(frame)) * velocity;
+            camera.move_target(moved - body);
+            body = moved;
+        }
+        CHECK_VEC(camera.target_offset(body), offset, 1e-20);
+
+        Camera at_origin(view(kind, offset, 1e-4, 30.0, 40.0), WINDOW);
+        const Vec beside(std::nextafter(body.x, 2.0 * body.x) - body.x, 0.0, 0.0);
+        CHECK(beside.x > 2e-5 && beside.x < 4e-5);
+        CHECK_VEC(window_of(camera, body), window_of(at_origin, {}), 1e-6);
+        CHECK_VEC(window_of(camera, body + beside), window_of(at_origin, beside), 1e-6);
+        CHECK((window_of(camera, body) - WINDOW / 2.0).length() > 10.0);
+        camera.pan({50.0, -20.0});
+        at_origin.pan({50.0, -20.0});
+        CHECK_VEC(window_of(camera, body), window_of(at_origin, {}), 1e-6);
+        CHECK(camera.dolly(10.0, {300.0, 600.0}) && at_origin.dolly(10.0, {300.0, 600.0}));
+        CHECK_VEC(window_of(camera, body + beside), window_of(at_origin, beside), 1e-6);
+        // Centred on it, at the window's centre
+        camera.centre_on(body);
+        CHECK(camera.target_offset(body) == Vec());
+        CHECK_VEC(window_of(camera, body), WINDOW / 2.0, 1e-9);
+    }
+}
+
+// The eye is placed in world coordinates while their rounding moves what is at the target's depth
+// by at most CAMERA_ROUNDING_MAX_PX, and from the target closer in: 17 m from a body at 1.4e11 m,
+// whose coordinates are 30 um apart. Either way the camera shows the same.
+void test_projection_origin() {
+    using Constants::Graphics::CAMERA_ROUNDING_MAX_PX;
+    const Vec target(1.4e11, -5.3e10, 2.1e7);
+    const double ulp = std::nextafter(1.4e11, 2e11) - 1.4e11;
+    const double focal_px = 450.0 / std::tan(22.5 * DEG);
+    const double threshold = 0.5 * ulp * focal_px / CAMERA_ROUNDING_MAX_PX;
+    for (const Kind kind : KINDS) {
+        for (const double factor : {0.5, 2.0}) {
+            const Camera camera(view(kind, target, factor * threshold, 30.0, 40.0), WINDOW);
+            const Projection p = camera.projection();
+            CHECK((p.origin == Vec()) == (factor > 1.0));
+            CHECK((p.origin == target) == (factor < 1.0));
+            CHECK_VEC(p.eye_position(), target - factor * threshold * p.forward, ulp);
+            // The other way round
+            Projection other = p;
+            other.origin = p.origin == Vec() ? target : Vec();
+            other.eye = p.eye_position() - other.origin;
+            for (const Vec offset : {Vec(), Vec(2.0, -3.0, 1.0), Vec(-4.0, 0.0, -2.5)}) {
+                const Vec a = p.to_window(target + offset), b = other.to_window(target + offset);
+                CHECK_NEAR(a.x, b.x, 2.0 * CAMERA_ROUNDING_MAX_PX);
+                CHECK_NEAR(a.y, b.y, 2.0 * CAMERA_ROUNDING_MAX_PX);
+            }
+        }
+    }
 }
 
 void test_orthographic() {
@@ -430,5 +501,7 @@ int main() {
     test_near_plane();
     test_switch_projection();
     test_reset_top_view_and_resize();
+    test_following();
+    test_projection_origin();
     return Check::result();
 }

@@ -16,13 +16,19 @@
 // camera coordinates are its offset from the eye along `right`, `down` and `forward`: window x and
 // y grow with the first two from where the view axis meets the window, and the third is the
 // position's depth. Perspective divides the first two by the depth and shows only what is in
-// front of the near plane; orthographic scales them alike at every depth.
+// front of the near plane; orthographic scales them alike at every depth. Positions may be taken
+// relative to an `origin` first, such as a camera's target, where the eye is then placed exactly:
+// world coordinates round to their ulps (30 um at 1 AU), and an eye among them would too, while
+// positions near the origin keep their offsets from it to the last bit at any zoom. A zero origin
+// spares the bodies' loops the subtraction.
 struct Projection {
     enum class Kind { PERSPECTIVE, ORTHOGRAPHIC };
     using Vec = sf::Vector3<double>;
 
     Kind kind;
-    Vec eye;                      // the camera; in orthographic, any point on the view axis
+    Vec origin{};                 // where positions are taken from
+    Vec eye;                      // the camera, from `origin`; in orthographic, any point on the
+                                  // view axis
     Vec right, down, forward;     // orthonormal, right x down = forward
     double scale;                 // perspective: the focal length [px]; orthographic: [px/m]
     sf::Vector2<double> axis_px;  // where the view axis meets the window
@@ -37,7 +43,12 @@ struct Projection {
     }
 
     Vec to_camera(Vec world) const {
-        return camera_offset(world - eye);
+        return camera_offset((world - origin) - eye);
+    }
+
+    // The eye in world coordinates, rounded to them
+    Vec eye_position() const {
+        return origin + eye;
     }
 
     // The window position (x, y) and the depth (z) of camera coordinates in front of the near plane
@@ -62,7 +73,7 @@ struct Projection {
         if (kind == Kind::ORTHOGRAPHIC) {
             return forward;
         }
-        const Vec offset = world - eye;
+        const Vec offset = (world - origin) - eye;
         return offset
                / std::sqrt(std::max(offset.lengthSquared(), std::numeric_limits<double>::min()));
     }

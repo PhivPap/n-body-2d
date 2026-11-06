@@ -110,15 +110,18 @@ void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
 // projected straight into them, GCC builds the interleaved pairs and works out the cursor test
 // apart (at 1M bodies, 0.57 ms against 0.45 orthographic, 0.92 against 0.63 in perspective).
 // Clamping, not selecting, what is stored keeps the float conversion out of a branch: a
-// conversion may trap, and the loop wouldn't vectorize.
-template <Projection::Kind K, typename Search>
+// conversion may trap, and the loop wouldn't vectorize. Positions are taken from the projection's
+// origin first only FROM_ORIGIN, where it isn't zero: that costs the pass 5%, and the same with
+// the eye's coordinates added to the sums as FMAs (registers spill).
+template <Projection::Kind K, bool FROM_ORIGIN, typename Search>
 void project_bodies(const Projection& projection, const sf::Vector3<double>* positions,
         sf::Vertex* vertices, uint64_t n, sf::Vector2f cursor, float radius_squared,
         Search search) {
     using namespace Constants::Graphics;
     constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
     // In camera coordinates, scaled
-    const sf::Vector3<double> eye = projection.eye, right = projection.scale * projection.right,
+    const sf::Vector3<double> origin = projection.origin, eye = projection.eye,
+                              right = projection.scale * projection.right,
                               down = projection.scale * projection.down;
     const sf::Vector3<double> forward = projection.forward;
     const sf::Vector2<double> axis = projection.axis_px;
@@ -128,7 +131,8 @@ void project_bodies(const Projection& projection, const sf::Vector3<double>* pos
         const uint64_t count = std::min(n - begin, HOVER_CHUNK_SIZE);
         const sf::Vector3<double>* chunk = positions + begin;
         for (uint64_t i = 0; i < count; i++) {
-            const sf::Vector3<double> offset = chunk[i] - eye;
+            const sf::Vector3<double> offset =
+                    FROM_ORIGIN ? (chunk[i] - origin) - eye : chunk[i] - eye;
             double x = offset.dot(right), y = offset.dot(down);
             if constexpr (K == Projection::Kind::PERSPECTIVE) {
                 // NaN behind the near plane: selecting between constants keeps the division, which
@@ -401,13 +405,22 @@ std::optional<uint32_t> Graphics::transform_bodies() {
     };
     const sf::Vector3<double>* positions = body_positions_cache.data();
     sf::Vertex* vertices = &body_vertex_array[0];
-    if (projection.kind == Kind::PERSPECTIVE) {
-        project_bodies<Kind::PERSPECTIVE>(projection, positions, vertices, bodies.n, cursor,
+    const bool from_origin = projection.origin != sf::Vector3<double>();
+    if (projection.kind == Kind::PERSPECTIVE && from_origin) {
+        project_bodies<Kind::PERSPECTIVE, true>(projection, positions, vertices, bodies.n, cursor,
                 radius_squared, search);
     }
+    else if (projection.kind == Kind::PERSPECTIVE) {
+        project_bodies<Kind::PERSPECTIVE, false>(projection, positions, vertices, bodies.n,
+                cursor, radius_squared, search);
+    }
+    else if (from_origin) {
+        project_bodies<Kind::ORTHOGRAPHIC, true>(projection, positions, vertices, bodies.n,
+                cursor, radius_squared, search);
+    }
     else {
-        project_bodies<Kind::ORTHOGRAPHIC>(projection, positions, vertices, bodies.n, cursor,
-                radius_squared, search);
+        project_bodies<Kind::ORTHOGRAPHIC, false>(projection, positions, vertices, bodies.n,
+                cursor, radius_squared, search);
     }
     return heaviest.index;
 }

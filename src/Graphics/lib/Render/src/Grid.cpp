@@ -190,7 +190,7 @@ void Grid::draw(sf::RenderTarget& target, const Projection& projection, Projecti
     const bool perspective = projection.kind == Projection::Kind::PERSPECTIVE;
     const auto vec3 = [](Vec v) { return sf::Glsl::Vec3(sf::Vector3f(v)); };
     shader.setUniform("perspective", perspective);
-    shader.setUniform("eye", vec3((projection.eye - centre) / radius_m));
+    shader.setUniform("eye", vec3(((projection.origin - centre) + projection.eye) / radius_m));
     shader.setUniform("right", vec3(projection.right));
     shader.setUniform("down", vec3(projection.down));
     shader.setUniform("forward", vec3(projection.forward));

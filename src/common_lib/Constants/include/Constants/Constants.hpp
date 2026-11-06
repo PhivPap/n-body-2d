@@ -68,6 +68,9 @@ constexpr Range<double> CAMERA_PITCH_DEG_RANGE = {-90.0, 90.0};
 constexpr double CAMERA_TURN_RAD_PER_PX = 0.005;
 constexpr double CAMERA_NEAR_FRACTION = 1e-3;
 constexpr double ZOOM_FACTOR = 1.08;
+// The camera's eye is placed in world coordinates while their rounding moves what is at its
+// target's depth by at most CAMERA_ROUNDING_MAX_PX, and relative to its target closer in
+constexpr double CAMERA_ROUNDING_MAX_PX = 1e-3;
 // The reference grid: lines in the world's x-y plane at the multiples of powers of
 // GRID_SPACING_FACTOR metres, which fade in from GRID_MIN_SPACING_PX apart on screen to
 // GRID_FULL_SPACING_PX, in GRID_COLOR: a pixel takes GRID_LEVELS levels from the finest that fades
@@ -243,6 +246,7 @@ static_assert(CAMERA_FOV_DEG_RANGE.first > 0 && CAMERA_FOV_DEG_RANGE.second < 18
 static_assert(CAMERA_PITCH_DEG_RANGE.first >= -90 && CAMERA_PITCH_DEG_RANGE.second <= 90);
 static_assert(CAMERA_TURN_RAD_PER_PX > 0);
 static_assert(CAMERA_NEAR_FRACTION > 0 && CAMERA_NEAR_FRACTION < 1);
+static_assert(CAMERA_ROUNDING_MAX_PX > 0);
 static_assert(ZOOM_FACTOR > 1.0);
 // A whole factor: a coarser level's lines are lines of every finer level
 static_assert(GRID_SPACING_FACTOR >= 2.0
