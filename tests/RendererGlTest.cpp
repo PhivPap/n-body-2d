@@ -533,6 +533,34 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     image = window.getTexture().copyToImage();
     const sf::Color shown = image.getPixel({128, 96});
     CHECK(shown.r >= 250 && shown.b < 120);
+    // Its row the same at a white point 2^30 times as low, far below the curve's softening, as a
+    // surface near the eye spreads its light thinly: GLSL's asinh, 0 there in single precision,
+    // had made the curve 0 / 0 (which the disc's centre passed, min(NaN, 1) being 1), and with
+    // bloom every pixel it reached saturated; it stays dark far from the disc
+    const float faint_light = std::exp2(-30.f);
+    renderer.set_groups(
+            std::vector{group(sf::Color::White), group(orange), group(orange, faint_light)});
+    white.locked_white = per_px * faint_light;
+    DiscScene faint_hue;
+    faint_hue.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 2);
+    const auto shoot = [&](const HdrRenderer::Frame& f) {
+        window.clear(sf::Color::Black);
+        renderer.draw(window, vertices(faint_hue.bodies), f, no_lines, faint_hue.batch);
+        window.display();
+        return window.getTexture().copyToImage();
+    };
+    const sf::Image faint_image = shoot(white);
+    int row_error = 0;
+    for (uint32_t x = 90; x < 166; x++) {
+        const sf::Color a = image.getPixel({x, 96}), b = faint_image.getPixel({x, 96});
+        row_error = std::max({row_error, std::abs(a.r - b.r), std::abs(a.g - b.g),
+                std::abs(a.b - b.b)});
+    }
+    CHECK(row_error <= 2);
+    HdrRenderer::Frame bloomed = white;
+    bloomed.bloom = true;
+    const sf::Color corner = shoot(bloomed).getPixel({10, 10});
+    CHECK(corner.r == 0 && corner.g == 0 && corner.b == 0);
     // A dim disc alone sets the white point below AUTO_WHITE_MIN, and below the histogram's bottom
     // without discs, 2^EXPOSURE_LOG2_MIN (within its bin, up to its upper edge), where a dim body
     // doesn't

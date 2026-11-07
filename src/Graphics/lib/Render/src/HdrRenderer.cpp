@@ -466,8 +466,8 @@ void main() {
     float I = dot(c, LUMA);
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float A = asinh(max(white, 1e-30) / beta);
-    c *= I > 0.0 ? beta * sinh(min(asinh(I / beta) / A, 1.0) * shown * A) / I : 0.0;
+    float A = tone_asinh(max(white, 1e-30) / beta);
+    c *= I > 0.0 ? beta * tone_sinh(min(tone_asinh(I / beta) / A, 1.0) * shown * A) / I : 0.0;
     bool selected = segment_selected * w * SELECT_COVERAGE_GAIN >= 1.0;
     gl_FragColor = vec4(c, selected ? shown : 0.0);
     gl_FragDepth = w >= TRAIL_TAKEOVER_MIN && t >= 0.0 ? segment_age / fade_time : 1.0;
@@ -502,26 +502,27 @@ void main() {
     vec4 light = max(texture2D(deposits, uv), texture2D(swept, uv));
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float A = asinh(max(white, 1e-30) / beta);
+    float A = tone_asinh(max(white, 1e-30) / beta);
     bool old_selected = old.a < 0.0;
     float age = (old_selected ? -1.0 - old.a : old.a) + frame_time;
     float old_level = age < fade_time
-            ? (old_selected ? 1.0 : min(asinh(dot(old.rgb, LUMA) / beta) / A, 1.0))
+            ? (old_selected ? 1.0 : min(tone_asinh(dot(old.rgb, LUMA) / beta) / A, 1.0))
                       * (1.0 - age / fade_time)
             : 0.0;
     float I = dot(light.rgb, LUMA);
     bool selected = light.a * SELECT_COVERAGE_GAIN >= 1.0;
-    float level = selected ? 1.0 : min(asinh(I / beta) / A, 1.0);
+    float level = selected ? 1.0 : min(tone_asinh(I / beta) / A, 1.0);
     vec3 hue = light.rgb / max(max(light.r, max(light.g, light.b)), 1e-30);
     vec3 old_hue = old.rgb / max(max(old.r, max(old.g, old.b)), 1e-30);
     bool other = any(greaterThan(abs(hue - old_hue), vec3(TRAIL_HUE_TOLERANCE)));
     if (other && I >= TRAIL_TAKEOVER_MIN) {
-        level = max(level, min(asinh(max(I, 1.0) / beta) / A, 1.0));
+        level = max(level, min(tone_asinh(max(I, 1.0) / beta) / A, 1.0));
     }
     if (I > 0.0 && level >= old_level) {
         // Another colour's light as it shows now, under what this light leaves uncovered
         vec3 under = other && !old_selected && old_level > 0.0
-                ? old.rgb * (beta * sinh(old_level * A) / dot(old.rgb, LUMA) * max(0.0, 1.0 - I))
+                ? old.rgb
+                          * (beta * tone_sinh(old_level * A) / dot(old.rgb, LUMA) * max(0.0, 1.0 - I))
                 : vec3(0.0);
         gl_FragColor = vec4(light.rgb + under, selected ? -1.0 : 0.0);
     }
@@ -678,14 +679,14 @@ void main() {
     vec3 c = pixel.rgb;
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float A = asinh(max(white, 1e-30) / beta);
+    float A = tone_asinh(max(white, 1e-30) / beta);
     float shown = 1.0;  // a trail's share of its display level, by its age
     bool selected = false;
     if (trails) {  // the light shown at that share, keeping its hue
         selected = pixel.a < 0.0;
         shown = max(0.0, 1.0 - (selected ? -1.0 - pixel.a : pixel.a) / fade_time);
         float I = dot(c, LUMA);
-        c *= I > 0.0 ? beta * sinh(min(asinh(I / beta) / A, 1.0) * shown * A) / I : 0.0;
+        c *= I > 0.0 ? beta * tone_sinh(min(tone_asinh(I / beta) / A, 1.0) * shown * A) / I : 0.0;
 #ifdef WORLD
         vec4 kept = texture2D(world_trails, uv);
         c = max(c, kept.rgb);
@@ -697,7 +698,7 @@ void main() {
         c += bloom_strength * texture2D(bloom_image, uv).rgb;
     }
     float I = dot(c, LUMA);
-    float d = I > 0.0 ? asinh(I / beta) / A : 0.0;
+    float d = I > 0.0 ? tone_asinh(I / beta) / A : 0.0;
     float level = min(d, 1.0);
     vec3 color = vec3(0.0);  // black stays black: no dither, no colormap
     if (selected || level > 0.0) {
@@ -795,6 +796,21 @@ void main() {
 }
 )glsl";
 
+// The tone curve's asinh and its inverse's sinh, which every shader gets. GLSL's lose everything
+// to cancellation at small arguments (NVIDIA's asinh is 0 below about 1e-7): a white point that
+// far below the curve's softening, as a disc's surface near the eye has, made the curve 0 / 0,
+// whose NaN min() took as 1, saturating every pixel with a trace of light (bloom's coarse levels
+// in 32-px blocks). Below 1e-2 their series' first two terms, within 1e-9 of them.
+constexpr std::string_view tone_functions = R"glsl(
+float tone_asinh(float x) {
+    return abs(x) < 1e-2 ? x * (1.0 - x * x / 6.0) : asinh(x);
+}
+
+float tone_sinh(float x) {
+    return abs(x) < 1e-2 ? x * (1.0 + x * x / 6.0) : sinh(x);
+}
+)glsl";
+
 // A shader's source: GLSL 1.50 (OpenGL 3.2, for the geometry shader) with the compatibility
 // profile's built-ins, which SFML's drawing feeds, the constants it shares with Constants.hpp,
 // `defines`, then `body`
@@ -822,7 +838,7 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                    SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN, TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
                    CUE_SIZE_STEPS_PER_OCTAVE, CUE_GROWTH_EXPONENT, CUE_GROWTH_MAX,
                    Cue::depth_log2_max(), DISC_SELECT_RIM_PX)
-           + std::string(body);
+           + std::string(tone_functions) + std::string(body);
 }
 
 // A ramp's stops as the deposit shader takes them: linear, padded to MAX_RAMP_STOPS
