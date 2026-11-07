@@ -71,12 +71,15 @@ constexpr double ZOOM_FACTOR = 1.08;
 // The camera's eye is placed in world coordinates while their rounding moves what is at its
 // target's depth by at most CAMERA_ROUNDING_MAX_PX, and relative to its target closer in
 constexpr double CAMERA_ROUNDING_MAX_PX = 1e-3;
-// Free flight (Tab) moves the camera FLIGHT_SPEED times its distance a second, FLIGHT_FAST_FACTOR
+// Free flight (Tab) moves the camera FLIGHT_SPEED times its distance a second, by FLIGHT_SPEED_STEP
+// faster or slower a wheel step, up to FLIGHT_SPEED_STEPS_MAX steps either way, FLIGHT_FAST_FACTOR
 // times that with Shift, easing towards the keys' velocity with the time constant
-// FLIGHT_EASE_TIME, and stops below FLIGHT_STOP_FRACTION of FLIGHT_SPEED. Going to the selection
+// FLIGHT_EASE_TIME, and stops below FLIGHT_STOP_FRACTION of its speed. Going to the selection
 // (C, Shift+C) takes GO_TO_TIME, eased in and out; framing it (Shift+C) spans its bounding sphere
 // across FRAME_FILL of the window's smaller side.
 constexpr double FLIGHT_SPEED = 0.5;
+constexpr double FLIGHT_SPEED_STEP = 1.25;
+constexpr int FLIGHT_SPEED_STEPS_MAX = 40;
 constexpr double FLIGHT_FAST_FACTOR = 5.0;
 constexpr auto FLIGHT_EASE_TIME = std::chrono::milliseconds(150);
 constexpr double FLIGHT_STOP_FRACTION = 1e-3;
@@ -288,6 +291,7 @@ static_assert(CAMERA_TURN_RAD_PER_PX > 0);
 static_assert(CAMERA_NEAR_FRACTION > 0 && CAMERA_NEAR_FRACTION < 1);
 static_assert(CAMERA_ROUNDING_MAX_PX > 0);
 static_assert(FLIGHT_SPEED > 0 && FLIGHT_FAST_FACTOR >= 1 && FLIGHT_EASE_TIME.count() > 0);
+static_assert(FLIGHT_SPEED_STEP > 1 && FLIGHT_SPEED_STEPS_MAX >= 0);
 static_assert(FLIGHT_STOP_FRACTION > 0 && FLIGHT_STOP_FRACTION < 1);
 static_assert(GO_TO_TIME.count() > 0 && FRAME_FILL > 0 && FRAME_FILL <= 1);
 static_assert(ZOOM_FACTOR > 1.0);

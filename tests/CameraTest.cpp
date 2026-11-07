@@ -468,7 +468,8 @@ void test_framing() {
 
 // Free flight: eased in, forward at FLIGHT_SPEED distances a second, FLIGHT_FAST_FACTOR times
 // that with the fast key, sideways and down along the window, easing out to a stop once released;
-// the same at 50 and 500 frames a second; stopped at once; and the velocity turns with the view
+// the same at 50 and 500 frames a second; stopped at once; the wheel's speed steps; and the
+// velocity turns with the view
 void test_flight() {
     using namespace Constants::Graphics;
     using Key = Flight::Key;
@@ -554,6 +555,46 @@ void test_flight() {
                 -FLIGHT_FAST_FACTOR * FLIGHT_SPEED * distance
                         * (0.05 - tau * (1.0 - std::exp(-0.05 / tau))) * axes.forward,
                 1e-9 * distance);
+
+        // The wheel's speed steps: faster and slower by FLIGHT_SPEED_STEP, at most
+        // FLIGHT_SPEED_STEPS_MAX either way, the fast key on top; at the lowest speed it still
+        // eases out, by its own speed times the time constant
+        Flight paced;
+        CHECK(paced.speed() == FLIGHT_SPEED);
+        CHECK(paced.change_speed(3));
+        CHECK_NEAR(paced.speed(), FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, 3), 1e-15);
+        paced.set_key(Key::FAST, true);
+        CHECK_NEAR(paced.speed(), FLIGHT_FAST_FACTOR * FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, 3),
+                1e-14);
+        paced.set_key(Key::FAST, false);
+        paced.set_key(Key::FORWARD, true);
+        Camera paced_camera = start;
+        fly(paced_camera, paced, 2.0, 100.0);
+        at = paced_camera.view().target;
+        fly(paced_camera, paced, 1.0, 100.0);
+        CHECK_VEC(paced_camera.target_offset(at),
+                FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, 3) * distance * axes.forward,
+                1e-6 * distance);
+        CHECK(paced_camera.view().distance_m == distance);
+        CHECK(paced.change_speed(-3));
+        CHECK(paced.speed() == FLIGHT_SPEED);
+        CHECK(paced.change_speed(1000));
+        CHECK(!paced.change_speed(1));
+        CHECK_NEAR(paced.speed(),
+                FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, FLIGHT_SPEED_STEPS_MAX), 1e-9);
+        CHECK(paced.change_speed(-1000));
+        CHECK(!paced.change_speed(-1));
+        const double slowest = FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, -FLIGHT_SPEED_STEPS_MAX);
+        CHECK_NEAR(paced.speed(), slowest, 1e-15);
+        paced.stop();
+        Camera slow_camera = start;
+        fly(slow_camera, paced, 2.0, 100.0);
+        paced.release_keys();
+        at = slow_camera.view().target;
+        fly(slow_camera, paced, 20.0 * tau, 100.0);
+        CHECK_VEC(slow_camera.target_offset(at), slowest * distance * tau * axes.forward,
+                1e-3 * slowest * distance * tau);
+        CHECK(!paced.advance(slow_camera, 0.01));
 
         // Looking around while flying forward: it goes where the camera looks
         Camera steered = start;

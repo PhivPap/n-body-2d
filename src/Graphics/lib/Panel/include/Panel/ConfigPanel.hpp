@@ -20,6 +20,7 @@ struct ConfigDisplayedData {
     uint32_t extra_force_interval;
     std::string projection;
     double camera_distance_m;
+    std::optional<double> flight_speed_m_s;  // in flight, shown instead of the distance
     double fov_deg;
     sf::Vector2<uint32_t> window_px;
     bool vsync;

@@ -1101,13 +1101,16 @@ void Graphics::draw_ui() {
     draw_tooltip();
 }
 
-// The config panel's camera, and the grid's scale at its target: what the wheel, P and R change
+// The config panel's camera, and the grid's scale at its target: what the wheel, P and R change.
+// In flight its speed replaces its distance.
 void Graphics::update_camera_panel() {
     ConfigDisplayedData& data = config_panel.data();
     data.projection = projection_name(camera.view().kind);
     data.camera_distance_m = camera.view().distance_m;
+    data.flight_speed_m_s = flying ? std::optional(flight.speed() * camera.view().distance_m)
+                                   : std::nullopt;
     data.grid_spacing_m = std::pow(Constants::Graphics::GRID_SPACING_FACTOR,
-            GridMath::full_level(camera.target_scale()));
+            GridMath::full_level(GridMath::centre_scale(camera.projection(), camera.view().target)));
     data.window_px = sf::Vector2<uint32_t>(camera.window_size());
 }
 
@@ -1133,7 +1136,15 @@ void Graphics::resize_view(sf::Vector2f new_size) {
     reset_trails(true);
 }
 
+// In flight, the wheel sets the speed instead
 void Graphics::zoom_view(double delta, sf::Vector2i position) {
+    if (flying) {
+        if (delta != 0.0 && !flight.change_speed(delta > 0.0 ? 1 : -1)) {
+            Log::warning("Reached the {} flight speed", delta > 0.0 ? "highest" : "lowest");
+        }
+        update_camera_panel();
+        return;
+    }
     go_to.reset();
     if (delta > 0.0 && !camera.dolly(1.0, sf::Vector2<double>(position))) {
         Log::warning("Reached max zoom, cannot zoom in");
@@ -1487,6 +1498,7 @@ void Graphics::toggle_flight() {
     flying = !flying;
     flight.stop();  // no coasting from an earlier flight
     commands_panel.set_flight(flying);
+    update_camera_panel();
     action_log.log(fmt::format("Flight mode: {}", flying ? "Enabled" : "Disabled"));
 }
 
@@ -1496,10 +1508,14 @@ bool Graphics::is_flying() const {
 
 void Graphics::set_flight_key(Flight::Key key, bool held) {
     flight.set_key(key, held);
+    if (key == Flight::Key::FAST) {
+        update_camera_panel();
+    }
 }
 
 void Graphics::release_flight_keys() {
     flight.release_keys();
+    update_camera_panel();
 }
 
 void Graphics::toggle_config_panel() {

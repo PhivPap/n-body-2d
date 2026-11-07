@@ -25,6 +25,27 @@ bool Flight::is_held(Key key) const {
     return held[static_cast<size_t>(key)];
 }
 
+double Flight::cruise_speed() const {
+    using namespace Constants::Graphics;
+    return FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, speed_steps);
+}
+
+double Flight::speed() const {
+    return cruise_speed()
+           * (is_held(Key::FAST) ? Constants::Graphics::FLIGHT_FAST_FACTOR : 1.0);
+}
+
+bool Flight::change_speed(int steps) {
+    using Constants::Graphics::FLIGHT_SPEED_STEPS_MAX;
+    const int changed = std::clamp(speed_steps + steps, -FLIGHT_SPEED_STEPS_MAX,
+            FLIGHT_SPEED_STEPS_MAX);
+    if (changed == speed_steps) {
+        return false;
+    }
+    speed_steps = changed;
+    return true;
+}
+
 // With the keys' velocity w and the time constant tau, v(t) = w + (v0 - w) e^(-t / tau), which
 // moves the camera by w dt + (v0 - w) tau (1 - e^(-dt / tau)) in dt
 bool Flight::advance(Camera& camera, double dt_s) {
@@ -32,8 +53,7 @@ bool Flight::advance(Camera& camera, double dt_s) {
     const auto axis = [this](Key plus, Key minus) {
         return (is_held(plus) ? 1.0 : 0.0) - (is_held(minus) ? 1.0 : 0.0);
     };
-    const double speed = FLIGHT_SPEED * (is_held(Key::FAST) ? FLIGHT_FAST_FACTOR : 1.0);
-    const Vec wanted = speed
+    const Vec wanted = speed()
                        * Vec(axis(Key::RIGHT, Key::LEFT), axis(Key::DOWN, Key::UP),
                                axis(Key::FORWARD, Key::BACK));
     if (wanted == Vec() && velocity == Vec()) {
@@ -43,8 +63,8 @@ bool Flight::advance(Camera& camera, double dt_s) {
     const double decay = std::exp(-dt_s / tau);
     const Vec moved = dt_s * wanted + tau * (1.0 - decay) * (velocity - wanted);
     velocity = wanted + decay * (velocity - wanted);
-    if (wanted == Vec() && velocity.lengthSquared() < FLIGHT_STOP_FRACTION * FLIGHT_STOP_FRACTION
-                                                              * FLIGHT_SPEED * FLIGHT_SPEED) {
+    const double stop_speed = FLIGHT_STOP_FRACTION * cruise_speed();
+    if (wanted == Vec() && velocity.lengthSquared() < stop_speed * stop_speed) {
         velocity = {};
     }
     if (moved == Vec()) {

@@ -1213,11 +1213,20 @@ void test_grid() {
     CHECK(std::abs(on_target.getPixel({256, 30}).r - Constants::Graphics::GRID_COLOR.a * extra_px)
             <= 1.f);
     // In perspective, the plane 4 times as far as a target above it: lines by their spacing there,
-    // a level coarser than the target's, on a disc as wide in metres
+    // a level coarser than the target's, on a disc as wide on screen as under a target in the
+    // plane (at the plane's scale: not a quarter as wide)
     const Vec above(1e3 + 100.0, -37.0, 3.0 * 1000.0 / scale);
     CHECK(difference(draw(looking_down(Kind::PERSPECTIVE, above, scale, size), above),
-                  expected_grid(size, above, scale / 4.0, radius_px / 4.0, scale))
+                  expected_grid(size, above, scale / 4.0, radius_px, scale / 4.0))
             <= 1.5f);
+    // 4,000 times as far: still the whole disc, at the plane's scale
+    const Vec high(1e3 + 100.0, -37.0, 3999.0 * 1000.0 / scale);
+    CHECK(difference(draw(looking_down(Kind::PERSPECTIVE, high, scale, size), high),
+                  expected_grid(size, high, scale / 4000.0, radius_px, scale / 4000.0))
+            <= 1.5f);
+    CHECK_NEAR(GridMath::centre_scale(looking_down(Kind::PERSPECTIVE, high, scale, size), high),
+            scale / 4000.0, 1e-12);
+    CHECK(GridMath::centre_scale(looking_down(Kind::PERSPECTIVE, {}, scale, size), {}) == scale);
     // In perspective, nothing of the plane above the eye, nor nearer than the near plane: the eye
     // half the near depth above it, and twice
     const Vec under(0.0, 0.0, -2e4);

@@ -37,7 +37,12 @@ void ConfigPanel::draw_contents() {
     }
     Ui::gap_row();
     Ui::row("Camera", d.projection);
-    Ui::row("Distance", Log::Distance::from(d.camera_distance_m).to_string());
+    if (d.flight_speed_m_s) {
+        Ui::row("Speed", fmt::format("{}/s", Log::Distance::from(*d.flight_speed_m_s)));
+    }
+    else {
+        Ui::row("Distance", Log::Distance::from(d.camera_distance_m).to_string());
+    }
     Ui::row("Field of view", fmt::format("{:g}°", d.fov_deg));
     Ui::row("Window", fmt::format("{} × {} px", d.window_px.x, d.window_px.y));
     Ui::flag_row("Vsync", d.vsync);

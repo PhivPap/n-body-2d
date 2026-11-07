@@ -116,6 +116,16 @@ float smoothstep(float edge0, float edge1, float x) {
 }  // namespace
 
 
+double GridMath::centre_scale(const Projection& projection, Projection::Vec look_at) {
+    if (projection.kind == Projection::Kind::ORTHOGRAPHIC) {
+        return projection.reference_scale;
+    }
+    const Projection::Vec target = projection.to_camera(look_at);
+    const Projection::Vec centre = projection.to_camera({look_at.x, look_at.y, 0.0});
+    return projection.reference_scale * std::sqrt(target.dot(target))
+           / std::max(std::sqrt(centre.dot(centre)), projection.near_m);
+}
+
 int GridMath::finest_level(double unit_px) {
     using namespace Constants::Graphics;
     return static_cast<int>(std::floor(
@@ -188,13 +198,13 @@ void Grid::draw(sf::RenderTarget& target, const Projection& projection, Projecti
     if (size.y == 0.f) {  // a window without height, whose camera has no scale
         return;
     }
-    // In the plane z = 0 under the target, GRID_RADIUS half window heights wide at its depth
+    // In the plane z = 0 under the target, GRID_RADIUS half window heights wide at its scale
     const Vec centre(look_at.x, look_at.y, 0.0);
-    const double radius_m = GRID_RADIUS * size.y / 2.0 / projection.reference_scale;
+    const double centre_scale = GridMath::centre_scale(projection, look_at);
+    const double radius_m = GRID_RADIUS * size.y / 2.0 / centre_scale;
     // The shader's unit, and its origin: the multiple of the coarsest spacing it may draw nearest
     // to the centre (std::remainder() is exact), so that its positions stay small
-    const double unit_m =
-            std::pow(GRID_SPACING_FACTOR, GridMath::finest_level(projection.reference_scale));
+    const double unit_m = std::pow(GRID_SPACING_FACTOR, GridMath::finest_level(centre_scale));
     const double coarsest_m =
             unit_m * std::pow(GRID_SPACING_FACTOR, GRID_LEVEL_SPAN + GRID_LEVELS - 1);
     shader.setUniform("centre",

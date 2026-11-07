@@ -202,10 +202,11 @@ keys fly instead of doing their usual jobs:
 | Q / E               | Down / up, along the window                                |
 | Shift (held)        | Five times as fast                                         |
 | Left-drag           | Look around: turn the view around the eye                  |
-| Mouse wheel         | Zoom as usual, which also sets the speed                   |
+| Mouse wheel         | Faster / slower, by a quarter a step (the view stays)      |
 
-Each second it flies half the distance between the eye and the point it looks at, so zooming in
-slows the flight down along with the view, and it eases in and out over a fraction of a second. Looking
+Each second it flies half the distance between the eye and the point it looks at, times what the
+wheel set (the config panel shows the speed instead of the distance meanwhile), so zooming in
+before flying slows the flight down along with the view, and it eases in and out over a fraction of a second. Looking
 around turns the view the way turning it does, but around the eye, which stays put. Flying moves
 along the camera's own axes, so it goes where the camera looks.
 
@@ -295,12 +296,14 @@ covers the grid: only light fainter than the grid's lines lets them show through
 - **Bloom** (`B`) adds a soft glow around light brighter than about half the white point, such
   as galaxy cores and dense clusters.
 - **The grid** (`G`) lies in the x-y plane, the scenario's reference plane, on a disc centred
-  straight below (or above) the point the camera looks at. Its lines are at the multiples of
+  straight below (or above) the point the camera looks at, sized by how far the plane is there:
+  zoomed in on a planet high above the plane, the grid stays as wide on screen as for a point in
+  it. Its lines are at the multiples of
   powers of 4 metres, and they show by how far apart they are on screen: as you zoom in, finer
   lines fade in and coarser ones spread out, so the grid never jumps, and nearer parts of the plane
   show finer lines than farther ones. Lines at full brightness are drawn a little wider (1.5 px).
   The grid fades out at the disc's rim and as the view turns edge-on. While it shows, the config
-  panel's Grid row gives the spacing of its full lines at the point the camera looks at.
+  panel's Grid row gives the spacing of its full lines at the disc's centre.
 
 ## Named bodies and the inspector
 
