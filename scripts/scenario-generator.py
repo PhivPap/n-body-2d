@@ -48,17 +48,13 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     1.1% at 0.7 and 0.46% at 0.5 (p99 1.0%, razor-thin 0.76%). In a near-uniform sphere they pull
     its inside in: the toy universe turns around 0.6% smaller at 0.5 than at 0.3, 1.4% at 0.7.
   * The look (Graphics.render): each scenario's colours and brightnesses (`styles`), colour mode
-    and cues. Bodies with a real size have their radius in the Bodies section (RADII and the
-    harmonics' reference radii for the Solar System, published radii for the other systems' stars
-    and planets), which makes them (R / reference_radius)^2 as bright, and draws them at their real
-    size once their discs on screen are wider than their splats, their light spread over their
-    solid angles: at the same distance, every disc is as bright per pixel, the brighter the
-    smaller the reference radius; black holes have none, as the renderer has no dark bodies and a
-    radius would floor their relativity's distances. The
-    depth cue k makes bodies (d_t / d)^k as bright, d_t the camera's distance from its target and
-    d theirs from the eye: 1.5 for the galaxies (from inside one, its near stars stand out), 1 for
-    the 3D systems and disks seen obliquely, 0 for the top views of planar systems (their window's
-    corners would dim) and cosmic-web (its Density colours read light as density).
+    and reference radius. Bodies with a real size have their radius in the Bodies section (RADII
+    and the harmonics' reference radii for the Solar System, published radii for the other
+    systems' stars and planets), which makes them (R / reference_radius)^2 as bright, and draws
+    them at their real size once their discs on screen are wider than their splats, their light
+    spread over their solid angles: every surface is as bright per pixel from any distance, as
+    light falls with the square of the distance from the eye; black holes have none, as a radius
+    would floor their relativity's distances (the renderer gives them their horizon's, dark).
   * The simulator integrates with a fixed global timestep, so a scenario can only contain orbits
     whose periods are within a few orders of magnitude of each other (a moon around a planet inside
     a galaxy would need ~1e10 steps per galactic orbit). Scenarios are designed around that: the
@@ -217,7 +213,6 @@ FOV_DEG = 45.0  # the camera's vertical field of view
 COLOR_MODES = ("White", "Groups", "Speed", "Doppler", "Density")  # Graphics.render.color_mode
 EXPOSURE_EV_RANGE = (-10.0, 10.0)
 GROUP_BRIGHTNESS_RANGE = (0.0, 16.0)  # 0 draws a group as hidden
-DEPTH_CUE_RANGE = (0.0, 4.0)  # Graphics.render.depth_cue
 # Bodies are named unless their id group (id_group()) is a population: more than
 # NAMED_GROUP_MAX_SIZE members, or more than NAMED_SEQUENCE_MAX_SIZE numbered in sequence. The
 # legend's rows are the populations, largest first; past LEGEND_GROUPS_MAX they are "Other".
@@ -1182,10 +1177,8 @@ class Scenario:
     virial_prefix: str = ""  # ids of the subsystem whose virial ratio is reported
     color_mode: str = "Groups"  # the starting colour mode, one of COLOR_MODES
     styles: dict = field(default_factory=dict)  # body id or id group -> style()
-    # The depth cue k (Graphics.render.depth_cue: bodies (d_t / d)^k as bright, d_t the camera's
-    # distance from its target, d theirs from the eye) and the radius [m] at which a body with a
-    # radius in the Bodies section keeps its light, (R / R_ref)^2 of it otherwise
-    depth_cue: float = 0.0
+    # The radius [m] at which a body with a radius in the Bodies section has the light of one
+    # without, (R / R_ref)^2 of it otherwise
     reference_radius: float = R_SUN
     # The Bodies section, the bodies' physical data by id (body_entry()), and the realism options
     # (REALISM_OPTIONS) that its config turns on: none, but where accuracy is the point
@@ -2236,7 +2229,7 @@ def solar_system(rng, scale):
                     "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
                     "left-drag turns the view, T looks down on the ecliptic."],
             styles=PLANET_STYLES, body_data=solar_system_data(J2000_EPOCH),
-            depth_cue=1.0, reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
+            reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
             realism_options=SOLAR_SYSTEM_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
             epoch=J2000_EPOCH,
             # Without their planets' oblateness to hold them to the equators, Miranda's orbit
@@ -2352,7 +2345,7 @@ def solar_system_1976(rng, scale):
                     "Right-drag around a planet to select it with its moons, F to follow it, C to "
                     "centre it, then zoom in; Shift+F shows the moons' loops around it."],
             styles=PLANET_STYLES, body_data=solar_system_data(EPOCH_1976),
-            depth_cue=1.0, reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
+            reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
             realism=SOLAR_SYSTEM_1976_REALISM,
             realism_options=SOLAR_SYSTEM_1976_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
             epoch=EPOCH_1976,
@@ -2444,7 +2437,7 @@ def sgr_a_star(rng, scale):
                     "from Earth: S2 swings from 4,000 km/s away from us to 2,000 towards us as "
                     "it rounds the black hole.",
                     "Zoom out to see the outer S-stars (periods up to ~3600 years)."],
-            styles={"S": style("#a8c4ff")}, depth_cue=1.0,  # young blue stars
+            styles={"S": style("#a8c4ff")},  # young blue stars
             body_data={"Sgr A*": body_entry("Sgr A*", relativistic=True)},
             # bench, All Pairs, 1.64M steps/s without; S2 turns by 12.11' an orbit at every
             # interval (the --verify check)
@@ -2764,7 +2757,7 @@ def saturn_rings(rng, scale, realism=()):
                     "Titan": style("#e8a85c")},
             # A ring particle is a body of 150 km, which makes Saturn's disc a little dimmer than
             # its B ring, as the real ones are (at 1,000 km it was black beside them); Mimas 1.7
-            depth_cue=1.0, reference_radius=150 * KM,
+            reference_radius=150 * KM,
             body_data={"Saturn": data} | {m.name: body_entry(m.name) for m in moons},
             realism=realism,
             # bench, GPU, 3.1k steps/s without; Mimas' node 1.004 of the theory at every
@@ -2829,7 +2822,7 @@ def binary_black_hole(rng, scale):
                     "red, the side coming closer blue.",
                     "Turn the disk edge-on (left-drag) to see the scattered clouds puff it up "
                     "around the cavity."],
-            styles={"gas": style("#ffb070")}, depth_cue=1.0)
+            styles={"gas": style("#ffb070")})
 
 
 @scenario("solar-system-belts", "disks",
@@ -2924,7 +2917,7 @@ def solar_system_belts(rng, scale):
                     "Turn the view edge-on (left-drag) to compare the belts' thickness: the "
                     "Trojans are the puffiest, the cold classical Kuiper belt the flattest."],
             styles=PLANET_STYLES | {"mainbelt": style("#c9b79c"), "hilda": style("#ffb36b"),
-                    "trojan": style("#7fe0b0"), "kuiper": style("#8fb8ff")}, depth_cue=1.0)
+                    "trojan": style("#7fe0b0"), "kuiper": style("#8fb8ff")})
 
 
 @scenario("stellar-flyby", "disks", "A passing star tears through two debris disks (90k bodies)")
@@ -2979,7 +2972,7 @@ def stellar_flyby(rng, scale):
             # and Neptune's for the planets of their masses
             # A debris particle a body a tenth of the Sun's size: the stars 100 and 36 times as
             # bright
-            depth_cue=1.0, reference_radius=0.1 * R_SUN,
+            reference_radius=0.1 * R_SUN,
             body_data={"Star-A": {"radius_m": R_SUN}, "Star-B": {"radius_m": 0.6 * R_SUN},
                     "A-planet-1": {"radius_m": 58232.0 * KM},
                     "A-planet-2": {"radius_m": 24622.0 * KM}})
@@ -3036,7 +3029,7 @@ def protoplanetary_disk(rng, scale):
             # A solar-mass star a million years old is about twice the Sun's size (pre-main-
             # sequence models, Baraffe et al. 2015)
             body_data={"Star": {"radius_m": 2 * R_SUN}},
-            depth_cue=1.0, reference_radius=0.25 * R_SUN)  # the star 64 particles' light
+            reference_radius=0.25 * R_SUN)  # the star 64 particles' light
 
 
 # ------------------------------------------------------------------------------------------------
@@ -3235,11 +3228,6 @@ def galaxy_noise(scale):
     return 1 / min(scale, 1.0)
 
 
-# From inside a galaxy, its near stars stand out at this depth cue, and its disk still shows; more
-# lets the near stars outshine it
-GALAXY_DEPTH_CUE = 1.5
-
-
 def galaxy_scenario(bodies, fld, eps, description, view, show_seconds, tips, check_rot=2.0,
         show_radius=8 * KPC, theta=0.3, trails=0.0, virial_prefix="", styles=None, check=None,
         early_check=None, early_rot=0.0):
@@ -3250,7 +3238,7 @@ def galaxy_scenario(bodies, fld, eps, description, view, show_seconds, tips, che
             softening=eps, dt_max=galaxy_dt_max(fld, eps), trails=trails, theta=theta, tips=tips,
             self_gravitating=True, check_time=check_rot * T, virial_prefix=virial_prefix,
             styles=galaxy_styles() if styles is None else styles, check=check,
-            early_check=early_check, early_time=early_rot * T, depth_cue=GALAXY_DEPTH_CUE)
+            early_check=early_check, early_time=early_rot * T)
 
 
 @scenario("galaxy-spiral", "galactic", "A disk galaxy that grows its own spiral arms (300k bodies)")
@@ -3449,7 +3437,7 @@ def tidal_stream(rng, scale):
                     f"the streams stay near its plane; {legend_key(bodies, 'host-h')} hides the "
                     "host's dark halo."],
             styles={"dwarf": style("#bcd3ff"), "host-b": style("#ffd08a"),
-                    "host-h": style("#7d6aa8", 0.25)}, depth_cue=GALAXY_DEPTH_CUE)
+                    "host-h": style("#7d6aa8", 0.25)})
 
 
 def disruption_check(label, prefix, center, radius, bound=(0.4, 0.6), left=0.05):
@@ -3505,7 +3493,7 @@ def tidal_disruption(rng, scale):
             check=disruption_check("star", "star-", "black-hole", R_SUN),
             tips=["The star reaches the black hole after a few hours of simulated time.",
                     "Press V for the Speed colours: the escaping half of the debris is the "
-                    "fastest."], styles={"star": style("#ffcf9f")}, depth_cue=1.0)
+                    "fastest."], styles={"star": style("#ffcf9f")})
 
 
 def universe_check(when, friedmann, allowed, half_mass, cell, required):
@@ -3711,7 +3699,6 @@ def plan(sc):
 def make_config(name, sc, p, csv_path):
     n = len(sc.bodies)
     assert sc.color_mode in COLOR_MODES, sc.color_mode
-    assert DEPTH_CUE_RANGE[0] <= sc.depth_cue <= DEPTH_CUE_RANGE[1], sc.depth_cue
     assert sc.reference_radius > 0, sc.reference_radius
     return {
         "IO": {
@@ -3755,7 +3742,7 @@ def make_config(name, sc, p, csv_path):
             "trails_fade_time_s": sc.trails,
             "trails_frame": "World",  # fixed in space, or "Followed": with the followed selection
             "render": {"color_mode": sc.color_mode, "exposure_ev": 0.0, "bloom": True,
-                    "depth_cue": sc.depth_cue, "reference_radius_m": sc.reference_radius,
+                    "reference_radius_m": sc.reference_radius,
                     "groups": sc.styles},
         },
         # The bodies' physical data by id (radii, relativity, zonal harmonics, poles)

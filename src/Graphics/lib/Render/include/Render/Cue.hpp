@@ -11,17 +11,18 @@
 
 // The depth and size cues: a body's light is scaled by its cue factor
 // C = (d_t / max(d, d_min))^k (R / R_ref)^2, d_t the camera's distance from its target and d the
-// body's from the eye (perspective only: orthographic has no eye), d_min CUE_MIN_DISTANCE_FRACTION
-// of d_t or the body's radius, k the depth cue, and for a body with a radius R the size factor
-// against the reference radius R_ref. A body at the target's distance with the reference radius
-// (or none) keeps its light, and a near body looks slightly bigger: its splat grows by the depth
-// cue's CUE_GROWTH_EXPONENT power, at most CUE_GROWTH_MAX times, its light spread over it. Its
-// vertex holds the codes of its squared distance ratio (d / d_t)^2 (depth_code(), floored at its
-// radius) and of the size factor's log2 (size_code(), see BodyVertex.hpp), which the renderer's
-// shaders decode, with k a uniform and the floor at CUE_MIN_DISTANCE_FRACTION theirs
-// (HdrRenderer.cpp): the codes are distances, which also tell what the bodies drawn at their real
-// size hide (Disc.hpp; in orthographic, depths behind a plane in front of them). The functions are
-// inline for the bodies' vectorized pass. The shaders' arithmetic is mirrored here for the tests.
+// body's from the eye, d_min CUE_MIN_DISTANCE_FRACTION of d_t or the body's radius, k
+// CUE_DEPTH_EXPONENT in perspective (light falls with the square of the distance; 0 in
+// orthographic, which has no eye), and for a body with a radius R the size factor against the
+// reference radius R_ref. The light is relative to the camera's target: (d_ref / d_t)^k more
+// makes it absolute, d_ref the configured starting distance, so that a body's light depends on
+// its distance from the eye alone (HdrRenderer::Frame::exposure_gain). Its vertex holds the codes
+// of its squared distance ratio (d / d_t)^2 (depth_code(), floored at its radius) and of the size
+// factor's log2 (size_code(), see BodyVertex.hpp), which the renderer's shaders decode, with k a
+// uniform and the floor at CUE_MIN_DISTANCE_FRACTION theirs (HdrRenderer.cpp): the codes are
+// distances, which also tell what the bodies drawn at their real size hide (Disc.hpp; in
+// orthographic, depths behind a plane in front of them). The functions are inline for the bodies'
+// vectorized pass. The shaders' arithmetic is mirrored here for the tests.
 namespace Cue {
 // The squared distance ratio (d / d_t)^2 as a bfloat16, the float's top 16 bits (an 8-bit
 // exponent, a 7-bit mantissa: within 0.2% of the distance), which the shaders decode
@@ -69,8 +70,8 @@ inline float size_log2(double radius_m, double reference_radius_m) {
     return static_cast<float>(2.0 * std::log2(radius_m / reference_radius_m));
 }
 
-// The depth codes of a view, worked out while the depth cue acts (in perspective, k > 0) or
-// bodies drawn at their real size hide others: in perspective the squared distance ratio of a
+// The depth codes of a view, worked out in perspective (the depth cue's) and while bodies drawn at
+// their real size hide others: in perspective the squared distance ratio of a
 // body `distance_sq` from the eye, in orthographic that of its depth behind `front_m` (camera
 // coordinates; 0 in front of it), a plane in front of the discs, whose occlusion alone needs it.
 // What isn't a number is far away.
@@ -134,29 +135,5 @@ inline float depth_cue_log2(uint16_t depth, float k) {
 // The shaders': the cue factor's log2, the depth cue's plus the size's
 inline float log2_factor(uint16_t depth, uint8_t size, float k) {
     return depth_cue_log2(depth, k) + size_log2(size);
-}
-
-// The shaders': a splat's growth with the depth cue (`k_log2_ratio`, k log2(d_t / max(d, d_min))):
-// its CUE_GROWTH_EXPONENT power, from 1 to CUE_GROWTH_MAX
-inline float growth(float k_log2_ratio) {
-    using namespace Constants::Graphics;
-    return std::clamp(std::exp2(k_log2_ratio * CUE_GROWTH_EXPONENT), 1.f, CUE_GROWTH_MAX);
-}
-
-// The shaders': the sum along an axis of a tent splat's weights max(0, 1 - |x| / h) over the
-// pixel centres, `offset` (in [0, 1)) past the nearest one before the body; 1 at h = 1
-inline float tent_sum(float half_width, float offset) {
-    const float before = std::ceil(half_width - offset);       // centres at offset, offset + 1, ...
-    const float after = std::ceil(half_width + offset) - 1.f;  // at 1 - offset, 2 - offset, ...
-    return before + after
-           - (before * offset + 0.5f * before * (before - 1.f) + 0.5f * after * (after + 1.f)
-                     - after * offset)
-                     / half_width;
-}
-
-// The shaders': what a disc's light per pixel is multiplied by when its radius grows from `radius`
-// to `grown` pixels, so that its light stays the same: their anti-aliased areas' ratio
-inline float disc_scale(float radius, float grown) {
-    return (radius * radius + 1.f / 12.f) / (grown * grown + 1.f / 12.f);
 }
 }  // namespace Cue

@@ -63,7 +63,6 @@ json valid_config() {
                 "color_mode": "Groups",
                 "exposure_ev": 0.5,
                 "bloom": true,
-                "depth_cue": 1.5,
                 "reference_radius_m": 6.371e6,
                 "groups": {
                     "G1-d": {"color": "#c4d6ff", "brightness": 1.0},
@@ -139,7 +138,7 @@ void test_valid(const fs::path& dir) {
     CHECK(cfg.graphics.color_mode == ColorMode::GROUPS && cfg.graphics.color_mode_str == "Groups");
     CHECK(cfg.graphics.exposure_ev == 0.5);
     CHECK(cfg.graphics.bloom);
-    CHECK(cfg.graphics.depth_cue == 1.5 && cfg.graphics.reference_radius_m == 6.371e6);
+    CHECK(cfg.graphics.reference_radius_m == 6.371e6);
     const auto& styles = cfg.graphics.group_styles;
     CHECK(styles.size() == 2);
     CHECK(styles.at("G1-d").color == sf::Color(0xc4, 0xd6, 0xff));
@@ -495,14 +494,11 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/brightness", 16.1)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", 10.5)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", -10.5)));
-    // The cues: k from 0 (off), a reference radius above 0
-    CHECK(parse(dir, with("/Graphics/render/depth_cue", 0.0)).graphics.depth_cue == 0.0);
-    CHECK(parse(dir, with("/Graphics/render/depth_cue", 4.0)).graphics.depth_cue == 4.0);
-    for (const char* key : {"depth_cue", "reference_radius_m"}) {
-        CHECK_THROWS(parse(dir, without(fmt::format("/Graphics/render/{}", key).c_str())));
-    }
-    CHECK_THROWS(parse(dir, with("/Graphics/render/depth_cue", -0.25)));
-    CHECK_THROWS(parse(dir, with("/Graphics/render/depth_cue", 4.25)));
+    // The cues: a reference radius above 0; the depth cue of configs generated before it was
+    // fixed at 2 is ignored, whatever its value
+    CHECK(parse(dir, with("/Graphics/render/depth_cue", 9.0)).graphics.reference_radius_m
+            == 6.371e6);
+    CHECK_THROWS(parse(dir, without("/Graphics/render/reference_radius_m")));
     CHECK_THROWS(parse(dir, with("/Graphics/render/reference_radius_m", 0.0)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/reference_radius_m", -1.0)));
     // The camera, which pixel_scale was before it

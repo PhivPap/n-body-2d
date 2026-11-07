@@ -26,12 +26,9 @@ using Vec = Projection::Vec;
 // How a body with a radius shows
 enum class Look { POINT, DISC, INSIDE };
 
-// What decides it: the projection, and the splats, `body_diameter_px` wide, grown by the depth cue
-// (k: 0 without it, as in orthographic)
+// What decides it: the projection, and the splats, `body_diameter_px` wide
 struct View {
     Projection projection;
-    double target_distance_m;
-    double depth_cue;
     double body_diameter_px;
 
     bool operator==(const View&) const = default;
@@ -42,9 +39,8 @@ struct View {
 // `centre`: camera coordinates.
 double radius_px(const Projection& projection, Vec centre, double radius_m);
 
-// The radius of a body's splat: half its diameter, grown as the shaders grow it by the depth cue at
-// its distance, at least its radius (Cue::growth())
-double splat_radius_px(const View& view, Vec centre, double radius_m);
+// The radius of a body's splat: half its diameter
+double splat_radius_px(const View& view);
 
 // A disc once its radius on screen exceeds its splat's, nothing with the eye inside it
 Look look(const View& view, Vec centre, double radius_m);

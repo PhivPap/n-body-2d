@@ -192,10 +192,9 @@ uint16_t nearer(float log2_ratio) {
     return Cue::depth_code(std::exp2(-2.f * log2_ratio));
 }
 
-// The cues: a body's light times C = 2^(k depth + size), the size factor without growth and the
-// depth cue growing the splat, its light spread over it, all of it C times the body's wherever it
-// is; nothing at k = 0 from the depth code; a grown disc's light kept; trail segments and world
-// trails with the head's cued light and grown profile
+// The cues: a body's light times C = 2^(k depth + size), all of it C times the body's wherever it
+// is, its splat its size; nothing at k = 0 from the depth code; a disc's light; trail segments and
+// world trails with the head's cued light and profile
 void test_cues(HdrRenderer& renderer, sf::RenderTexture& window) {
     using namespace Constants::Graphics;
     renderer.set_groups(std::vector{group(sf::Color::White, 2.f)});
@@ -212,11 +211,9 @@ void test_cues(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices({{.pos = {20.5f, 20.5f}, .depth = nearer(3.f)}}),
             plain);
     CHECK(pixel(renderer, 20, 20) == sf::Vector3f(1.f, 1.f, 1.f));
-    // Grown tents (depth cues 4, 8 and, 2^20 times nearer than the target, the floor's 100^2 at
-    // k = 2: growths sqrt(2), 2^0.75 and the cap) hold C times the body's light wherever they are,
-    // but for where the rasterizer places points (NVIDIA to 1/256 px: 1.2e-3 at non-integer
-    // half-widths; radeonsi 8e-5, llvmpipe 4e-6); nearer than the target only: a farther body is
-    // dimmer, not smaller
+    // The depth cue's light (2 and 2^1.5 times nearer than the target, 2^20 times: the floor's
+    // 100^2 at k = 2, and 4 times farther), C times the body's wherever it is, exactly: the plain
+    // tent's weights
     std::mt19937 random(9);
     std::uniform_real_distribution<float> offset(0.f, 1.f);
     float worst = 0.f;
@@ -230,7 +227,7 @@ void test_cues(HdrRenderer& renderer, sf::RenderTexture& window) {
                     std::abs(luminance_around(renderer, 100, 80, 4) / factor - 1.f));
         }
     }
-    CHECK(worst < 2e-3f);
+    CHECK(worst < 1e-5f);
     // A ratio that isn't a power of 2, as Cue decodes it: 1.75 times nearer than the target
     const uint16_t between = Cue::depth_code(1.f / (1.75f * 1.75f));
     renderer.draw(window, vertices({{.pos = {100.5f, 80.5f}, .depth = between}}), cued);
@@ -240,68 +237,43 @@ void test_cues(HdrRenderer& renderer, sf::RenderTexture& window) {
                     < 2e-3f
             && std::abs(std::exp2(Cue::log2_factor(between, Cue::SIZE_NEUTRAL, 2.f))
                         / std::pow(1.75f, 2.f) - 1.f) < 3e-3f);
-    renderer.draw(window, vertices({{.pos = {100.5f, 80.5f}, .depth = nearer(-2.f)}}),
-            cued);
-    CHECK(near(pixel(renderer, 100, 80), {1.f / 16.f, 1.f / 16.f, 1.f / 16.f}, 1e-5f)
-            && pixel(renderer, 101, 80) == sf::Vector3f());
-    // The cap: light up to CUE_GROWTH_MAX px from its centre, but for rounding
-    renderer.draw(window, vertices({{.pos = {100.5f, 80.5f}, .depth = nearer(20.f)}}),
-            cued);
-    const int reach = static_cast<int>(std::ceil(CUE_GROWTH_MAX));
-    const float centre = Colors::luminance(pixel(renderer, 100, 80));
-    CHECK(Colors::luminance(pixel(renderer, 100 + reach - 1, 80)) > 0.1f * centre
-            && Colors::luminance(pixel(renderer, 100 + reach, 80)) < 1e-6f * centre
-            && pixel(renderer, 100 + reach + 1, 80) == sf::Vector3f());
-    // A grown tent's peak, as Cue has it: C over its weights' sums
-    const float grown = Cue::growth(2.f), peak = 4.f / (Cue::tent_sum(grown, 0.f) * Cue::tent_sum(grown, 0.f));
-    renderer.draw(window, vertices({{.pos = {100.5f, 80.5f}, .depth = nearer(1.f)}}),
-            cued);
-    CHECK(near(pixel(renderer, 100, 80), {peak, peak, peak}, 1e-5f));
-    // A disc 5 px wide grown by sqrt(2): its light 4 times the plain disc's
+    // Near or far, a body's splat stays its size: at a pixel centre one pixel
+    for (const float log2_ratio : {-2.f, 1.f, 20.f}) {
+        renderer.draw(window, vertices({{.pos = {100.5f, 80.5f}, .depth = nearer(log2_ratio)}}),
+                cued);
+        const float light = std::exp2(2.f * std::min(log2_ratio, Cue::depth_log2_max()));
+        CHECK(near(pixel(renderer, 100, 80), {light, light, light}, 1e-5f * light)
+                && pixel(renderer, 101, 80) == sf::Vector3f()
+                && pixel(renderer, 100, 81) == sf::Vector3f());
+    }
+    // A disc 5 px wide twice as near as the target: its light 4 times the plain disc's
     HdrRenderer::Frame discs = cued;
     discs.body_diameter_px = 5;
     renderer.draw(window, vertices({{.pos = {100.3f, 80.6f}}}), discs);
     const float plain_disc = luminance_around(renderer, 100, 80, 8);
     renderer.draw(window, vertices({{.pos = {100.3f, 80.6f}, .depth = nearer(1.f)}}),
             discs);
-    CHECK(std::abs(luminance_around(renderer, 100, 80, 8) / (4.f * plain_disc) - 1.f) < 0.03f);
+    CHECK(std::abs(luminance_around(renderer, 100, 80, 8) / (4.f * plain_disc) - 1.f) < 1e-5f);
 
-    // A trail segment carries its head's cued light, as wide as its grown splat: through pixel
-    // centres its peak all along, 1 - 1 / h of it a row off
+    // A trail segment carries its head's cued light, as wide as its splat: through pixel centres
+    // its light all along, nothing a row off
     HdrRenderer::Frame trails = cued;
     trails.trails_fade_s = 1.0;
     trails.frame_time_s = 0.0;
     trails.locked_white = 1.f;
     const uint16_t near_code = nearer(1.f);
+    const float near_light = 4.f;
     renderer.reset_trails();
     renderer.draw(window, vertices({{.pos = {20.5f, 60.5f}, .depth = near_code}}), trails);
     renderer.draw(window, vertices({{.pos = {60.5f, 60.5f}, .depth = near_code}}), trails);
     bool along = true;
     for (uint32_t x = 24; x <= 56; x++) {
-        along &= near(pixel(renderer, x, 60), {peak, peak, peak}, 1e-4f)
-                 && near(pixel(renderer, x, 61), sf::Vector3f(1.f, 1.f, 1.f) * peak * (1.f - 1.f / grown),
-                         1e-4f)
-                 && pixel(renderer, x, 62) == sf::Vector3f();
+        along &= near(pixel(renderer, x, 60), {near_light, near_light, near_light}, 1e-4f)
+                 && pixel(renderer, x, 61) == sf::Vector3f();
     }
     CHECK(along);
-    // At the cap, CUE_GROWTH_MAX px each way: rows of 1 - |row| / 3 of the peak
-    const uint16_t cap_code = nearer(4.f);
-    const float cap_peak = 256.f / (CUE_GROWTH_MAX * CUE_GROWTH_MAX);
-    renderer.reset_trails();
-    renderer.draw(window, vertices({{.pos = {20.5f, 160.5f}, .depth = cap_code}}), trails);
-    renderer.draw(window, vertices({{.pos = {60.5f, 160.5f}, .depth = cap_code}}), trails);
-    bool wide = true;
-    for (uint32_t x = 24; x <= 56; x++) {
-        for (const int row : {-3, -2, -1, 0, 1, 2, 3}) {
-            const float level = cap_peak * std::max(0.f, 1.f - std::abs(row) / CUE_GROWTH_MAX);
-            const sf::Vector3f p = pixel(renderer, x, 160 + row);  // to 1e-4 of the peak
-            wide &= std::max({std::abs(p.x - level), std::abs(p.y - level), std::abs(p.z - level)})
-                    < 1e-4f * cap_peak;
-        }
-    }
-    CHECK(wide);
-    // A world trail's line likewise: its light at the size factor 4 shown as its age's share, and
-    // the depth cue's grown profile
+    // A world trail's line likewise: its light at the size factor 4, or twice as near, shown as
+    // its age's share
     const sf::Color orange(0xff, 0xa0, 0x40);
     renderer.set_groups(std::vector{group(orange)});
     const sf::Vector3f unit_orange = Colors::unit_luminance(Colors::to_linear(orange));
@@ -314,15 +286,15 @@ void test_cues(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.reset_trails();
     renderer.draw(window, vertices({}), trails, lines);
     const auto shown = [&](sf::Vector3f light) {
-        return ToneMath::trail_light(light, 0.5f, 1.f, 8.f, TONE_SOFTENING);
+        return ToneMath::trail_light(light, 0.5f, 1.f, 8.f,
+                ToneMath::beta(ToneMath::softening(1.f), 8.f));
     };
     bool world = true;
     for (uint32_t x = 24; x <= 56; x++) {
         world &= near(world_pixel(renderer, x, 100), shown(4.f * unit_orange), 1e-4f)
                  && world_pixel(renderer, x, 101) == sf::Vector3f()
-                 && near(world_pixel(renderer, x, 120), shown(peak * unit_orange), 1e-4f)
-                 && near(world_pixel(renderer, x, 121),
-                         shown(peak * (1.f - 1.f / grown) * unit_orange), 1e-4f);
+                 && near(world_pixel(renderer, x, 120), shown(near_light * unit_orange), 1e-4f)
+                 && world_pixel(renderer, x, 121) == sf::Vector3f();
     }
     CHECK(world);
 }
@@ -347,8 +319,7 @@ struct DiscScene {
             double radius_m, uint8_t group = 0, bool highlight = false) {
         const sf::Vector2<double> window_size(SIZE);
         const std::optional<Disc::Disc> disc =
-                Disc::make({.projection = projection, .target_distance_m = 10.0, .depth_cue = 0.0,
-                                   .body_diameter_px = 1.0},
+                Disc::make({.projection = projection, .body_diameter_px = 1.0},
                         static_cast<uint32_t>(bodies.size()), centre, radius_m, window_size);
         CHECK(disc.has_value());
         const Projection::Vec w = projection.camera_to_window(centre);
@@ -589,7 +560,7 @@ ToneMath::TrailPixel trail(HdrRenderer& renderer, uint32_t x) {
 // The trails age and take new light as ToneMath models them, freeze while paused, are gone at the
 // fade time however bright, and a reset clears them
 void test_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
-    const float white = 40.f, beta = Constants::Graphics::TONE_SOFTENING;
+    const float white = 40.f, beta = ToneMath::beta(ToneMath::softening(1.f), white);
     renderer.set_groups(std::vector{group(sf::Color(0xff, 0xa0, 0x40))});
     HdrRenderer::Frame trails = frame();
     trails.trails_fade_s = 2.0;
@@ -745,7 +716,7 @@ void test_segments(HdrRenderer& renderer, sf::RenderTexture& window) {
 // them and the phosphor's; without trails, there are none
 void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
     using namespace Constants::Graphics;
-    const float white = 4.f, beta = TONE_SOFTENING, fade = 2.f;
+    const float white = 4.f, beta = ToneMath::beta(ToneMath::softening(1.f), white), fade = 2.f;
     const sf::Color orange(0xff, 0xa0, 0x40), blue(0x40, 0x80, 0xff);
     renderer.set_groups(std::vector{group(orange), group(blue, 2.f)});
     const sf::Vector3f unit_orange = Colors::unit_luminance(Colors::to_linear(orange));
@@ -906,8 +877,8 @@ void test_color_modes(HdrRenderer& renderer, sf::RenderTexture& window) {
 
     // Density: inferno from just above black to white, every body alike
     HdrRenderer::Frame density = frame(ColorMode::DENSITY);
-    density.locked_white = 16.f;
-    std::vector<Body> stacked = stack(60, 30, 16);
+    density.locked_white = 160.f;
+    std::vector<Body> stacked = stack(60, 30, 160);
     stacked.push_back({.pos = {50.5f + 0.995f, 30.5f}});  // a 0.005 weight on pixel (50, 30)
     window.clear(sf::Color::Black);
     renderer.draw(window, vertices(stacked), density);
@@ -1053,7 +1024,7 @@ void test_tonemap(HdrRenderer& renderer, sf::RenderTexture& window) {
         const auto stacked = stack(x, 30, count);
         bodies.insert(bodies.end(), stacked.begin(), stacked.end());
     }
-    const auto red = stack(40, 30, 4, 1);
+    const auto red = stack(40, 30, 1, 1);  // below the whitening
     bodies.insert(bodies.end(), red.begin(), red.end());
     window.clear(sf::Color::Black);
     renderer.draw(window, vertices(bodies), locked);
@@ -1085,15 +1056,24 @@ void test_tonemap(HdrRenderer& renderer, sf::RenderTexture& window) {
     image = window.getTexture().copyToImage();
     CHECK(shown(20, 30).r > 120 && shown(28, 30).r >= 254);
     // Over the grid's grey: light as bright as it hides it, fainter light doesn't darken it (a
-    // single body is shown at 44/255), and unlit pixels leave it
+    // single body at a white point of 256 is shown at 22/255), and unlit pixels leave it
     const uint8_t grid = Constants::Graphics::GRID_COLOR.a;
     const sf::Color grey(grid, grid, grid);
     window.clear(grey);
     renderer.draw(window, vertices(bodies), locked);
     window.display();
     image = window.getTexture().copyToImage();
-    CHECK(shown(5, 5) == grey && std::abs(shown(20, 30).r - grid) <= 1);
+    CHECK(shown(5, 5) == grey);
     CHECK(shown(28, 30).r >= 254 && shown(40, 30).r > 100 && shown(40, 30).g <= 1);
+    HdrRenderer::Frame dim = locked;
+    dim.locked_white = 256.f;
+    window.clear(grey);
+    renderer.draw(window, vertices(bodies), dim);
+    window.display();
+    image = window.getTexture().copyToImage();
+    CHECK(255.f * ToneMath::level(1.f, 256.f, ToneMath::beta(ToneMath::softening(1.f), 256.f))
+                    < grid
+            && std::abs(shown(20, 30).r - grid) <= 1);
     // Trails half way through their fade: at half their level, the selection's at half its colour
     HdrRenderer::Frame trails = locked;
     trails.trails_fade_s = 2.0;

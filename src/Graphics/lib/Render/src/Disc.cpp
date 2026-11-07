@@ -64,22 +64,15 @@ double radius_px(const Projection& projection, Vec centre, double radius_m) {
     return projection.scale * radius_m / std::sqrt(tangent_sq);  // NaN for what isn't a number
 }
 
-double splat_radius_px(const View& view, Vec centre, double radius_m) {
-    double growth = 1.0;
-    if (view.depth_cue > 0.0 && !orthographic(view.projection)) {
-        const double distance = std::max(std::sqrt(centre.dot(centre)), radius_m);
-        const double log2_ratio = std::min(std::log2(view.target_distance_m / distance),
-                static_cast<double>(Cue::depth_log2_max()));
-        growth = Cue::growth(static_cast<float>(view.depth_cue * log2_ratio));
-    }
-    return 0.5 * view.body_diameter_px * growth;
+double splat_radius_px(const View& view) {
+    return 0.5 * view.body_diameter_px;
 }
 
 Look look(const View& view, Vec centre, double radius_m) {
     if (!orthographic(view.projection) && centre.dot(centre) <= radius_m * radius_m) {
         return Look::INSIDE;
     }
-    return radius_px(view.projection, centre, radius_m) > splat_radius_px(view, centre, radius_m)
+    return radius_px(view.projection, centre, radius_m) > splat_radius_px(view)
                    ? Look::DISC
                    : Look::POINT;
 }

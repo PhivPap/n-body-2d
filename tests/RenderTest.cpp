@@ -205,26 +205,6 @@ void test_cue() {
             && Cue::depth_cue_log2(Cue::depth_code(0.f), 0.5f) == 0.5f * floor_log2
             && Cue::depth_cue_log2(Cue::depth_code(1.f / 64.f), 1.f) == 3.f
             && Cue::depth_cue_log2(Cue::depth_code(1e-6f), 0.f) == 0.f);
-    // Growth: the depth cue's fourth root, at least 1 and at most CUE_GROWTH_MAX
-    CHECK(Cue::growth(0.f) == 1.f && Cue::growth(-8.f) == 1.f);
-    CHECK(std::abs(Cue::growth(4.f) - 2.f) < 1e-6f && Cue::growth(100.f) == CUE_GROWTH_MAX);
-    // A tent's weights along an axis, summed over the pixel centres around the body, wherever it
-    // is: 1 at a half-width of 1
-    float tent_error = 0.f;
-    for (const float h : {1.f, 1.25f, 1.5f, 2.f, 2.7f, 3.f}) {
-        for (float offset = 0.f; offset < 1.f; offset += 0.0625f) {
-            float sum = 0.f;
-            for (int i = -5; i <= 5; i++) {
-                sum += std::max(0.f, 1.f - std::abs(static_cast<float>(i) - offset) / h);
-            }
-            tent_error = std::max(tent_error, std::abs(Cue::tent_sum(h, offset) - sum));
-        }
-    }
-    CHECK(tent_error < 1e-5f);
-    CHECK(Cue::tent_sum(1.f, 0.f) == 1.f && Cue::tent_sum(1.f, 0.3f) == 1.f);
-    CHECK(Cue::disc_scale(2.5f, 2.5f) == 1.f
-            && std::abs(Cue::disc_scale(2.f, 4.f) - (4.f + 1.f / 12.f) / (16.f + 1.f / 12.f))
-                       < 1e-7f);
 }
 
 // A view from the origin down +z, x right and y down, its axis at (400, 300) of an 800 x 600
@@ -236,15 +216,13 @@ Projection eye_view(Projection::Kind kind) {
             .axis_px = {400.0, 300.0}, .near_m = 0.01, .reference_scale = 10.0};
 }
 
-// What decides which bodies are discs through it: the target 10 m away, the depth cue k, splats
-// `diameter` px wide
-Disc::View disc_look(const Projection& projection, double k = 0.0, double diameter = 1.0) {
-    return {.projection = projection, .target_distance_m = 10.0, .depth_cue = k,
-            .body_diameter_px = diameter};
+// What decides which bodies are discs through it: splats `diameter` px wide
+Disc::View disc_look(const Projection& projection, double diameter = 1.0) {
+    return {.projection = projection, .body_diameter_px = diameter};
 }
 
 // Bodies at their real size: a disc's radius and area on screen; when a body turns into one (past
-// its splat's radius, which the depth cue grows), and nothing with the eye inside it; its
+// its splat's radius), and nothing with the eye inside it; its
 // silhouette's bounds against its outline's points, unbounded across the eye's plane, none behind
 // the eye or out of the window; where lines of sight meet it and what it hides, in both
 // projections; and what the renderer gets
@@ -263,22 +241,16 @@ void test_discs() {
     CHECK_NEAR(Disc::radius_px(persp, {6.0, 0.0, 8.0}, 1.0), r_px, 1e-12);
     CHECK(Disc::radius_px(ortho, {3.0, 4.0, -50.0}, 2.0) == 20.0);
     CHECK(std::isinf(Disc::radius_px(persp, {0.0, 0.5, 0.5}, 1.0)));
-    // Its splat's: half the diameter, grown by the depth cue (4 times nearer than the target at
-    // k = 2: 2 times), its distance at least its radius, the cue at most at
-    // CUE_MIN_DISTANCE_FRACTION of d_t (the cap); not in orthographic
-    CHECK(Disc::splat_radius_px(disc_look(persp, 0.0, 5.0), {0.0, 0.0, 1.0}, 0.1) == 2.5);
-    CHECK_NEAR(Disc::splat_radius_px(disc_look(persp, 2.0), {0.0, 0.0, 2.5}, 0.1), 1.0, 1e-6);
-    CHECK_NEAR(Disc::splat_radius_px(disc_look(persp, 2.0), {0.0, 0.0, 1.0}, 2.5), 1.0, 1e-6);
-    CHECK(Disc::splat_radius_px(disc_look(persp, 2.0), {0.0, 0.0, 1e-9}, 1e-9)
-            == 0.5 * Constants::Graphics::CUE_GROWTH_MAX);
-    CHECK(Disc::splat_radius_px(disc_look(ortho, 2.0), {0.0, 0.0, 2.5}, 0.1) == 0.5);
+    // Its splat's: half the diameter, in both projections
+    CHECK(Disc::splat_radius_px(disc_look(persp, 5.0)) == 2.5
+            && Disc::splat_radius_px(disc_look(ortho)) == 0.5);
     // A point up to its splat's radius (0.5 px: a sphere of 0.05 m 10 m away), then a disc;
     // nothing with the eye inside; a point where it isn't a number
     const Disc::View plain = disc_look(persp);
     CHECK(Disc::look(plain, {0.0, 0.0, 10.0}, 0.0499) == Look::POINT
             && Disc::look(plain, {0.0, 0.0, 10.0}, 0.0501) == Look::DISC
-            && Disc::look(disc_look(persp, 0.0, 3.0), {0.0, 0.0, 10.0}, 0.149) == Look::POINT
-            && Disc::look(disc_look(persp, 0.0, 3.0), {0.0, 0.0, 10.0}, 0.151) == Look::DISC);
+            && Disc::look(disc_look(persp, 3.0), {0.0, 0.0, 10.0}, 0.149) == Look::POINT
+            && Disc::look(disc_look(persp, 3.0), {0.0, 0.0, 10.0}, 0.151) == Look::DISC);
     CHECK(Disc::look(plain, {0.3, 0.0, 0.0}, 0.5) == Look::INSIDE
             && Disc::look(disc_look(ortho), {0.3, 0.0, 0.0}, 0.5) == Look::DISC
             && Disc::look(plain, {NaN, 0.0, 1.0}, 0.5) == Look::POINT);
@@ -924,11 +896,9 @@ Projection top_view(Projection::Kind kind, Vector under = {}) {
             .near_m = 1.0, .reference_scale = 1.0};
 }
 
-// Bodies through a projection as WorldTrails::build() takes them: splats 1 px wide, the depth cue
-// `k`, the target 100 m away
-Disc::View looks(const Projection& projection, double k = 0.0) {
-    return {.projection = projection, .target_distance_m = 100.0, .depth_cue = k,
-            .body_diameter_px = 1.0};
+// Bodies through a projection as WorldTrails::build() takes them: splats 1 px wide
+Disc::View looks(const Projection& projection) {
+    return {.projection = projection, .body_diameter_px = 1.0};
 }
 
 bool near_point(sf::Vector2f a, sf::Vector2f b, float tolerance = 1e-3f) {
@@ -1191,7 +1161,7 @@ void test_world_trails_cues() {
     trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
             .reference = {}, .frame_time_s = 0.01, .fade_s = 1.0});
     const auto check_lines = [&](const Projection& projection, const Cue::Depth& cue) {
-        trails.build(vertices, looks(projection, 1.5), window, 3.f, ColorMode::GROUPS, cue, sized);
+        trails.build(vertices, looks(projection), window, 3.f, ColorMode::GROUPS, cue, sized);
         const sf::VertexArray& lines = trails.segments();
         const bool perspective = projection.kind == Kind::PERSPECTIVE;
         // A line end's sample, from its window position: 1 px a metre at the plane's depth

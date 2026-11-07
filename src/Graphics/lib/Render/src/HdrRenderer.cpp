@@ -25,12 +25,10 @@ namespace {
 // with VELOCITY defined: the driver only transfers the vertex attributes a shader reads, and the
 // transfer of 1M vertices costs a GPU simulation as much as the rest of the renderer. A world
 // trail's segment (WORLD) also holds its age in the coordinate its mode doesn't read
-// (WorldTrails::segments()). The cue factor C scales the body's light, and the depth cue (the
-// distance ratio's power -k, from at most 1 / CUE_MIN_DISTANCE_FRACTION) grows its splat by its
-// CUE_GROWTH_EXPONENT power, at most CUE_GROWTH_MAX times, its light spread over it so that it
-// still adds up to C times the body's (Cue.hpp mirrors this): a tent's weights add up to
-// tent_sum() along each axis, a disc's anti-aliased area is pi (r^2 + 1/12). At C = 1 the
-// arithmetic is the plain splat's. A body drawn at its real size (BodyVertex::DISC) has no point.
+// (WorldTrails::segments()). The cue factor C scales the body's light (the distance ratio's power
+// -k, from at most 1 / CUE_MIN_DISTANCE_FRACTION, and the size factor: Cue.hpp mirrors this). At
+// C = 1 the arithmetic is the plain splat's. A body drawn at its real size (BodyVertex::DISC) has
+// no point.
 // With DISCS, the code's log2 (its distance) goes on, for the discs it may be behind. A disc's
 // quad (DISC: its body's vertex at the corners of its silhouette's bounds) takes the body's light,
 // in its own colour also when selected, and its sphere from `disc_data` (Disc::append(), and a
@@ -82,18 +80,6 @@ vec3 ramp(vec3 stops[MAX_RAMP_STOPS], int count, float t) {
     return c / dot(c, LUMA);
 }
 #endif
-
-// The sum along an axis of the weights max(0, 1 - |x| / h) of a tent of half-width h >= 1 over the
-// pixel centres, the nearest one before the body `offset` before it: `before` of them at offset,
-// offset + 1, ..., `after` at 1 - offset, 2 - offset, ...
-float tent_sum(float h, float offset) {
-    float before = ceil(h - offset);
-    float after = ceil(h + offset) - 1.0;
-    return before + after
-           - (before * offset + 0.5 * before * (before - 1.0) + 0.5 * after * (after + 1.0)
-                     - after * offset)
-                     / h;
-}
 
 void main() {
 #ifdef WORLD
@@ -174,24 +160,14 @@ void main() {
             corner == 2 || corner == 4 || corner == 5 ? hi.y : lo.y);
 #endif
 #else
-    float grown = depth > 0.0 ? min(exp2(depth * CUE_GROWTH_EXPONENT), CUE_GROWTH_MAX) : 1.0;
     inv_splat = 1.0;
-    if (body_diameter <= 1.0) {
-        splat = grown;
-        extent = 2.0 * ceil(grown);
-        if (grown > 1.0) {  // the body's position from the pixel centres, the window's in pixels
-            vec2 offset = fract(gl_Vertex.xy - 0.5);
-            inv_splat = 1.0 / grown;
-            factor /= tent_sum(grown, offset.x) * tent_sum(grown, offset.y);
-        }
+    if (body_diameter <= 1.0) {  // a tent of 2x2 pixels
+        splat = 1.0;
+        extent = 2.0;
     }
     else {
-        float radius = 0.5 * body_diameter;
-        splat = radius * grown;
-        extent = ceil(body_diameter * grown) + 2.0;
-        if (grown > 1.0) {
-            factor *= (radius * radius + 1.0 / 12.0) / (splat * splat + 1.0 / 12.0);
-        }
+        splat = 0.5 * body_diameter;
+        extent = ceil(body_diameter) + 2.0;
     }
 #endif
     deposit = c * brightness * factor;
@@ -435,7 +411,7 @@ flat in vec2 segment_occlusion;
 uniform sampler2D exposure;  // 1x1: the auto white point
 uniform float locked_white;  // > 0 while locked: used instead
 uniform float ev_scale;
-uniform float beta;
+uniform vec2 tone;  // the curve's softening (bodies/px), at most y of the white point
 uniform float fade_time;     // seconds
 flat in float segment_age;
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -466,6 +442,7 @@ void main() {
     float I = dot(c, LUMA);
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
+    float beta = min(tone.x, max(white, 1e-30) * tone.y);
     float A = tone_asinh(max(white, 1e-30) / beta);
     c *= I > 0.0 ? beta * tone_sinh(min(tone_asinh(I / beta) / A, 1.0) * shown * A) / I : 0.0;
     bool selected = segment_selected * w * SELECT_COVERAGE_GAIN >= 1.0;
@@ -491,7 +468,7 @@ uniform sampler2D swept;      // this frame's trail segments
 uniform sampler2D exposure;   // 1x1: the auto white point
 uniform float locked_white;   // > 0 while locked: used instead
 uniform float ev_scale;       // 2^EV
-uniform float beta;           // tone curve softening, bodies/px
+uniform vec2 tone;            // the curve's softening (bodies/px), at most y of the white point
 uniform float frame_time;     // seconds since the last frame, 0 paused
 uniform float fade_time;      // seconds
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
@@ -502,6 +479,7 @@ void main() {
     vec4 light = max(texture2D(deposits, uv), texture2D(swept, uv));
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
+    float beta = min(tone.x, max(white, 1e-30) * tone.y);
     float A = tone_asinh(max(white, 1e-30) / beta);
     bool old_selected = old.a < 0.0;
     float age = (old_selected ? -1.0 - old.a : old.a) + frame_time;
@@ -587,6 +565,8 @@ uniform float quantile;
 uniform float min_white;      // bodies/px
 uniform float adapt;          // 1 - exp(-frame time / adapt time)
 uniform bool snap;            // first frame, resize
+uniform float rescale;        // the previous white point's into this frame's light: the gain's
+                              // change (HdrRenderer::Frame::exposure_gain)
 
 float bin(int i) {
     return texelFetch(histogram, ivec2(i, 0), 0).r;
@@ -609,7 +589,7 @@ void main() {
         total += bin(i) + bin(i + 1) + bin(i + 2) + bin(i + 3) + bin(i + 4) + bin(i + 5)
                  + bin(i + 6) + bin(i + 7);
     }
-    float old = texelFetch(previous, ivec2(0, 0), 0).r;
+    float old = texelFetch(previous, ivec2(0, 0), 0).r * rescale;
     if (total == 0.0) {  // nothing visible: keep the white point
         gl_FragColor = vec4(old > 0.0 ? old : min_white, 0.0, 0.0, 0.0);
         return;
@@ -654,7 +634,7 @@ uniform vec3 select_color;                  // display
 uniform sampler2D exposure;
 uniform float locked_white;
 uniform float ev_scale;
-uniform float beta;
+uniform vec2 tone;  // the curve's softening (bodies/px), at most y of the white point
 uniform float desaturation;                 // top share of the display range blended to white
 uniform bool density;                       // Density mode
 uniform vec3 density_stops[DENSITY_STOPS];  // display (sRGB-encoded) values
@@ -679,6 +659,7 @@ void main() {
     vec3 c = pixel.rgb;
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
+    float beta = min(tone.x, max(white, 1e-30) * tone.y);
     float A = tone_asinh(max(white, 1e-30) / beta);
     float shown = 1.0;  // a trail's share of its display level, by its age
     bool selected = false;
@@ -829,14 +810,12 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define TRAIL_HUE_TOLERANCE {:.6f}\n"
                        "#define CUE_SIZE_NEUTRAL {:.1f}\n"
                        "#define CUE_SIZE_STEPS_PER_OCTAVE {:.6f}\n"
-                       "#define CUE_GROWTH_EXPONENT {:.6f}\n"
-                       "#define CUE_GROWTH_MAX {:.6f}\n"
                        "#define CUE_DEPTH_LOG2_MAX {:.6f}\n"
                        "#define SELECT_RIM_PX {:.6f}\n",
                    defines, MAX_RENDER_GROUPS, MAX_RAMP_STOPS, std::size(DENSITY_STOPS),
                    EXPOSURE_BLOCK_PX, DISC_EXPOSURE_HISTOGRAM_BINS, EXPOSURE_BINS_PER_OCTAVE,
                    SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN, TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
-                   CUE_SIZE_STEPS_PER_OCTAVE, CUE_GROWTH_EXPONENT, CUE_GROWTH_MAX,
+                   CUE_SIZE_STEPS_PER_OCTAVE,
                    Cue::depth_log2_max(), DISC_SELECT_RIM_PX)
            + std::string(tone_functions) + std::string(body);
 }
@@ -1099,6 +1078,7 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     white_shader.setUniform("histogram", histogram.getTexture());
     white_shader.setUniform("quantile", AUTO_WHITE_QUANTILE);
     white_shader.setUniform("min_white", AUTO_WHITE_MIN);
+    white_shader.setUniform("rescale", 1.f);
     for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
         shader->setUniform("log2_min", EXPOSURE_LOG2_MIN);
         shader->setUniform("bins", static_cast<int>(EXPOSURE_HISTOGRAM_BINS));
@@ -1191,7 +1171,7 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
                               : velocities ? velocity_segment_shader
                                            : segment_shader;
     sf::Shader& light_disc_shader = velocities ? velocity_disc_shader : disc_shader;
-    trail_shader.setUniform("beta", TONE_SOFTENING / frame.stretch);
+    trail_shader.setUniform("tone", ToneMath::softening(frame.stretch, frame.exposure_gain));
     // A tent of 2x2 pixels for bodies 1 px wide, else a disc
     const bool tent = frame.body_diameter_px <= 1;
     for (sf::Shader* s : {&point_shader, &line_shader}) {
@@ -1269,7 +1249,7 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
     // The tonemap with world trails only while they show, with discs while they do: the others
     // are as they were without them
     sf::Shader& tonemap = tonemap_shaders[(world ? 1 : 0) + (occluded ? 2 : 0)];
-    tonemap.setUniform("beta", TONE_SOFTENING / frame.stretch);
+    tonemap.setUniform("tone", ToneMath::softening(frame.stretch, frame.exposure_gain));
     tonemap.setUniform("trails", image != &deposits);
     tonemap.setUniform("fade_time", static_cast<float>(frame.trails_fade_s));
     tonemap.setUniform("bloom", frame.bloom);
@@ -1370,7 +1350,7 @@ void HdrRenderer::draw_world_trails(const sf::VertexArray& world_segments, const
     shader.setUniform("exposure", exposure[exposure_index].getTexture());
     shader.setUniform("locked_white", frame.locked_white.value_or(0.f));
     shader.setUniform("ev_scale", ev_scale);
-    shader.setUniform("beta", TONE_SOFTENING / frame.stretch);
+    shader.setUniform("tone", ToneMath::softening(frame.stretch, frame.exposure_gain));
     shader.setUniform("fade_time", static_cast<float>(frame.trails_fade_s));
     world_trails.clear(sf::Color::Transparent);  // and its framebuffer bound
     glClearDepth(1.0);
@@ -1430,10 +1410,12 @@ void HdrRenderer::draw_trails(const Frame& frame, float ev_scale) {
 }
 
 // The auto white point of this frame's light, all on the GPU: block maxima, their histogram, then
-// the white point, followed from the previous one. It is AUTO_WHITE_MIN at least, so that a faint
-// body alone isn't stretched to white, but with discs only the bottom of the histogram, which
-// reaches further down then: a disc near the eye spreads its light thinly over the window, and the
-// exposure follows the surface down.
+// the white point, followed from the previous one, which is kept in absolute terms (rescaled by
+// the gain's change: zooming alone doesn't move it). It is AUTO_WHITE_MIN in absolute terms at
+// least, so that a faint body alone isn't stretched to white, but with discs only the bottom of
+// the histogram, which reaches further down then: a disc near the eye spreads its light thinly
+// over the window, and the exposure follows the surface down. Uniforms are set only when they
+// change: every setUniform() syncs with NVIDIA's threaded driver.
 void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     using namespace Constants::Graphics;
     if (discs != histogram_for_discs) {
@@ -1445,7 +1427,18 @@ void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
             shader->setUniform("log2_min", log2_min);
             shader->setUniform("bins", bins);
         }
-        white_shader.setUniform("min_white", discs ? std::exp2(log2_min) : AUTO_WHITE_MIN);
+    }
+    const float white_floor =
+            discs ? std::exp2(DISC_EXPOSURE_LOG2_MIN)
+                  : static_cast<float>(std::max(AUTO_WHITE_MIN / frame.exposure_gain, 1e-30));
+    if (white_floor != min_white) {
+        min_white = white_floor;
+        white_shader.setUniform("min_white", min_white);
+    }
+    const bool rescaled = frame.exposure_gain != exposure_gain;
+    if (rescaled) {
+        white_shader.setUniform("rescale", static_cast<float>(exposure_gain / frame.exposure_gain));
+        exposure_gain = frame.exposure_gain;
     }
     reduce_shader.setUniform("image", deposits.getTexture());
     reduce_shader.setUniform("image_size", sf::Glsl::Ivec2(sf::Vector2i(deposits.getSize())));
@@ -1468,6 +1461,9 @@ void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     exposure[exposure_index].draw(sf::RectangleShape({1.f, 1.f}), replacing(white_shader));
     exposure[exposure_index].display();
     snap_exposure = false;
+    if (rescaled) {
+        white_shader.setUniform("rescale", 1.f);
+    }
 }
 
 // The bloom pyramid: this frame's light above the threshold, downsampled level by level, then

@@ -56,11 +56,6 @@ std::string stretch_text(int steps) {
     return steps >= 0 ? fmt::format("x{}", factor) : fmt::format("x1/{}", factor);
 }
 
-// The depth cue's k: "1.5", or "off" at 0
-std::string depth_cue_text(double k) {
-    return k > 0.0 ? fmt::format("{:g}", k) : "off";
-}
-
 // The config's starting view, in radians
 Camera::View config_view(const Config::Graphics::Camera& cfg) {
     using ConfigProjection = Config::Graphics::Camera::Projection;
@@ -435,18 +430,23 @@ float Graphics::hover_radius() const {
     return std::max(HOVER_RADIUS_PX, body_diameter_pixels / 2.f + HOVER_MARGIN_PX);
 }
 
-// What decides which bodies are drawn at their real size: the splats, grown by the depth cue in
-// perspective
+// What decides which bodies are drawn at their real size: the splats
 Disc::View Graphics::disc_view(const Projection& projection) const {
-    return {.projection = projection, .target_distance_m = camera.view().distance_m,
-            .depth_cue = projection.kind == Projection::Kind::PERSPECTIVE ? depth_cue : 0.0,
+    return {.projection = projection,
             .body_diameter_px = static_cast<double>(body_diameter_pixels)};
 }
 
+// The frame's light in absolute terms over its light relative to the camera's target (Cue.hpp):
+// (d_ref / d_t)^2, d_ref the configured starting distance, in both projections (orthographic's
+// scale is the target's, so P changes nothing)
+double Graphics::exposure_gain() const {
+    const double ratio = graphics_cfg.camera.distance_m / camera.view().distance_m;
+    return ratio * ratio;
+}
+
 // The bodies at their real size this frame (Disc.hpp), at most DISCS_MAX of them (the others stay
-// points), and the depth codes the frame takes: in perspective while the depth cue acts or discs
-// show, in orthographic while discs show, measured behind a plane two radii in front of the
-// nearest
+// points), and the depth codes the frame takes: in perspective always (the light's falloff), in
+// orthographic while discs show, measured behind a plane two radii in front of the nearest
 void Graphics::update_discs() {
     disc_projection = camera.projection();
     const Disc::View view = disc_view(disc_projection);
@@ -469,7 +469,7 @@ void Graphics::update_discs() {
     }
     const Camera::View& camera_view = camera.view();
     if (camera_view.kind == Projection::Kind::PERSPECTIVE) {
-        depth_codes = Cue::depth(camera_view.distance_m, depth_cue > 0.0 || !discs.empty());
+        depth_codes = Cue::depth(camera_view.distance_m, true);
     }
     else if (!discs.empty()) {
         double front_m = std::numeric_limits<double>::infinity();
@@ -707,23 +707,28 @@ void Graphics::draw_bodies() {
                     .fade_s = trails_fade.count()});
     world_trails.build(body_vertex_array, disc_view(disc_projection),
             sf::Vector2f(camera.window_size()),
-            body_diameter_pixels * Constants::Graphics::CUE_GROWTH_MAX / 2.f + 2.f, color_mode,
+            body_diameter_pixels / 2.f + 2.f, color_mode,
             depth_codes, sized_bodies);
     disc_batch.clear();
     for (const Disc::Disc& disc : discs) {
         Disc::append(disc_batch, disc, body_vertex_array[disc.index], disc_projection, depth_codes,
                 camera.window_size());
     }
-    const bool depth_cue_acts = disc_projection.kind == Projection::Kind::PERSPECTIVE;
+    const bool perspective = disc_projection.kind == Projection::Kind::PERSPECTIVE;
+    const double gain = exposure_gain();
     renderer.draw(window, body_vertex_array,
             {.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
                     .trails_fade_s = trails_fade.count(), .paused = paused,
                     .frame_time_s = frame_time_s, .velocity_scale = velocity_scale,
-                    .exposure_ev = exposure_ev, .locked_white = locked_white,
+                    .exposure_ev = exposure_ev,
+                    .locked_white = locked_white ? std::optional(static_cast<float>(
+                                                           *locked_white / gain))
+                                                 : std::nullopt,
                     .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
                             static_cast<float>(stretch_steps)),
                     .bloom = bloom,
-                    .depth_cue = depth_cue_acts ? static_cast<float>(depth_cue) : 0.f},
+                    .depth_cue = perspective ? Constants::Graphics::CUE_DEPTH_EXPONENT : 0.f,
+                    .exposure_gain = gain},
             world_trails.segments(), disc_batch);
 }
 
@@ -973,7 +978,6 @@ void Graphics::update_legend_panel() {
     data.exposure_ev = exposure_ev;
     data.locked_white = locked_white;
     data.stretch = stretch_text(stretch_steps);
-    data.depth_cue = depth_cue_text(depth_cue);
     data.bloom = bloom;
 }
 
@@ -1381,14 +1385,15 @@ void Graphics::cycle_color_mode() {
     action_log.log(fmt::format("Colours: {}", Config::Graphics::color_mode_to_string(color_mode)));
 }
 
-// Locks the white point the auto exposure has reached, read back from the GPU once
+// Locks the white point the auto exposure has reached, read back from the GPU once, in absolute
+// terms: zooming then changes only what the camera gets nearer to or farther from
 void Graphics::toggle_exposure_lock() {
     if (locked_white) {
         locked_white = std::nullopt;
         action_log.log("Exposure: auto");
     }
     else {
-        locked_white = renderer.read_white_point();
+        locked_white = static_cast<float>(renderer.read_white_point() * exposure_gain());
         window.resetGLStates();
         action_log.log(fmt::format("Exposure: locked at {}/px", three_digits(*locked_white)));
     }
@@ -1427,20 +1432,6 @@ void Graphics::stretch_decrease() {
     stretch_steps = std::max(stretch_steps - 1, Constants::Graphics::STRETCH_STEPS_RANGE.first);
     update_legend_panel();
     action_log.log(fmt::format("Stretch: {}", stretch_text(stretch_steps)));
-}
-
-void Graphics::depth_cue_increase() {
-    using namespace Constants::Graphics;
-    depth_cue = std::min(depth_cue + DEPTH_CUE_STEP, DEPTH_CUE_RANGE.second);
-    update_legend_panel();
-    action_log.log(fmt::format("Depth cue: {}", depth_cue_text(depth_cue)));
-}
-
-void Graphics::depth_cue_decrease() {
-    using namespace Constants::Graphics;
-    depth_cue = std::max(depth_cue - DEPTH_CUE_STEP, DEPTH_CUE_RANGE.first);
-    update_legend_panel();
-    action_log.log(fmt::format("Depth cue: {}", depth_cue_text(depth_cue)));
 }
 
 void Graphics::toggle_group(uint32_t row) {

@@ -20,8 +20,10 @@ bodies, and speed time up or slow it down.
   window's centre pixel down to a nanometre away. A grid marks the scenario's reference plane.
 - **Long-exposure rendering:** bodies add up as light in floating-point buffers, tone mapped
   with an automatic exposure, so a galaxy's dense core and its faint tidal tails show together.
-  Near bodies are brighter and slightly bigger, big bodies brighter, and bodies with a known
-  radius are drawn at their real size, as opaque discs, once near enough. Colour bodies by group, speed, line-of-sight velocity or density, hide groups from the legend,
+  Light falls with the square of the distance from the eye, as a camera sees it (zooming changes
+  only what you come nearer to), big bodies are brighter, and bodies with a known radius are
+  drawn at their real size, as opaque discs, once near enough. Colour bodies by group, speed,
+  line-of-sight velocity or density, hide groups from the legend,
   and watch continuous fading trails, fixed in space or moving with the followed selection,
   which named bodies keep when the camera moves.
 - Box or click selection with a centre-of-mass marker, and a follow mode.
@@ -84,7 +86,7 @@ looking around and gliding to the selection), orbital elements (in 3D, and again
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
 and their dashes, which stay as many as the screen holds at any zoom, named bodies, labels and the
 order markers are drawn in (far to near), and the renderer: its colours, tone curve, grid, depth
-and size cues (their codes, and a near body's grown splat that holds all of its light), bodies at
+and size cues (their codes, and a body's light wherever it is), bodies at
 their real size (when a body becomes a disc, its silhouette against points on its outline, where
 lines of sight meet it, what it hides, and markers behind it), and the trails it keeps in space
 when the camera moves, whether following or not, and its GPU passes (discs too: their size,
@@ -161,7 +163,6 @@ Shift+F the moons' loops around the planet.
 | Ctrl + Left / Right | Shorter / longer trails                                    |
 | Up / Down           | Bigger / smaller bodies                                    |
 | Ctrl + Up / Down    | More / less stretch: faint bodies brighter / dimmer        |
-| Shift + Up / Down   | Stronger / weaker depth cue: near bodies brighter (0: off) |
 | Mouse wheel         | Zoom: move the camera towards or away from the cursor      |
 | Left-drag           | Turn the camera around the point it looks at               |
 | Shift + left-drag, middle-drag | Pan: move that point with the cursor            |
@@ -223,29 +224,29 @@ them move with the selection (see Trails below).
 The window works like a long-exposure photograph. Every body adds its light, spread over the
 pixels around it, into a floating-point image that never saturates: a pixel holding 400 bodies is
 400 times as bright as one holding a single body. A body's light is the same for every body, but
-for the depth and size cues (below), which make near bodies and big bodies brighter. The image is then
-compressed onto the screen with a curve that is linear for faint light and logarithmic for
-bright light, so a galaxy's dense core shows its structure next to its faint tidal tails. Light
-covers the grid: only light fainter than the grid's lines lets them show through.
+for its distance and size (below), which make near bodies and big bodies brighter. The image is
+then compressed onto the screen with a curve that is linear for faint light and logarithmic for
+bright light, over 6 stops below the white point at least (a scene of faint light, such as
+planets lit by their star, keeps a camera's range), so a galaxy's dense core shows its structure
+next to its faint tidal tails. Light covers the grid:
+only light fainter than the grid's lines lets them show through.
 
 - **Exposure** is automatic: the white point follows the brightest pixels on screen (the 99.9th
   percentile of the brightest pixel in each 8×8 block, trails aside), smoothly over 0.4 s, down
   to the light of a single body a pixel, or with discs on screen as far down as a disc's surface
-  goes (a planet filling the window from near its surface). `[`
-  and `]` make the image darker or brighter by half a stop (EV), and `E` locks the current white
-  point, so the brightness stops adapting, for example while two galaxies merge.
+  goes (a planet filling the window from near its surface). Zooming alone doesn't move it, as it
+  changes no body's light. `[` and `]` make the image darker or brighter by half a stop (EV), and
+  `E` locks the current white point, so the brightness stops adapting, for example while two
+  galaxies merge; zooming then changes only what you come nearer to or move away from.
 - **Stretch** (`Ctrl`+`Up`/`Down`) lifts faint light, twice as much a step up to x256, while the
   brightest light stays white: single bodies in dense scenes and faint groups become visible,
   like the dark-matter halos of `galaxy-collision` at x16. It starts at x1 and goes down to x1/4.
-- **Depth cue.** Bodies nearer than the point the camera looks at are brighter and those beyond
-  it dimmer, as (the camera's distance from that point / the body's distance from the eye) to the
-  power k, and near bodies are drawn slightly bigger, by the fourth root of that, up to three
-  times, their light spread over it. From inside a galaxy, its near stars stand out of the disk
-  behind them. `Shift`+`Up`/`Down` changes k by 0.25 from 0 (off) to 4, the legend shows it, and
-  the config gives its start (`render.depth_cue`: 1.5 for the galaxies, 1 for the 3D systems and
-  disks, 0 for the top views of planar systems and for cosmic-web, whose Density colours read
-  light as density). A body closer than a hundredth of that distance, or than its own radius, is
-  as bright as one there. Orthographic views have no eye, and no depth cue.
+- **Distance.** Light falls with the square of the distance from the eye, as from a real source:
+  a body twice as near is four times as bright, so from inside a galaxy its near stars stand out
+  of the disk behind them, and moving the camera changes only the light of what it comes nearer
+  to or moves away from. A body closer than a hundredth of the camera's distance from the point it
+  looks at, or than its own radius, is as bright as one there. Orthographic views have no eye, and
+  no falloff.
 - **Size cue.** A body with a radius in the `Bodies` section is (its radius / `render.
   reference_radius_m`)² as bright, so Jupiter outshines Io: the Solar System's 44 bodies have
   their radii and a reference of 100 km, which the curve's logarithm shows from the Sun down to
@@ -255,12 +256,11 @@ covers the grid: only light fainter than the grid's lines lets them show through
   its real size: an evenly lit, opaque disc in its colour, the sphere's exact outline (an ellipse
   off the view's centre), which hides the bodies, discs and trails behind it, while those in front
   of it show over it. It carries the body's light, spread over its solid angle, so a body turns
-  into a disc without a jump in its light, and every disc as far away is as bright a pixel:
-  Saturn's disc is about as bright as its rings, and the near side of the rings crosses it while
-  the far side passes behind. A disc that sets the white point keeps its colour rather than
-  turning white. A disc near the eye spreads its light thinly, and a small body's disc is dim next
-  to farther and bigger ones' light (Phobos is a dark silhouette against Mars): the exposure
-  follows a disc alone down. With the eye inside a body, it isn't drawn.
+  into a disc without a jump in its light, and every surface is as bright a pixel from any
+  distance, as a real one is (Phobos as bright as Mars behind it): Saturn's disc is about as
+  bright as its rings, and the near side of the rings crosses it while the far side passes behind.
+  A disc that sets the white point keeps its colour rather than turning white. With the eye inside
+  a body, it isn't drawn.
 - **Colour modes** (`V` cycles them):
   - *White*: every body alike.
   - *Groups*: each group of bodies in its own colour, from the config (see `render.groups`
@@ -293,8 +293,8 @@ covers the grid: only light fainter than the grid's lines lets them show through
   path through space behind it. `Shift`+`F` makes them move with the followed selection instead
   (`"Followed"`): they then show motion relative to it, such as a moon's loops around its planet,
   and following keeps every body's trail. Switching while following starts every trail anew.
-- **Bloom** (`B`) adds a soft glow around light brighter than about half the white point, such
-  as galaxy cores and dense clusters.
+- **Bloom** (`B`) adds a soft glow around light the white point overexposes, as a camera does,
+  such as galaxy cores and dense clusters; a surface at the white point keeps its shading.
 - **The grid** (`G`) lies in the x-y plane, the scenario's reference plane, on a disc centred
   straight below (or above) the point the camera looks at, sized by how far the plane is there:
   zoomed in on a planet high above the plane, the grid stays as wide on screen as for a point in
@@ -476,7 +476,7 @@ doesn't know are ignored.
 | `named_bodies`          | `show_labels` and `scale_by_mass`: how named bodies are drawn at startup |
 | `trails_fade_time_s`    | Seconds a trail takes to fade (0 for no trails)            |
 | `trails_frame`          | `"World"`: trails fixed in space; `"Followed"`: moving with the followed selection (in any letter case; `Shift`+`F` switches) |
-| `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, `depth_cue` (k, 0 to 4: near bodies brighter, 0 for none), `reference_radius_m` (above 0: the radius at which a body with a radius keeps its light, see Colours above), and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. Populations not styled take an automatic palette, other bodies white. |
+| `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, `reference_radius_m` (above 0: the radius at which a body with a radius keeps its light, see Colours above), and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. Populations not styled take an automatic palette, other bodies white. |
 | `enabled`               | Open a window. `false` runs headless until `iterations` or Ctrl+C |
 
 **`Bodies`**

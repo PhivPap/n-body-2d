@@ -22,7 +22,7 @@ constexpr Command COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"}, 
         {"C / Shift + C", "Centre / frame the selection"}, {"Tab", "Flight"},
         {"P / R / T", "Projection / reset / top view"}, {"O / A", "Selection / named orbits"},
         {"L / M", "Labels / mass sizes"}, {"F1 – F6", "Panels"},
-        {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size (Shift: depth cue)"},
+        {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size (Ctrl: stretch)"},
         {"Ctrl + Left / Right", "Trails − / +"}, {"Scroll", "Zoom", true},
         {"Left-drag", "Turn", true}, {"Shift / middle-drag", "Pan", true},
         {"Right-click (drag)", "Select body (bodies)", true}};
@@ -35,7 +35,7 @@ constexpr Command FLIGHT_COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / 
         {"C / Shift + C", "Centre / frame the selection"},
         {"P / R / T", "Projection / reset / top view"}, {"O", "Selection orbit"},
         {"L / M", "Labels / mass sizes"}, {"F1 – F6", "Panels"},
-        {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size (Shift: depth cue)"},
+        {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size (Ctrl: stretch)"},
         {"Ctrl + Left / Right", "Trails − / +"}, {"Scroll", "Speed", true},
         {"Left-drag", "Look around", true}, {"Middle-drag", "Pan", true},
         {"Right-click (drag)", "Select body (bodies)", true}};

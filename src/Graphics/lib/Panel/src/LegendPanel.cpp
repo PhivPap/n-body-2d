@@ -108,10 +108,8 @@ void LegendPanel::draw_contents() {
                                                      white_text(*d.locked_white), d.exposure_ev)
                                            : fmt::format("Auto {:+.1f} EV", d.exposure_ev));
         Ui::hint_right("E [ ]");
-        // One row: one more and galaxy-collision's legend, with a gradient, doesn't fit under the
-        // stats at 1600x900
-        Ui::row("Stretch / depth", fmt::format("{} / {}", d.stretch, d.depth_cue));
-        Ui::hint_right("Ctrl / Shift Up/Down");
+        Ui::row("Stretch", d.stretch);
+        Ui::hint_right("Ctrl Up/Down");
         Ui::flag_row("Bloom", d.bloom);
         Ui::hint_right("B");
         Ui::end_rows();

@@ -4,6 +4,7 @@
 #include <span>
 #include <vector>
 
+#include "SFML/System/Vector2.hpp"
 #include "SFML/System/Vector3.hpp"
 
 
@@ -13,6 +14,11 @@ namespace ToneMath {
 // The display level of luminance `intensity`: asinh(I / beta) / asinh(white / beta), which is 1
 // at the white point and goes on above it
 float level(float intensity, float white, float beta);
+// The curve's softening as the shaders get it, divided by the stretch: TONE_SOFTENING in absolute
+// terms (in a frame's light, over its exposure gain: Cue.hpp) and TONE_SOFTENING_SHARE of the
+// white point, the smaller of which they take (beta())
+sf::Vector2f softening(float stretch, double exposure_gain = 1.0);
+float beta(sf::Vector2f softening, float white);
 
 // A trail pixel: the light it was given last, that light's age (seconds), and whether it showed
 // the selection

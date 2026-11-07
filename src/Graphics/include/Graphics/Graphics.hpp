@@ -92,9 +92,6 @@ public:
     void toggle_bloom();
     void stretch_increase();
     void stretch_decrease();
-    // The depth cue's k, by DEPTH_CUE_STEP within DEPTH_CUE_RANGE (0: off)
-    void depth_cue_increase();
-    void depth_cue_decrease();
     // Legend rows, 0 for key 1; others do nothing
     void toggle_group(uint32_t row);
     void solo_group(uint32_t row);
@@ -144,10 +141,9 @@ private:
     Config::Graphics::TrailsFrame trails_frame = graphics_cfg.trails_frame;
     Config::Graphics::ColorMode color_mode = graphics_cfg.color_mode;
     double exposure_ev = graphics_cfg.exposure_ev;
-    std::optional<float> locked_white{};  // bodies/px, while the exposure is locked
+    std::optional<float> locked_white{};  // bodies/px in absolute terms, while locked
     bool bloom = graphics_cfg.bloom;
     int stretch_steps = 0;  // faint light lifted STRETCH_FACTOR times a step, not in the config
-    double depth_cue = graphics_cfg.depth_cue;  // k, see Cue.hpp
     // The bodies with a radius in the Bodies section, by index, whose light their size scales, and
     // how each shows this frame
     std::vector<Cue::SizedBody> sized_bodies;
@@ -247,6 +243,7 @@ private:
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     float hover_radius() const;
     Disc::View disc_view(const Projection& projection) const;
+    double exposure_gain() const;
     void update_discs();
     std::optional<uint32_t> transform_bodies();
     void update_sized_vertices();

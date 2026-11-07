@@ -68,7 +68,11 @@ public:
         std::optional<float> locked_white;  // bodies/px while the exposure is locked
         float stretch;                      // faint light lifted: the curve's softening over it
         bool bloom;
-        float depth_cue = 0.f;              // k: 0 without a depth cue (in orthographic)
+        float depth_cue = 0.f;              // k: CUE_DEPTH_EXPONENT, 0 in orthographic
+        // The light in absolute terms over this frame's, relative to the camera's target (Cue.hpp):
+        // the auto exposure's memory and floor, and a locked white point given in absolute terms,
+        // are in absolute terms, so that zooming alone changes no body's light
+        double exposure_gain = 1.0;
     };
 
     // Throws std::runtime_error without float render targets or geometry shaders
@@ -124,6 +128,8 @@ private:
     bool trails_shown = false;                  // last frame
     bool trails_cleared = true;                 // the trails start anew
     bool snap_exposure = true;                  // the white point jumps to the measured one
+    double exposure_gain = 1.0;                 // the last frame's
+    float min_white = 0.f;                      // the auto white point's floor last set
     bool histogram_for_discs = false;           // reaching further down, see measure_exposure()
     uint32_t frame_count = 0;                   // moves the dither
     std::array<uint8_t, 256> group_drawn{};     // per group index (any 8-bit one)

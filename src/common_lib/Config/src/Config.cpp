@@ -151,7 +151,6 @@ Config::Config(const fs::path& path, const RealismOverrides& realism) {
                 .color_mode_str = j_render.at("color_mode"),
                 .exposure_ev = j_render.at("exposure_ev"),
                 .bloom = j_render.at("bloom"),
-                .depth_cue = j_render.at("depth_cue"),
                 .reference_radius_m = j_render.at("reference_radius_m"),
                 .group_styles = std::move(group_styles)};
 
@@ -832,7 +831,6 @@ std::string Config::Graphics::to_string() const {
     color_mode:          `{}`
     exposure_ev:         {}
     bloom:               {}
-    depth_cue:           {}
     reference_radius_m:  {}
     group_styles:        {})";
     return fmt::format(fmt_str, enabled, resolution.x, resolution.y, vsync_enabled, fps,
@@ -842,7 +840,7 @@ std::string Config::Graphics::to_string() const {
             show_action_log_panel, show_inspector_panel, show_legend_panel, panel_update_hz,
             selection_show, selection_show_center_of_mass, follow_selected, selection_show_orbit,
             named_bodies_show_labels, named_bodies_scale_by_mass, trails_fade.count(),
-            trails_frame_str, color_mode_str, exposure_ev, bloom, depth_cue, reference_radius_m,
+            trails_frame_str, color_mode_str, exposure_ev, bloom, reference_radius_m,
             group_styles.size());
 }
 
@@ -989,11 +987,6 @@ bool Config::Graphics::validate() {
         ok = false;
         Log::error("Config::Graphics::render::exposure_ev {} not within allowed range {}",
                 exposure_ev, EXPOSURE_EV_RANGE);
-    }
-    if (!in_range(depth_cue, DEPTH_CUE_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::render::depth_cue {} not within allowed range {}",
-                depth_cue, DEPTH_CUE_RANGE);
     }
     if (!(reference_radius_m > 0.0 && std::isfinite(reference_radius_m))) {
         ok = false;

@@ -178,7 +178,10 @@ constexpr float APSIS_MARKER_RADIUS_PX = 3.f;
 constexpr uint32_t APSIS_CHARACTER_SIZE = 12;
 constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // HDR rendering: the tone curve turns from linear to logarithmic around TONE_SOFTENING bodies per
-// pixel, and the auto white point is the AUTO_WHITE_QUANTILE of the brightest pixels of the
+// pixel (in absolute terms: Cue.hpp), at most TONE_SOFTENING_SHARE of the white point, so that it
+// is logarithmic over 6 stops at least in scenes of faint light (reflected light is ~1e-9 of a
+// star's; the scenarios' starting views that had 6 stops or more keep their looks), and the auto
+// white point is the AUTO_WHITE_QUANTILE of the brightest pixels of the
 // non-empty EXPOSURE_BLOCK_PX square blocks, at least AUTO_WHITE_MIN bodies per pixel. It comes
 // from a histogram of EXPOSURE_HISTOGRAM_BINS bins, EXPOSURE_BINS_PER_OCTAVE per octave, starting
 // at 2^EXPOSURE_LOG2_MIN (to 2^40: the cues make bodies millions of times brighter), and the shown
@@ -187,20 +190,17 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // narrowest field of view in the highest window: its light per pixel), with as many bins more;
 // without them, the bins below would cost GPU-bound frames 2.5%.
 constexpr float TONE_SOFTENING = 2.f;
+constexpr float TONE_SOFTENING_SHARE = 1.f / 64.f;
 constexpr float HIGHLIGHT_DESATURATION = 0.25f;  // top share of the display range blended to white
 // Depth and size cues: a body's light is scaled by (d_t / max(d, d_min))^k (R / R_ref)^2, d_t the
-// camera's distance from its target, d the body's from the eye (perspective only), d_min
-// CUE_MIN_DISTANCE_FRACTION of d_t or its radius, k the depth cue (DEPTH_CUE_RANGE, DEPTH_CUE_STEP
-// a key press), R the radius of a body that has one and R_ref the reference radius. The shaders
-// take (max(d, d_min) / d_t)^2 as a bfloat16 and the size factor's log2 in
-// CUE_SIZE_STEPS_PER_OCTAVE steps (7 bits), and splats grow by the depth cue's CUE_GROWTH_EXPONENT
-// power, at most CUE_GROWTH_MAX times.
-constexpr Range<double> DEPTH_CUE_RANGE = {0.0, 4.0};
-constexpr double DEPTH_CUE_STEP = 0.25;
+// camera's distance from its target, d the body's from the eye, d_min CUE_MIN_DISTANCE_FRACTION
+// of d_t or its radius, k CUE_DEPTH_EXPONENT in perspective (light falls with the square of the
+// distance) and 0 in orthographic (no eye), R the radius of a body that has one and R_ref the
+// reference radius. The shaders take (max(d, d_min) / d_t)^2 as a bfloat16 and the size factor's
+// log2 in CUE_SIZE_STEPS_PER_OCTAVE steps (7 bits).
+constexpr float CUE_DEPTH_EXPONENT = 2.f;
 constexpr double CUE_MIN_DISTANCE_FRACTION = 0.01;
 constexpr float CUE_SIZE_STEPS_PER_OCTAVE = 2.f;
-constexpr float CUE_GROWTH_EXPONENT = 0.25f;
-constexpr float CUE_GROWTH_MAX = 3.f;
 // Bodies with a radius wider on screen than their splats are drawn at their real size, at most
 // DISCS_MAX of them (the others stay points); a selected one shows a rim DISC_SELECT_RIM_PX wide
 constexpr uint32_t DISCS_MAX = 1024;
@@ -260,8 +260,10 @@ constexpr uint32_t LEGEND_GROUPS_MAX = 8;
 constexpr uint32_t MAX_RAMP_STOPS = 8;
 constexpr uint16_t LEGEND_PANEL_WIDTH = 340;
 // Bloom: light above BLOOM_THRESHOLD of the white point (soft over BLOOM_KNEE), blurred over
-// BLOOM_LEVELS halvings, added at BLOOM_STRENGTH
-constexpr float BLOOM_THRESHOLD = 0.5f;
+// BLOOM_LEVELS halvings, added at BLOOM_STRENGTH: light the white point overexposes, as a camera's
+// halation (from half of it, a lit surface at the white point glowed over itself, ~75% on top,
+// flattening its brightest third)
+constexpr float BLOOM_THRESHOLD = 1.f;
 constexpr float BLOOM_KNEE = 0.5f;
 constexpr float BLOOM_STRENGTH = 0.15f;
 constexpr uint32_t BLOOM_LEVELS = 5;
@@ -331,16 +333,16 @@ static_assert(ORBIT_MAX_SEGMENTS > 0);
 static_assert(ORBIT_OPEN_DISTANCE_FACTOR > 1 && ORBIT_OPEN_PERIAPSIS_FACTOR > 1);
 static_assert(EXPOSURE_EV_RANGE.first < 0 && EXPOSURE_EV_RANGE.second > 0);
 static_assert(GROUP_BRIGHTNESS_RANGE.first == 0 && GROUP_BRIGHTNESS_RANGE.second > 0);
-static_assert(TONE_SOFTENING > 0 && AUTO_WHITE_MIN > 0);
-static_assert(DEPTH_CUE_RANGE.first == 0 && DEPTH_CUE_RANGE.second > 0 && DEPTH_CUE_STEP > 0);
+static_assert(TONE_SOFTENING > 0 && TONE_SOFTENING_SHARE > 0 && TONE_SOFTENING_SHARE < 1);
+static_assert(AUTO_WHITE_MIN > 0);
+static_assert(CUE_DEPTH_EXPONENT > 0);
 // Nearer than the near plane, bodies aren't drawn
 static_assert(CUE_MIN_DISTANCE_FRACTION >= CAMERA_NEAR_FRACTION && CUE_MIN_DISTANCE_FRACTION < 1);
 static_assert(CUE_SIZE_STEPS_PER_OCTAVE > 0);
-static_assert(CUE_GROWTH_EXPONENT > 0 && CUE_GROWTH_MAX >= 1);
 // The discs' data texture, a row each, fits the 1024 texels a side GL 3.0 guarantees
 static_assert(DISCS_MAX >= 1 && DISCS_MAX <= 1024 && DISC_SELECT_RIM_PX > 0);
 // Every point a shader draws fits the points' size range that llvmpipe has, 255 px
-static_assert(BODY_DIAMETER_PIXELS_RANGE.second * CUE_GROWTH_MAX + 3 <= 255);
+static_assert(BODY_DIAMETER_PIXELS_RANGE.second + 3 <= 255);
 static_assert(HIGHLIGHT_DESATURATION > 0 && HIGHLIGHT_DESATURATION <= 1);
 static_assert(AUTO_WHITE_QUANTILE > 0 && AUTO_WHITE_QUANTILE < 1);
 // The white point's shader reads the bins eight at a time; whole bins below

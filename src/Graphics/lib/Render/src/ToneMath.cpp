@@ -13,6 +13,16 @@ float level(float intensity, float white, float beta) {
     return std::asinh(intensity / beta) / std::asinh(std::max(white, 1e-30f) / beta);
 }
 
+sf::Vector2f softening(float stretch, double exposure_gain) {
+    using namespace Constants::Graphics;
+    return {static_cast<float>(TONE_SOFTENING / exposure_gain) / stretch,
+            TONE_SOFTENING_SHARE / stretch};
+}
+
+float beta(sf::Vector2f softening, float white) {
+    return std::min(softening.x, std::max(white, 1e-30f) * softening.y);
+}
+
 float trail_level(const TrailPixel& pixel, float fade_time, float white, float beta) {
     if (!(pixel.age < fade_time)) {
         return 0.f;

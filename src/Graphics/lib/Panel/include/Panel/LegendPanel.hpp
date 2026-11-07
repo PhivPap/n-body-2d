@@ -25,7 +25,6 @@ struct LegendDisplayedData {
     double exposure_ev = 0.0;
     std::optional<float> locked_white;  // bodies/px, while the exposure is locked
     std::string stretch;                // e.g. "x4"
-    std::string depth_cue;              // k, e.g. "1.5" or "off"
     bool bloom = false;
 };
 

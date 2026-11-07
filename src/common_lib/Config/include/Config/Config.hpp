@@ -155,9 +155,7 @@ public:
         enum class ColorMode : uint8_t { WHITE, GROUPS, SPEED, DOPPLER, DENSITY } color_mode{};
         double exposure_ev;
         bool bloom;
-        // The depth cue's k, and the radius at which a body with a radius keeps its light (see
-        // Cue.hpp)
-        double depth_cue;
+        // The radius at which a body with a radius has the light of one without (see Cue.hpp)
         double reference_radius_m;
         std::map<std::string, GroupStyle> group_styles;  // by body id or id group
 
