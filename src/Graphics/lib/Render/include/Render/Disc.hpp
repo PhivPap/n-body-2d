@@ -84,9 +84,10 @@ bool hides(const Disc& disc, const Projection& projection, Vec point);
 // of `data` for its shaders: its sphere (perspective: the unit direction of its centre from the eye
 // and its angular radius; orthographic: its centre and radius in window pixels), its depths
 // (perspective: its centre's distance over d_t; orthographic: its centre's depth behind the front
-// plane and its radius over d_t), 1 / area_px() and radius_px(), and the view (where its axis
-// meets the window, the focal length or the scale, and 1 in orthographic)
-constexpr uint32_t DATA_TEXELS = 3;
+// plane and its radius over d_t), 1 / area_px() and radius_px(), the view (where its axis meets
+// the window, the focal length or the scale, and 1 in orthographic), and its light (its centre's
+// camera coordinates over d_t, 1 if stars light it: Lighting.hpp)
+constexpr uint32_t DATA_TEXELS = 4;
 
 struct Batch {
     sf::VertexArray quads{sf::PrimitiveType::Triangles};
@@ -98,7 +99,7 @@ struct Batch {
 };
 
 // Appends a disc of `body` (its vertex), with the depths of `depth`, the frame's (Cue::Depth: the
-// discs' front plane in orthographic)
+// discs' front plane in orthographic), `lit` by the stars or glowing
 void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projection& projection,
-        const Cue::Depth& depth, sf::Vector2<double> window_size);
+        const Cue::Depth& depth, sf::Vector2<double> window_size, bool lit = false);
 }  // namespace Disc

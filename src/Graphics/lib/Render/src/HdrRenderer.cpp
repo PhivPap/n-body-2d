@@ -13,6 +13,7 @@
 #include "Render/Colors.hpp"
 #include "Render/Cue.hpp"
 #include "Render/FloatTarget.hpp"
+#include "Render/Lighting.hpp"
 #include "Render/ToneMath.hpp"
 #include "fmt/format.h"
 
@@ -59,10 +60,13 @@ out float age;        // seconds
 out float occlusion;  // log2 of the squared distance ratio (orthographic: behind the front plane)
 #endif
 #ifdef DISC
-uniform sampler2D disc_data;                  // 4 texels a disc, a row each
+uniform sampler2D disc_data;                  // Disc::DATA_TEXELS + 1 texels a disc, a row each
+uniform int light_count;                      // the stars lighting lit discs (Lighting.hpp)
+uniform vec4 lights[LIGHTS_MAX];              // their camera coordinates and radii over d_t
 flat out vec4 sphere;
 flat out vec4 depths;
 flat out vec4 view;
+flat out vec4 lighting;                       // its centre's camera coordinates over d_t, lit
 flat out float disc_index;
 out vec2 window_px;
 #endif
@@ -78,6 +82,26 @@ vec3 ramp(vec3 stops[MAX_RAMP_STOPS], int count, float t) {
     int k = min(int(x), count - 2);
     vec3 c = mix(stops[k], stops[k + 1], x - float(k));
     return c / dot(c, LUMA);
+}
+#endif
+
+#ifdef DISC
+// The Lambert sphere's phase function at cos(alpha): its light over its light at full phase
+float lambert_phase(float c) {
+    return (sqrt(max(1.0 - c * c, 0.0)) + (PI - acos(clamp(c, -1.0, 1.0))) * c) / PI;
+}
+
+// What the stars give a lit disc on the whole, its light's share: sum (R / r)^2 Phi(alpha), the
+// eye at the origin in perspective, along -z in orthographic
+float lit_share(vec3 centre, bool orthographic) {
+    vec3 to_eye = orthographic ? vec3(0.0, 0.0, -1.0) : normalize(-centre);
+    float share = 0.0;
+    for (int s = 0; s < light_count; s++) {
+        vec3 to_light = lights[s].xyz - centre;
+        float r = length(to_light);
+        share += (lights[s].w / r) * (lights[s].w / r) * lambert_phase(dot(to_light / r, to_eye));
+    }
+    return share;
 }
 #endif
 
@@ -144,6 +168,7 @@ void main() {
     sphere = texelFetch(disc_data, ivec2(0, disc), 0);
     depths = texelFetch(disc_data, ivec2(1, disc), 0);
     view = texelFetch(disc_data, ivec2(2, disc), 0);
+    lighting = texelFetch(disc_data, ivec2(3, disc), 0);
     disc_index = float(disc);
     window_px = gl_Vertex.xy;
     splat = 1.0;
@@ -152,7 +177,10 @@ void main() {
 #ifdef SWEEP
     // The corners of the box round the capsule, a pixel more for its anti-aliased edge; a quad of
     // nothing for a disc that didn't move
-    sweep = texelFetch(disc_data, ivec2(3, disc), 0);
+    sweep = texelFetch(disc_data, ivec2(4, disc), 0);
+    if (lighting.w > 0.0) {  // its light on the whole
+        factor *= lit_share(lighting.xyz, view.w > 0.0);
+    }
     vec2 reach = sweep.xy != sweep.zw ? vec2(depths.w + 1.5) : vec2(0.0);
     vec2 lo = min(sweep.xy, sweep.zw) - reach;
     vec2 hi = max(sweep.xy, sweep.zw) + reach;
@@ -233,10 +261,13 @@ flat in vec4 depths;  // perspective: its distance / d_t; orthographic: its dept
                       // plane and its radius / d_t; 1 / its area
 flat in vec4 view;    // where the view's axis meets the window, the focal length or the scale,
                       // 1 in orthographic
+flat in vec4 lighting;  // its centre's camera coordinates over d_t, and 1 if stars light it
 flat in float disc_index;
 in vec2 window_px;    // the pixel's centre, y down
 #ifndef DISC_DEPTH
 uniform sampler2D nearest;
+uniform int light_count;
+uniform vec4 lights[LIGHTS_MAX];  // the stars' camera coordinates and radii over d_t
 #endif
 #ifdef SWEEP
 flat in vec4 sweep;   // where its centre was last frame and is now
@@ -287,7 +318,31 @@ void main() {
 #else
     vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
     float w = coverage * (front.b == disc_index ? 1.0 : 1.0 - front.g);
-    gl_FragColor = vec4(deposit * depths.z * w, selected > 0.0 && edge < SELECT_RIM_PX ? w : 0.0);
+    float shown = w;  // the selection's rim, lit or not
+    // A lit disc: 1.5 max(0, n.l) (R / r)^2 a star, its surface's normal n where the pixel's line
+    // of sight meets it, whose mean over the disc is the phase function
+    if (lighting.w > 0.0) {
+        vec3 n;
+        if (view.w > 0.0) {  // orthographic: the hemisphere facing the eye, along -z
+            vec2 q = (window_px - sphere.xy) / sphere.z;
+            n = normalize(vec3(q, -sqrt(max(1.0 - dot(q, q), 0.0))));  // the limb's beyond it
+        }
+        else {
+            float sin_alpha = sin(sphere.w);
+            n = normalize(ray * (cos_phi - sqrt(max(sin_alpha * sin_alpha - sin_phi * sin_phi,
+                                                    0.0)))
+                          - sphere.xyz);
+        }
+        float shade = 0.0;
+        for (int s = 0; s < light_count; s++) {
+            vec3 to_light = lights[s].xyz - lighting.xyz;
+            float r = length(to_light);
+            shade += 1.5 * max(dot(n, to_light / r), 0.0) * (lights[s].w / r) * (lights[s].w / r);
+        }
+        w *= shade;
+    }
+    gl_FragColor = vec4(deposit * depths.z * w,
+            selected > 0.0 && edge < SELECT_RIM_PX ? shown : 0.0);
 #endif
 }
 #endif
@@ -514,6 +569,10 @@ void main() {
 constexpr std::string_view reduce_fragment_shader = R"glsl(
 uniform sampler2D image;
 uniform ivec2 image_size;
+#ifdef UNMETERED
+uniform int unmetered_count;               // the stars of a scene lit by them (Lighting.hpp)
+uniform vec3 unmetered[UNMETERED_MAX];     // circles in the image's pixels, y up: centre, radius
+#endif
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 void main() {
@@ -523,6 +582,15 @@ void main() {
         for (int i = 0; i < BLOCK; i++) {
             ivec2 p = base + ivec2(i, j);
             if (p.x < image_size.x && p.y < image_size.y) {
+#ifdef UNMETERED
+                bool star = false;
+                for (int k = 0; k < unmetered_count; k++) {
+                    star = star || distance(vec2(p) + 0.5, unmetered[k].xy) < unmetered[k].z;
+                }
+                if (star) {
+                    continue;
+                }
+#endif
                 m = max(m, dot(texelFetch(image, p, 0).rgb, LUMA));
             }
         }
@@ -721,6 +789,7 @@ uniform float locked_white;
 uniform float ev_scale;
 uniform float threshold;  // of the white point
 uniform float knee;       // over which the weight rises to 1
+uniform float cap;        // the most light it takes, over the white point
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 void main() {
@@ -732,8 +801,11 @@ void main() {
              * 0.25;
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float k = clamp((dot(c, LUMA) / max(white, 1e-30) - threshold) / knee, 0.0, 1.0);
-    gl_FragColor = vec4(c * k * k, 0.0);
+    float I = dot(c, LUMA) / max(white, 1e-30);  // over the white point
+    float k = clamp((I - threshold) / knee, 0.0, 1.0);
+    // At most `cap` times the white point, hue kept: a star 1e9 times it, unmetered in a lit
+    // scene, had flooded every level, a square of white across its planets
+    gl_FragColor = vec4(c * (k * k * min(1.0, cap / max(I, 1e-30))), 0.0);
 }
 )glsl";
 // The next smaller level: Jimenez's 13 taps ("Next Generation Post Processing in Call of Duty:
@@ -812,12 +884,16 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define CUE_SIZE_NEUTRAL {:.1f}\n"
                        "#define CUE_SIZE_STEPS_PER_OCTAVE {:.6f}\n"
                        "#define CUE_DEPTH_LOG2_MAX {:.6f}\n"
-                       "#define SELECT_RIM_PX {:.6f}\n",
+                       "#define SELECT_RIM_PX {:.6f}\n"
+                       "#define LIGHTS_MAX {}\n"
+                       "#define UNMETERED_MAX {}\n"
+                       "#define PI 3.14159265\n",
                    defines, MAX_RENDER_GROUPS, MAX_RAMP_STOPS, std::size(DENSITY_STOPS),
                    EXPOSURE_BLOCK_PX, DISC_EXPOSURE_HISTOGRAM_BINS, EXPOSURE_BINS_PER_OCTAVE,
                    SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN, TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
                    CUE_SIZE_STEPS_PER_OCTAVE,
-                   Cue::depth_log2_max(), DISC_SELECT_RIM_PX)
+                   Cue::depth_log2_max(), DISC_SELECT_RIM_PX, Lighting::LIGHTS_MAX,
+                   Lighting::UNMETERED_MAX)
            + std::string(tone_functions) + std::string(body);
 }
 
@@ -1010,6 +1086,9 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
                     sf::Shader::Type::Fragment)
             || !reduce_shader.loadFromMemory(shader_source(reduce_fragment_shader),
                     sf::Shader::Type::Fragment)
+            || !unmetered_reduce_shader.loadFromMemory(
+                    shader_source(reduce_fragment_shader, "#define UNMETERED\n"),
+                    sf::Shader::Type::Fragment)
             || !histogram_shader.loadFromMemory(shader_source(histogram_vertex_shader),
                     shader_source(histogram_fragment_shader))
             || !white_shader.loadFromMemory(shader_source(white_fragment_shader),
@@ -1110,6 +1189,7 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
         shader->setUniform("grid_level", grid_level);
     }
     bloom_prefilter_shader.setUniform("threshold", BLOOM_THRESHOLD);
+    bloom_prefilter_shader.setUniform("cap", BLOOM_CAP);
     bloom_prefilter_shader.setUniform("knee", BLOOM_KNEE);
 }
 
@@ -1194,6 +1274,7 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
                     std::max(frame.velocity_scale, static_cast<float>(VELOCITY_SCALE_MIN)));
         }
         light_disc_shader.setUniform("depth_cue", frame.depth_cue);
+        set_lights(light_disc_shader, frame);
     }
     sf::RenderStates deposit_states(additive);
     deposits.clear(sf::Color::Transparent);
@@ -1233,6 +1314,7 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
                         std::max(frame.velocity_scale, static_cast<float>(VELOCITY_SCALE_MIN)));
             }
             disc_sweep_shader.setUniform("depth_cue", frame.depth_cue);
+            set_lights(disc_sweep_shader, frame);
             sf::RenderStates sweep_states(brightest);
             sweep_states.shader = &disc_sweep_shader;
             swept.draw(discs.quads, sweep_states);
@@ -1304,6 +1386,15 @@ void HdrRenderer::upload_discs(const sf::VertexArray& bodies, const Disc::Batch&
         disc_texels.emplace_back(then.x, then.y, now.x, now.y);
     }
     write_float_texture(disc_data, {Disc::DATA_TEXELS + 1, discs.size()}, &disc_texels[0].x);
+}
+
+// The stars that light the lit discs, on frames that have them: every setUniform() syncs with
+// NVIDIA's threaded driver
+void HdrRenderer::set_lights(sf::Shader& shader, const Frame& frame) {
+    if (frame.light_count > 0) {
+        shader.setUniform("light_count", frame.light_count);
+        shader.setUniformArray("lights", frame.lights.data(), frame.lights.size());
+    }
 }
 
 // The nearest disc of each pixel: its depth's log2, its coverage and its index, by a depth test,
@@ -1413,24 +1504,27 @@ void HdrRenderer::draw_trails(const Frame& frame, float ev_scale) {
 // The auto white point of this frame's light, all on the GPU: block maxima, their histogram, then
 // the white point, followed from the previous one, which is kept in absolute terms (rescaled by
 // the gain's change: zooming alone doesn't move it). It is AUTO_WHITE_MIN in absolute terms at
-// least, so that a faint body alone isn't stretched to white, but with discs only the bottom of
-// the histogram, which reaches further down then: a disc near the eye spreads its light thinly
-// over the window, and the exposure follows the surface down. Uniforms are set only when they
-// change: every setUniform() syncs with NVIDIA's threaded driver.
+// least, so that a faint body alone isn't stretched to white, but with discs, or in a scene lit
+// by stars (Frame::reflected), only the bottom of the histogram, which reaches further down then:
+// a disc near the eye spreads its light thinly over the window, reflected light is ~1e-9 of a
+// star's, and the exposure follows them down. The stars of a lit scene aren't metered (the
+// unmetered circles): they overexpose, as the sun does in a photograph of what it lights.
+// Uniforms are set only when they change: every setUniform() syncs with NVIDIA's threaded driver.
 void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     using namespace Constants::Graphics;
-    if (discs != histogram_for_discs) {
-        histogram_for_discs = discs;
-        const float log2_min = discs ? DISC_EXPOSURE_LOG2_MIN : EXPOSURE_LOG2_MIN;
+    const bool extended = discs || frame.reflected;
+    if (extended != histogram_extended) {
+        histogram_extended = extended;
+        const float log2_min = extended ? DISC_EXPOSURE_LOG2_MIN : EXPOSURE_LOG2_MIN;
         const int bins = static_cast<int>(
-                discs ? DISC_EXPOSURE_HISTOGRAM_BINS : EXPOSURE_HISTOGRAM_BINS);
+                extended ? DISC_EXPOSURE_HISTOGRAM_BINS : EXPOSURE_HISTOGRAM_BINS);
         for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
             shader->setUniform("log2_min", log2_min);
             shader->setUniform("bins", bins);
         }
     }
     const float white_floor =
-            discs ? std::exp2(DISC_EXPOSURE_LOG2_MIN)
+            extended ? std::exp2(DISC_EXPOSURE_LOG2_MIN)
                   : static_cast<float>(std::max(AUTO_WHITE_MIN / frame.exposure_gain, 1e-30));
     if (white_floor != min_white) {
         min_white = white_floor;
@@ -1441,9 +1535,19 @@ void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
         white_shader.setUniform("rescale", static_cast<float>(exposure_gain / frame.exposure_gain));
         exposure_gain = frame.exposure_gain;
     }
-    reduce_shader.setUniform("image", deposits.getTexture());
-    reduce_shader.setUniform("image_size", sf::Glsl::Ivec2(sf::Vector2i(deposits.getSize())));
-    blocks.draw(sf::RectangleShape(sf::Vector2f(blocks.getSize())), replacing(reduce_shader));
+    sf::Shader& reduce = frame.unmetered_count > 0 ? unmetered_reduce_shader : reduce_shader;
+    reduce.setUniform("image", deposits.getTexture());
+    reduce.setUniform("image_size", sf::Glsl::Ivec2(sf::Vector2i(deposits.getSize())));
+    if (frame.unmetered_count > 0) {  // in the image's pixels, y up
+        std::array<sf::Glsl::Vec3, Lighting::UNMETERED_MAX> circles{};
+        for (int k = 0; k < frame.unmetered_count; k++) {
+            const sf::Glsl::Vec3& c = frame.unmetered[k];
+            circles[k] = {c.x, static_cast<float>(deposits.getSize().y) - c.y, c.z};
+        }
+        reduce.setUniform("unmetered_count", frame.unmetered_count);
+        reduce.setUniformArray("unmetered", circles.data(), circles.size());
+    }
+    blocks.draw(sf::RectangleShape(sf::Vector2f(blocks.getSize())), replacing(reduce));
     blocks.display();
 
     histogram_shader.setUniform("blocks_size", sf::Glsl::Ivec2(sf::Vector2i(blocks.getSize())));

@@ -34,6 +34,8 @@ constexpr uint32_t TESSERAL_COEFFICIENTS = TESSERAL_DEGREE_MAX * (TESSERAL_DEGRE
 constexpr double MOMENT_OF_INERTIA_MAX = 1.0;
 // A body's tidal Love number k2: a fluid body's is 1.5, rigid ones' less
 constexpr double LOVE_NUMBER_MAX = 1.5;
+// A body's geometric albedo: Enceladus' is 1.375, the brightest in the Solar System
+constexpr double ALBEDO_MAX = 2.0;
 // The extra forces (relativity, harmonics, tides) are evaluated every so many steps: 1 is every
 // step
 constexpr Range<uint32_t> EXTRA_FORCE_INTERVAL_RANGE = {1, 1000};
@@ -264,6 +266,9 @@ constexpr uint16_t LEGEND_PANEL_WIDTH = 340;
 // halation (from half of it, a lit surface at the white point glowed over itself, ~75% on top,
 // flattening its brightest third)
 constexpr float BLOOM_THRESHOLD = 1.f;
+// The most light bloom takes from any place, over the white point: a star a lit scene doesn't
+// meter is ~1e9 times it
+constexpr float BLOOM_CAP = 16.f;
 constexpr float BLOOM_KNEE = 0.5f;
 constexpr float BLOOM_STRENGTH = 0.15f;
 constexpr uint32_t BLOOM_LEVELS = 5;
@@ -375,6 +380,7 @@ static_assert(std::size(SPEED_STOPS) >= 2 && std::size(SPEED_STOPS) <= MAX_RAMP_
 static_assert(std::size(DOPPLER_STOPS) >= 2 && std::size(DOPPLER_STOPS) <= MAX_RAMP_STOPS);
 static_assert(std::size(DENSITY_STOPS) >= 2);
 static_assert(BLOOM_THRESHOLD >= 0 && BLOOM_KNEE > 0 && BLOOM_STRENGTH >= 0);
+static_assert(BLOOM_CAP > BLOOM_THRESHOLD + BLOOM_KNEE);
 static_assert(BLOOM_LEVELS >= 1);
 }  // namespace Graphics
 

@@ -21,7 +21,8 @@ using json = nlohmann::json;
 
 
 // The Bodies section: an object (it throws otherwise) of objects with any of "radius_m",
-// "spin_rate_rad_s", "moment_of_inertia", "love_number" and "time_lag_s" (numbers), "relativistic"
+// "spin_rate_rad_s", "moment_of_inertia", "love_number", "time_lag_s" and "albedo" (numbers),
+// "relativistic"
 // (a boolean), "zonal" (an array of numbers), "tesseral" (an array of arrays of [C, S] pairs),
 // "pole" and "prime_meridian" (arrays of 3 numbers)
 static std::map<std::string, Config::BodyData> parse_body_data(const json& j_bodies) {
@@ -65,7 +66,8 @@ static std::map<std::string, Config::BodyData> parse_body_data(const json& j_bod
                 .spin_rate_rad_s = number("spin_rate_rad_s"),
                 .moment_of_inertia = number("moment_of_inertia"),
                 .love_number = number("love_number"),
-                .time_lag_s = number("time_lag_s")});
+                .time_lag_s = number("time_lag_s"),
+                .albedo = number("albedo")});
     }
     return body_data;
 }
@@ -190,7 +192,8 @@ static std::string body_data_to_string(const std::map<std::string, Config::BodyD
     oblate:              {}
     with tesseral terms: {}
     with a spin:         {}
-    tidal:               {})";
+    tidal:               {}
+    with an albedo:      {})";
     const auto count = [&body_data](const auto& has) {
         return std::count_if(body_data.begin(), body_data.end(),
                 [&has](const auto& entry) { return has(entry.second); });
@@ -201,7 +204,8 @@ static std::string body_data_to_string(const std::map<std::string, Config::BodyD
             count([](const Config::BodyData& data) { return !data.zonal.empty(); }),
             count([](const Config::BodyData& data) { return !data.tesseral.empty(); }),
             count([](const Config::BodyData& data) { return data.moment_of_inertia.has_value(); }),
-            count([](const Config::BodyData& data) { return data.love_number.has_value(); }));
+            count([](const Config::BodyData& data) { return data.love_number.has_value(); }),
+            count([](const Config::BodyData& data) { return data.albedo.has_value(); }));
 }
 
 void Config::print() {
@@ -257,7 +261,8 @@ void Config::write_body_data(const fs::path& path,
         }
         for (const auto& [key, value] : {std::pair{"spin_rate_rad_s", data.spin_rate_rad_s},
                      {"moment_of_inertia", data.moment_of_inertia},
-                     {"love_number", data.love_number}, {"time_lag_s", data.time_lag_s}}) {
+                     {"love_number", data.love_number}, {"time_lag_s", data.time_lag_s},
+                     {"albedo", data.albedo}}) {
             if (value) {
                 j_body[key] = *value;
             }
@@ -517,6 +522,11 @@ bool Config::BodyData::validate(const std::string& id) {
     check(!love_number || radius_m, "love_number needs radius_m");
     check(non_negative(time_lag_s), "time_lag_s must be >= 0");
     check(!time_lag_s || love_number, "time_lag_s needs love_number");
+    if (albedo && !(*albedo >= 0.0 && *albedo <= ALBEDO_MAX)) {
+        ok = false;
+        Log::error("Config::Bodies `{}`: albedo {} must be >= 0 and <= {}", id, *albedo,
+                ALBEDO_MAX);
+    }
     return ok;
 }
 

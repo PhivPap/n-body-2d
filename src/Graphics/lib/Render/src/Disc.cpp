@@ -157,7 +157,7 @@ uint32_t Batch::size() const {
 }
 
 void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projection& projection,
-        const Cue::Depth& depth, sf::Vector2<double> window_size) {
+        const Cue::Depth& depth, sf::Vector2<double> window_size, bool lit) {
     const auto clip = [](double v, double size) {
         return static_cast<float>(std::clamp(v, -1.0, size + 1.0));
     };
@@ -193,5 +193,8 @@ void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projec
     batch.data.emplace_back(static_cast<float>(projection.axis_px.x),
             static_cast<float>(projection.axis_px.y), static_cast<float>(projection.scale),
             orthographic(projection) ? 1.f : 0.f);
+    const Vec over_target = c * depth.inverse_target;
+    batch.data.emplace_back(static_cast<float>(over_target.x), static_cast<float>(over_target.y),
+            static_cast<float>(over_target.z), lit ? 1.f : 0.f);
 }
 }  // namespace Disc

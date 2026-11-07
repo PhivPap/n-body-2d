@@ -187,6 +187,9 @@ public:
         std::optional<double> moment_of_inertia{};
         std::optional<double> love_number{};  // k2, of the tides raised on it: needs the radius
         std::optional<double> time_lag_s{};   // of its tides behind their cause: needs love_number
+        // Its geometric albedo, how bright it is lit by a star at full phase against a white disc
+        // of its size (graphics only)
+        std::optional<double> albedo{};
 
         bool validate(const std::string& id);
     };

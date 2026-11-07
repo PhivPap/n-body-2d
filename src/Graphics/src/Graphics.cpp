@@ -305,7 +305,67 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
     std::sort(sized_bodies.begin(), sized_bodies.end(),
             [](const Cue::SizedBody& a, const Cue::SizedBody& b) { return a.index < b.index; });
     sized_looks.assign(sized_bodies.size(), Disc::Look::POINT);
+    classify_light(body_data);
     update_tracked_bodies();
+}
+
+// What each sized body does with light (Lighting.hpp): a star glows and lights the others, a black
+// hole is dark, any other body reflects, at its albedo in the Bodies section or the default
+void Graphics::classify_light(std::span<const Config::IndexedBodyData> body_data) {
+    std::unordered_map<uint32_t, double> albedos;
+    for (const Config::IndexedBodyData& entry : body_data) {
+        if (entry.data.albedo) {
+            albedos[static_cast<uint32_t>(entry.index)] = *entry.data.albedo;
+        }
+    }
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        const uint32_t index = sized_bodies[k].index;
+        const double solar_masses = bodies.mass(index) / BodyRadius::SOLAR_MASS_KG;
+        const bool star = solar_masses >= BodyRadius::STAR_MASS_MIN_SOLAR
+                          && solar_masses <= BodyRadius::STAR_MASS_MAX_SOLAR;
+        sized_light.push_back(BodyRadius::black_hole(bodies.mass(index)) ? Light::DARK
+                              : star                                     ? Light::GLOWS
+                                                                         : Light::REFLECTS);
+        const auto albedo = albedos.find(index);
+        sized_albedo.push_back(albedo != albedos.end() ? albedo->second : Lighting::DEFAULT_ALBEDO);
+        if (star) {
+            star_ranks.push_back(k);
+        }
+    }
+    std::sort(star_ranks.begin(), star_ranks.end(), [this](size_t a, size_t b) {
+        return sized_bodies[a].radius_m > sized_bodies[b].radius_m;
+    });
+    const auto unlit = std::count_if(sized_light.begin(), sized_light.end(),
+            [](Light light) { return light != Light::REFLECTS; });
+    has_reflectors = bodies.n > static_cast<uint32_t>(unlit);
+}
+
+bool Graphics::lit() const {
+    return sunlit && !star_ranks.empty();
+}
+
+// The stars a lit scene doesn't meter (HdrRenderer::Frame::unmetered): their discs, or their
+// points, two pixels wider, on screen
+void Graphics::add_unmetered_stars(HdrRenderer::Frame& frame) const {
+    using Constants::Graphics::OFF_SCREEN_PX;
+    for (const size_t k : star_ranks) {
+        if (frame.unmetered_count == static_cast<int>(Lighting::UNMETERED_MAX)) {
+            return;
+        }
+        const uint32_t index = sized_bodies[k].index;
+        const sf::Vector2f at = body_vertex_array[index].position;
+        if (!(std::abs(at.x) < OFF_SCREEN_PX && std::abs(at.y) < OFF_SCREEN_PX)) {
+            continue;
+        }
+        double radius_px = body_diameter_pixels / 2.0;
+        for (const Disc::Disc& disc : discs) {
+            if (disc.index == index) {
+                radius_px = disc.radius_px;
+            }
+        }
+        frame.unmetered[frame.unmetered_count++] = {at.x, at.y,
+                static_cast<float>(std::min(radius_px, 1e7) + 2.0)};
+    }
 }
 
 // A body drawn with a radius, (radius / R_ref)^2 as bright, or none at all if it is a black hole
@@ -466,6 +526,7 @@ void Graphics::update_discs() {
     const Disc::View view = disc_view(disc_projection);
     const sf::Vector2<double> window_size = camera.window_size();
     discs.clear();
+    disc_lit.clear();
     for (size_t k = 0; k < sized_bodies.size(); k++) {
         const Cue::SizedBody& body = sized_bodies[k];
         const Projection::Vec centre = disc_projection.to_camera(body_positions_cache[body.index]);
@@ -479,6 +540,7 @@ void Graphics::update_discs() {
         }
         else if (auto disc = Disc::make(view, body.index, centre, body.radius_m, window_size)) {
             discs.push_back(*disc);
+            disc_lit.push_back(lit() && sized_light[k] == Light::REFLECTS);
         }
     }
     const Camera::View& camera_view = camera.view();
@@ -557,23 +619,59 @@ std::optional<uint32_t> Graphics::transform_bodies() {
         project_bodies<Kind::ORTHOGRAPHIC, false, false>(projection, depth, positions, vertices,
                 bodies.n, cursor, radius_squared, search);
     }
+    update_reflected_light();
     update_sized_vertices();
     return heaviest.index;
 }
 
-// The depth codes of the bodies with a radius, at least their radius away from the eye, after
-// transform_bodies() gave every body its own, and the flag of those drawn as discs or not at all
-// (BodyVertex::DISC), which leaves their points dark
+// Sunlit, every body's size code from its reflected light (Lighting.hpp) in one pass, which the
+// sized bodies' then replace: the stars and their positions this frame
+void Graphics::update_reflected_light() {
+    lights.clear();
+    if (!lit()) {
+        return;
+    }
+    for (size_t s = 0; s < std::min<size_t>(star_ranks.size(), Lighting::LIGHTS_MAX); s++) {
+        const Cue::SizedBody& star = sized_bodies[star_ranks[s]];
+        lights.push_back({.position = body_positions_cache[star.index], .radius_m = star.radius_m});
+    }
+    reflected_codes.resize(bodies.n);
+    Lighting::reflected_codes(body_positions_cache.data(), bodies.n, lights,
+            Lighting::DEFAULT_ALBEDO, disc_projection, reflected_codes.data());
+    for (uint32_t i = 0; i < bodies.n; i++) {
+        BodyVertex::set_size(body_vertex_array[i], reflected_codes[i]);
+    }
+}
+
+// The sized bodies' codes, after transform_bodies() gave every body its own: depths at least their
+// radii away from the eye, flagged where drawn as discs or not at all (BodyVertex::DISC, which
+// leaves their points dark); their light (the size factor's, a lit body's reflected light as a
+// point, its albedo as a disc, which the renderer shades), which the world trails take too
 void Graphics::update_sized_vertices() {
+    const bool lighting = lit();
     for (size_t k = 0; k < sized_bodies.size(); k++) {
-        const Cue::SizedBody& body = sized_bodies[k];
+        Cue::SizedBody& body = sized_bodies[k];
+        const Projection::Vec position = body_positions_cache[body.index];
         uint16_t code = Cue::DEPTH_NEUTRAL;
         if (depth_codes.active) {
-            code = depth_codes.code(disc_projection.to_camera(body_positions_cache[body.index]),
-                    body.radius_m);
+            code = depth_codes.code(disc_projection.to_camera(position), body.radius_m);
         }
-        BodyVertex::set_depth(body_vertex_array[body.index],
+        sf::Vertex& vertex = body_vertex_array[body.index];
+        BodyVertex::set_depth(vertex,
                 sized_looks[k] == Disc::Look::POINT ? code : code | BodyVertex::DISC);
+        uint8_t size = body.size_code;
+        body.light_log2 = 0.f;
+        if (lighting && sized_light[k] == Light::REFLECTS) {
+            const double light =
+                    Lighting::reflected(position, lights, sized_albedo[k], disc_projection);
+            body.light_log2 = light > 0.0 ? static_cast<float>(std::log2(light))
+                                          : -std::numeric_limits<float>::infinity();
+            size = sized_looks[k] == Disc::Look::POINT
+                           ? Cue::size_code(body.size_log2 + body.light_log2)
+                           : Cue::size_code(body.size_log2
+                                            + static_cast<float>(std::log2(sized_albedo[k])));
+        }
+        BodyVertex::set_size(vertex, size);
     }
 }
 
@@ -724,26 +822,35 @@ void Graphics::draw_bodies() {
             body_diameter_pixels / 2.f + 2.f, color_mode,
             depth_codes, sized_bodies);
     disc_batch.clear();
-    for (const Disc::Disc& disc : discs) {
-        Disc::append(disc_batch, disc, body_vertex_array[disc.index], disc_projection, depth_codes,
-                camera.window_size());
+    for (size_t k = 0; k < discs.size(); k++) {
+        Disc::append(disc_batch, discs[k], body_vertex_array[discs[k].index], disc_projection,
+                depth_codes, camera.window_size(), disc_lit[k]);
     }
     const bool perspective = disc_projection.kind == Projection::Kind::PERSPECTIVE;
     const double gain = exposure_gain();
-    renderer.draw(window, body_vertex_array,
-            {.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
-                    .trails_fade_s = trails_fade.count(), .paused = paused,
-                    .frame_time_s = frame_time_s, .velocity_scale = velocity_scale,
-                    .exposure_ev = exposure_ev,
-                    .locked_white = locked_white ? std::optional(static_cast<float>(
-                                                           *locked_white / gain))
-                                                 : std::nullopt,
-                    .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
-                            static_cast<float>(stretch_steps)),
-                    .bloom = bloom,
-                    .depth_cue = perspective ? Constants::Graphics::CUE_DEPTH_EXPONENT : 0.f,
-                    .exposure_gain = gain},
-            world_trails.segments(), disc_batch);
+    HdrRenderer::Frame frame{.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
+            .trails_fade_s = trails_fade.count(), .paused = paused, .frame_time_s = frame_time_s,
+            .velocity_scale = velocity_scale, .exposure_ev = exposure_ev,
+            .locked_white = locked_white ? std::optional(static_cast<float>(*locked_white / gain))
+                                         : std::nullopt,
+            .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
+                    static_cast<float>(stretch_steps)),
+            .bloom = bloom,
+            .depth_cue = perspective ? Constants::Graphics::CUE_DEPTH_EXPONENT : 0.f,
+            .exposure_gain = gain};
+    // The stars, as lit discs take them: camera coordinates and radii over d_t
+    const double inverse_target = 1.0 / camera.view().distance_m;
+    for (const Lighting::Star& star : lights) {
+        const Projection::Vec c = disc_projection.to_camera(star.position) * inverse_target;
+        frame.lights[frame.light_count++] = sf::Glsl::Vec4(static_cast<float>(c.x),
+                static_cast<float>(c.y), static_cast<float>(c.z),
+                static_cast<float>(star.radius_m * inverse_target));
+    }
+    if (lit() && has_reflectors) {
+        frame.reflected = true;
+        add_unmetered_stars(frame);
+    }
+    renderer.draw(window, body_vertex_array, frame, world_trails.segments(), disc_batch);
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
@@ -992,6 +1099,7 @@ void Graphics::update_legend_panel() {
     data.exposure_ev = exposure_ev;
     data.locked_white = locked_white;
     data.stretch = stretch_text(stretch_steps);
+    data.light = sunlit ? "Sunlit" : "Camera";
     data.bloom = bloom;
 }
 
@@ -1446,6 +1554,20 @@ void Graphics::stretch_decrease() {
     stretch_steps = std::max(stretch_steps - 1, Constants::Graphics::STRETCH_STEPS_RANGE.first);
     update_legend_panel();
     action_log.log(fmt::format("Stretch: {}", stretch_text(stretch_steps)));
+}
+
+// Sunlit or Camera. Back to Camera, every particle glows again (the sized bodies' codes are
+// written every frame)
+void Graphics::toggle_lighting() {
+    sunlit = !sunlit;
+    if (!sunlit) {
+        for (uint32_t i = 0; i < bodies.n; i++) {
+            BodyVertex::set_size(body_vertex_array[i], Cue::SIZE_NEUTRAL);
+        }
+    }
+    update_legend_panel();
+    action_log.log(fmt::format("Light: {}{}", sunlit ? "Sunlit" : "Camera",
+            star_ranks.empty() ? " (no star in this scenario)" : ""));
 }
 
 void Graphics::toggle_group(uint32_t row) {

@@ -187,6 +187,7 @@ Shift+F the moons' loops around the planet.
 | [ / ]               | Darker / brighter, by half a stop (EV)                     |
 | E                   | Lock the exposure, or let it adapt again                   |
 | B                   | Bloom on or off                                            |
+| I                   | Sunlit or Camera light (below)                             |
 | 1 - 9               | Hide or show a group of the legend                         |
 | Shift + 1 - 9       | Show only that group of the legend                         |
 | 0                   | Show every group                                           |
@@ -265,6 +266,17 @@ only light fainter than the grid's lines lets them show through.
   300 suns is a black hole: its horizon's radius, and no light, a black disc against what is
   behind it (Sgr A\*, the binary black hole's pair). The particles of a big population (a
   galaxy's stars, gas, rings, belts) stay points: each stands for many stars or a parcel of gas.
+- **Sunlit** (the default; `I` switches to Camera and back). Stars, the named bodies of 0.08 to
+  300 suns, light every other body: a planet, moon, asteroid or particle gives its albedo (from the
+  `Bodies` section, 0.3 without one) × (the star's radius / its distance from the star)² × its
+  phase of the light it would give glowing, summed over up to four stars. Discs are shaded pixel by
+  pixel, with a day side, a night side and a terminator (the Earth gibbous, Phobos half lit and
+  darker than Mars, Jupiter's limb darker); points and particles take their phase whole (a Lambert
+  sphere's), so the far side of a ring or a disk is darker. Reflected light is a millionth to a
+  billionth of a star's, so a lit scene is exposed for what its stars light: the stars themselves
+  aren't metered, and they overexpose and glow, as the Sun does in a photograph of the planets.
+  Camera lets every body glow by its size, as in a scenario without a star (the galaxies, Saturn's
+  rings), where Sunlit changes nothing. There are no shadows, eclipses or atmospheres.
 - **Colour modes** (`V` cycles them):
   - *White*: every body alike.
   - *Groups*: each group of bodies in its own colour, from the config (see `render.groups`
@@ -298,7 +310,8 @@ only light fainter than the grid's lines lets them show through.
   (`"Followed"`): they then show motion relative to it, such as a moon's loops around its planet,
   and following keeps every body's trail. Switching while following starts every trail anew.
 - **Bloom** (`B`) adds a soft glow around light the white point overexposes, as a camera does,
-  such as galaxy cores and dense clusters; a surface at the white point keeps its shading.
+  such as galaxy cores, dense clusters and the stars of a lit scene, from at most 16 times the
+  white point a place; a surface at the white point keeps its shading.
 - **The grid** (`G`) lies in the x-y plane, the scenario's reference plane, on a disc centred
   straight below (or above) the point the camera looks at, sized by how far the plane is there:
   zoomed in on a planet high above the plane, the grid stays as wide on screen as for a point in
@@ -502,6 +515,7 @@ Ids that match no body are warned about. For example `{"Sun": {"relativistic": t
 | `moment_of_inertia` | Its polar moment of inertia over M R² (above 0, at most 1): its spin's angular momentum, which takes the torques of its harmonics and tides with `realism.precessing_poles`. Needs `radius_m` and a `spin_rate_rad_s` above 0 |
 | `love_number`  | Its Love number k2 (0 to 1.5): every other body raises a tide on it that pulls that body (with `realism.tides`). Needs `radius_m` |
 | `time_lag_s`   | How long its tides lag behind the bodies that raise them (seconds, at least 0; the constant time lag model): they pull those bodies along or back, and with precessing poles slow or speed its spin. Needs `love_number` |
+| `albedo`       | Its geometric albedo (0 to 2): how bright the stars light it in Sunlit (graphics only; 0.3 without one) |
 
 ## Universe files
 

@@ -18,6 +18,7 @@
 #include "Render/FloatTarget.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
+#include "Render/Lighting.hpp"
 #include "Render/RenderGroups.hpp"
 #include "Render/ToneMath.hpp"
 #include "SFML/Window/Context.hpp"
@@ -317,7 +318,7 @@ struct DiscScene {
     // A sphere at camera coordinates `centre`, its body of `group` last in `bodies`
     void add(const Projection& projection, const Cue::Depth& depth, Projection::Vec centre,
             double radius_m, uint8_t group = 0, bool highlight = false,
-            uint8_t size = Cue::SIZE_NEUTRAL) {
+            uint8_t size = Cue::SIZE_NEUTRAL, bool lit = false) {
         const sf::Vector2<double> window_size(SIZE);
         const std::optional<Disc::Disc> disc =
                 Disc::make({.projection = projection, .body_diameter_px = 1.0},
@@ -328,7 +329,8 @@ struct DiscScene {
                 .group = group, .highlight = highlight,
                 .depth = static_cast<uint16_t>(depth.code(centre, radius_m) | BodyVertex::DISC),
                 .size = size});
-        Disc::append(batch, *disc, vertices({bodies.back()})[0], projection, depth, window_size);
+        Disc::append(batch, *disc, vertices({bodies.back()})[0], projection, depth, window_size,
+                lit);
         discs.push_back(*disc);
     }
 };
@@ -459,6 +461,58 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
             && near(pixel(renderer, 126, 96), sf::Vector3f(1.f, 1.f, 1.f) * (1.f + flat_px), 1e-5f)
             && pixel(renderer, 116, 96).x == 0.f && pixel(renderer, 120, 96).x > 0.f);
 
+    // Lit by a star of 10 m 100 m to the right of its centre ((R / r)^2 = 0.01, as lights over
+    // d_t): each pixel 1.5 max(0, n.l) of that times its light glowing, n the sphere's normal
+    // where the pixel centre's line of sight meets it (or the limb's beside it), the night half
+    // dark, in both projections; on the whole 1/pi of it (half phase) in orthographic, less in
+    // perspective from 10 radii, which see less than a hemisphere
+    HdrRenderer::Frame sunlit = plain;
+    sunlit.light_count = 1;
+    sunlit.lights[0] = {10.f, 0.f, 1.f, 1.f};
+    for (const Kind kind : {Kind::PERSPECTIVE, Kind::ORTHOGRAPHIC}) {
+        const Projection projection = disc_projection(kind);
+        const Cue::Depth lit_depth = kind == Kind::PERSPECTIVE ? depth : ortho_depth;
+        DiscScene glowing, lit;
+        glowing.add(projection, lit_depth, {0.0, 0.0, 10.0}, 1.0);
+        lit.add(projection, lit_depth, {0.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+        renderer.draw(window, vertices(glowing.bodies), sunlit, no_lines, glowing.batch);
+        const sf::IntRect box({114, 82}, {29, 29});
+        const std::vector<float> glow = renderer.read_image(box);
+        renderer.draw(window, vertices(lit.bodies), sunlit, no_lines, lit.batch);
+        const std::vector<float> shaded = renderer.read_image(box);
+        const Vec centre(0.0, 0.0, 10.0);
+        float worst = 0.f, glow_total = 0.f, lit_total = 0.f;
+        for (int y = 0; y < box.size.y; y++) {
+            for (int x = 0; x < box.size.x; x++) {
+                const sf::Vector2<double> px(box.position.x + x + 0.5, box.position.y + y + 0.5);
+                Vec n;
+                if (kind == Kind::ORTHOGRAPHIC) {
+                    const double qx = (px.x - 128.0) / 10.0, qy = (px.y - 96.0) / 10.0;
+                    n = Vec(qx, qy, -std::sqrt(std::max(1.0 - qx * qx - qy * qy, 0.0)));
+                }
+                else {
+                    const Vec ray = Vec((px.x - 128.0) / 100.0, (px.y - 96.0) / 100.0, 1.0)
+                                    / std::hypot((px.x - 128.0) / 100.0, (px.y - 96.0) / 100.0,
+                                            1.0);
+                    const std::optional<double> t = Disc::hit(glowing.discs[0], projection, px);
+                    n = ray * (t ? *t : ray.dot(centre)) - centre;
+                }
+                const double shade = 1.5 * std::max(n.x / std::sqrt(n.dot(n)), 0.0) * 0.01;
+                const float g = glow[4 * (y * box.size.x + x)];
+                const float l = shaded[4 * (y * box.size.x + x)];
+                worst = std::max(worst, std::abs(l - g * static_cast<float>(shade)));
+                glow_total += g;
+                lit_total += l;
+            }
+        }
+        CHECK(worst < 1e-4f * 0.015f * per_px);
+        const float half_phase = lit_total / glow_total / (0.01f / std::numbers::pi_v<float>);
+        CHECK(kind == Kind::ORTHOGRAPHIC ? std::abs(half_phase - 1.f) < 0.01f
+                                         : half_phase > 0.9f && half_phase < 0.97f);
+        CHECK(shaded[4 * (14 * box.size.x + 10)] == 0.f
+                && shaded[4 * (14 * box.size.x + 18)] > 0.f);
+    }
+
     // Selected: its own colour, the selection over a rim SELECT_RIM_PX wide
     DiscScene selected;
     selected.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 1, true);
@@ -502,6 +556,22 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices(moved.bodies), trails, no_lines, moved.batch);
     CHECK(std::abs(pixel(renderer, 138, 87).x - moved_px) < 1e-6f
             && pixel(renderer, 138, 84).x == 0.f);
+    // Lit, its sweep carries the light the star gives it on the whole: (R / r)^2 Phi
+    HdrRenderer::Frame lit_trails = trails;
+    lit_trails.light_count = 1;
+    lit_trails.lights[0] = {10.f, 0.f, 1.f, 1.f};
+    DiscScene lit_before, lit_moved;
+    lit_before.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+    lit_moved.add(perspective, depth, {2.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+    renderer.reset_trails();
+    renderer.draw(window, vertices(lit_before.bodies), lit_trails, no_lines, lit_before.batch);
+    renderer.draw(window, vertices(lit_moved.bodies), lit_trails, no_lines, lit_moved.batch);
+    const Vec centre(0.2, 0.0, 1.0), to_light = Vec(10.0, 0.0, 1.0) - centre;
+    const double r = std::sqrt(to_light.dot(to_light));
+    const auto share = static_cast<float>(
+            Lighting::lambert_phase(-to_light.dot(centre) / (r * std::sqrt(centre.dot(centre))))
+            / (r * r));
+    CHECK(std::abs(pixel(renderer, 138, 87).x / (moved_px * share) - 1.f) < 1e-3f);
 
     // At the white point a disc keeps its hue at full brightness, where a body turns white
     HdrRenderer::Frame white = frame();
@@ -943,6 +1013,13 @@ void test_bloom(HdrRenderer& renderer, sf::RenderTexture& window) {
     shot(stack(128, 96, 128), bright_frame);
     const std::vector<float> brighter = renderer.read_bloom(half);
     CHECK(std::abs(at(brighter, 5, 3) / at(glow, 5, 3) - 2.f) < 1e-3f);
+    // A pixel thousands of times the white point glows no more than BLOOM_CAP of it: 2^12 and
+    // 2^20 times a body's light, their 4x4 boxes 128 and 2^15 times the white point
+    shot({{.pos = {128.5f, 96.5f}, .size = Cue::size_code(12.f)}}, bright_frame);
+    const std::vector<float> capped = renderer.read_bloom(half);
+    shot({{.pos = {128.5f, 96.5f}, .size = Cue::size_code(20.f)}}, bright_frame);
+    const std::vector<float> star = renderer.read_bloom(half);
+    CHECK(at(capped, 5, 3) > 0.f && std::abs(at(star, 5, 3) / at(capped, 5, 3) - 1.f) < 1e-4f);
     // Light under the threshold: no glow at all
     const std::vector<Body> dim = stack(100, 50, 2);
     shot(dim, bright_frame);
@@ -1021,6 +1098,35 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices({{.pos = {50.5f, 50.5f}, .size = Cue::size_code(30.f)}}),
             frame());
     CHECK(octaves(renderer.read_white_point(), std::exp2(30.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // A lit scene's stars aren't metered: the white point the light they give a body, 2^-20 of
+    // theirs, far below the floor of a scene of glowing bodies
+    const std::vector<Body> lit_scene{{.pos = {50.5f, 50.5f}, .size = Cue::size_code(10.f)},
+            {.pos = {150.5f, 100.5f}, .size = Cue::size_code(-20.f)}};
+    HdrRenderer::Frame unmetered = frame();
+    unmetered.reflected = true;
+    unmetered.unmetered_count = 1;
+    unmetered.unmetered[0] = {50.5f, 50.5f, 3.f};
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(lit_scene), unmetered);
+    CHECK(octaves(renderer.read_white_point(), std::exp2(-20.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(lit_scene), frame());
+    CHECK(octaves(renderer.read_white_point(), std::exp2(10.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // Kept in absolute terms: zoomed in, the gain 4 times as much (the frame's light a quarter in
+    // absolute terms), the white point it had is a quarter of the frame's light, and it follows on
+    // from there; the floor likewise
+    HdrRenderer::Frame zoomed = frame();
+    zoomed.frame_time_s = 1e-9;  // no following
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(stack(50, 50, 8)), zoomed);
+    const float before_zoom = renderer.read_white_point();
+    zoomed.exposure_gain = 4.0;
+    renderer.draw(window, vertices(stack(50, 50, 8)), zoomed);
+    CHECK(octaves(renderer.read_white_point(), before_zoom / 4.f) < 1e-3f);
+    renderer.resize(SIZE);  // snaps
+    renderer.draw(window, vertices({{.pos = {50.5f, 50.5f}, .size = Cue::size_code(-6.f)}}),
+            zoomed);
+    CHECK(octaves(renderer.read_white_point(), AUTO_WHITE_MIN / 4.f) < 1e-3f);
 }
 
 void test_tonemap(HdrRenderer& renderer, sf::RenderTexture& window) {

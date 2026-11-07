@@ -123,12 +123,14 @@ inline uint16_t Depth::code(const Projection::Vec& camera, double floor_m) const
 }
 
 // A body with a radius: its size factor's log2 and code (a black hole's -infinity and SIZE_DARK),
-// and its radius, which floors its distance
+// its radius, which floors its distance, and the log2 of the share of that light it gives this
+// frame: 0 glowing, a lit body's reflected light (Lighting.hpp)
 struct SizedBody {
     uint32_t index;
     uint8_t size_code;
     float size_log2;
     double radius_m;
+    float light_log2 = 0.f;
 };
 
 // log2(d_t / d_min) at most: d_min at least CUE_MIN_DISTANCE_FRACTION of d_t

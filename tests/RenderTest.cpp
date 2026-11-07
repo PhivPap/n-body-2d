@@ -20,6 +20,7 @@
 #include "Render/Disc.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
+#include "Render/Lighting.hpp"
 #include "Render/RenderGroups.hpp"
 #include "Render/ToneMath.hpp"
 #include "Render/WorldTrails.hpp"
@@ -354,14 +355,15 @@ void test_discs() {
             && Disc::distance(ortho, {3.0, 0.0, 4.0}) == 4.0);
 
     // What the renderer gets: two triangles of the body's vertex over the bounds, a pixel wider and
-    // clipped to the window a pixel wider, the body's index, and the shaders' data
+    // clipped to the window a pixel wider, the body's index, and the shaders' data (the
+    // orthographic one lit)
     sf::Vertex body;
     body.color = sf::Color(1, 2, 3, 4);
     body.texCoords = {5.f, 6.f};
     Disc::Batch batch;
     Disc::append(batch, *centred, body, persp, Cue::depth(10.0, true), window);
     Disc::append(batch, *across, body, persp, Cue::depth(10.0, true), window);
-    Disc::append(batch, *flat, body, ortho, Cue::orthographic_depth(10.0, 45.0), window);
+    Disc::append(batch, *flat, body, ortho, Cue::orthographic_depth(10.0, 45.0), window, true);
     CHECK(batch.size() == 3 && batch.indices == std::vector<uint32_t>({7, 0, 3})
             && batch.quads.getVertexCount() == 18);
     bool quads = true;
@@ -388,9 +390,11 @@ void test_discs() {
             && same(batch.data[0], vec4(0.0, 0.0, 1.0, std::asin(0.1)))
             && same(batch.data[1], vec4(1.0, 0.0, 1.0 / centred->area_px, r_px))
             && same(batch.data[2], vec4(400.0, 300.0, 100.0, 0.0))
-            && same(batch.data[6], vec4(430.0, 280.0, 10.0, 0.0))
-            && same(batch.data[7], vec4(0.5, 0.1, 1.0 / flat->area_px, 10.0))
-            && same(batch.data[8], vec4(400.0, 300.0, 10.0, 1.0)));
+            && same(batch.data[3], vec4(0.0, 0.0, 1.0, 0.0))
+            && same(batch.data[8], vec4(430.0, 280.0, 10.0, 0.0))
+            && same(batch.data[9], vec4(0.5, 0.1, 1.0 / flat->area_px, 10.0))
+            && same(batch.data[10], vec4(400.0, 300.0, 10.0, 1.0))
+            && same(batch.data[11], vec4(0.3, -0.2, 5.0, 1.0)));
     batch.clear();
     CHECK(batch.size() == 0 && batch.indices.empty() && batch.quads.getVertexCount() == 0);
 }
@@ -1152,7 +1156,7 @@ void test_world_trails_cues() {
     trails.track({0, 1, 2});
     // Body 0 has a radius of 150 m (the eye inside it, or a disc 150 px wide in orthographic),
     // body 2 of 0.1 m (a point), body 1 none; they move along x, 100 m below the eye
-    const std::vector<Cue::SizedBody> sized{
+    std::vector<Cue::SizedBody> sized{
             {.index = 0, .size_code = Cue::size_code(4.f), .size_log2 = 4.f, .radius_m = 150.0},
             {.index = 2, .size_code = Cue::size_code(-3.f), .size_log2 = -3.f, .radius_m = 0.1}};
     for (int k = 0; k <= 50; k++) {
@@ -1184,8 +1188,8 @@ void test_world_trails_cues() {
         const double disc_area_px = perspective ? 2.0 * PI * 1e4 + PI / 12.0
                                                 : PI * (150.0 * 150.0 + 1.0 / 12.0);
         const float disc_size = 4.f - static_cast<float>(std::log2(disc_area_px));
-        const uint8_t sizes[3] = {Cue::size_code(disc_size), Cue::SIZE_NEUTRAL,
-                Cue::size_code(-3.f)};
+        const uint8_t sizes[3] = {Cue::size_code(disc_size + sized[0].light_log2),
+                BodyVertex::size(vertices[1]), Cue::size_code(-3.f + sized[1].light_log2)};
         bool all = lines.getVertexCount() > 150;
         for (size_t k = 0; k + 1 < lines.getVertexCount(); k += 2) {
             const sf::Vertex& older = lines[k];
@@ -1202,6 +1206,13 @@ void test_world_trails_cues() {
     CHECK(check_lines(top_view(Kind::ORTHOGRAPHIC), Cue::orthographic_depth(100.0, 50.0)));
     // A new view of the depths draws them anew
     CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(50.0, true)));
+    // Lit (Sunlit): a sized body's light this frame (Cue::SizedBody::light_log2), as a point or a
+    // disc, and a particle's its vertex's code
+    sized[0].light_log2 = -5.f;
+    sized[1].light_log2 = -2.f;
+    BodyVertex::set_size(vertices[1], Cue::size_code(-7.f));
+    CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(70.0, true)));
+    CHECK(check_lines(top_view(Kind::ORTHOGRAPHIC), Cue::orthographic_depth(70.0, 50.0)));
 }
 
 // World trails while the view follows body 0, which moves 1 m a frame along x, with body 1 10 m
@@ -1380,6 +1391,77 @@ void test_body_radius() {
     CHECK(from_mass_m(0.0) == 0.0 && from_mass_m(-1.0) == 0.0);
 }
 
+// Sunlit: the Lambert phase function (1 full, 1/pi half, 0 new, against its integral over the
+// disc), a body's reflected light (albedo (R / r)^2 Phi summed over the stars; orthographic eyes
+// along the view), and the loop's codes against it to within a code, dark on the night side
+void test_lighting() {
+    using Vec = Projection::Vec;
+    constexpr double PI = std::numbers::pi;
+    CHECK_NEAR(Lighting::lambert_phase(1.0), 1.0, 1e-15);
+    CHECK_NEAR(Lighting::lambert_phase(0.0), 1.0 / PI, 1e-15);
+    CHECK_NEAR(Lighting::lambert_phase(-1.0), 0.0, 1e-15);
+    // The phase function as the mean of 1.5 max(0, n.l) over the disc a sphere shows
+    for (const double alpha : {0.3, 1.2, 2.5}) {
+        const Vec l(std::sin(alpha), 0.0, -std::cos(alpha));  // the eye along -z
+        double sum = 0.0;
+        int count = 0;
+        for (double x = -1.0; x <= 1.0; x += 0.002) {
+            for (double y = -1.0; y <= 1.0; y += 0.002) {
+                if (x * x + y * y < 1.0) {
+                    const Vec n(x, y, -std::sqrt(1.0 - x * x - y * y));
+                    sum += 1.5 * std::max(n.dot(l), 0.0);
+                    count++;
+                }
+            }
+        }
+        CHECK_NEAR(sum / count, Lighting::lambert_phase(std::cos(alpha)), 2e-3);
+    }
+    // From the origin, down +z, a star of 1e9 m 1e11 m from a body: full phase with the star
+    // behind the eye, half with it to the side, the two summed; orthographic, the view's axis
+    const Projection persp = eye_view(Projection::Kind::PERSPECTIVE);
+    const Projection ortho = eye_view(Projection::Kind::ORTHOGRAPHIC);
+    const Vec body(0.0, 0.0, 1e12);
+    const std::vector<Lighting::Star> behind{
+            {.position = body - Vec(0.0, 0.0, 1e11), .radius_m = 1e9}};
+    const std::vector<Lighting::Star> side{
+            {.position = body + Vec(1e11, 0.0, 0.0), .radius_m = 1e9}};
+    CHECK_NEAR(Lighting::reflected(body, behind, 0.5, persp) / (0.5 * 1e-4), 1.0, 1e-9);
+    CHECK_NEAR(Lighting::reflected(body, side, 0.5, persp) / (0.5 * 1e-4 / PI), 1.0, 1e-9);
+    const std::vector<Lighting::Star> both{behind[0], side[0]};
+    CHECK_NEAR(Lighting::reflected(body, both, 0.5, persp) / (0.5 * 1e-4 * (1.0 + 1.0 / PI)), 1.0,
+            1e-9);
+    CHECK_NEAR(Lighting::reflected(Vec(5e11, 0.0, 1e12), side, 0.5, ortho)
+                    / Lighting::reflected(Vec(5e11, 0.0, 1e12), side, 0.5, persp),
+            1.0 / (PI * Lighting::lambert_phase(0.4472135955)), 1e-6);
+    // The loop's codes, bodies across several chunks round two stars, against reflected(); the
+    // night side dark
+    std::mt19937 random(5);
+    std::uniform_real_distribution<double> u(-2e11, 2e11);
+    std::vector<sf::Vector3<double>> positions;
+    for (int i = 0; i < 700; i++) {
+        positions.emplace_back(u(random), u(random), 1e12 + u(random));
+    }
+    positions.push_back(body - Vec(0.0, 0.0, 2e11));  // between the eye and the star: new
+    const std::vector<Lighting::Star> stars{{.position = body, .radius_m = 7e8},
+            {.position = body + Vec(3e11, 1e11, 0.0), .radius_m = 3e8}};
+    std::vector<uint8_t> codes(positions.size());
+    for (const Projection& projection : {persp, ortho}) {
+        Lighting::reflected_codes(positions.data(), static_cast<uint32_t>(positions.size()),
+                std::vector<Lighting::Star>{stars[0]}, 0.3, projection, codes.data());
+        CHECK(codes.back() == Cue::SIZE_DARK);
+        Lighting::reflected_codes(positions.data(), static_cast<uint32_t>(positions.size()), stars,
+                0.3, projection, codes.data());
+        int worst = 0, off = 0;
+        for (size_t i = 0; i + 1 < positions.size(); i++) {
+            const double light = Lighting::reflected(positions[i], stars, 0.3, projection);
+            const int expected = Cue::size_code(static_cast<float>(std::log2(light)));
+            worst = std::max(worst, std::abs(codes[i] - expected));
+            off += codes[i] != expected;
+        }
+        CHECK(worst <= 1 && off < 30);  // a code off where the light is within ~1% of a half step
+    }
+}
+
 int main() {
     Log::verbosity = Log::Verbosity::ERROR;
     test_srgb();
@@ -1389,6 +1471,7 @@ int main() {
     test_body_vertex();
     test_cue();
     test_body_radius();
+    test_lighting();
     test_discs();
     test_render_groups();
     test_other_group();

@@ -1322,6 +1322,22 @@ RADII = {"Mercury": 2439.4, "Venus": 6051.8, "Pluto": 1188.3, "Moon": 1737.4, "P
         "Proteus": 210.0, "Triton": 1352.6, "Nereid": 170.0, "Charon": 606.0, "Nix": 19.3,
         "Hydra": 20.9, "Ceres": 469.7, "Vesta": 262.7, "Pallas": 256.0, "Hygiea": 217.0,
         "Eris": 1163.0, "Haumea": 798.0, "Makemake": 715.0, "Halley": 5.5}
+# Geometric albedos (visual), how bright a body lit at full phase is against a white disc of its
+# size, which the renderer's Sunlit light takes (0.3 for a body without one): the planets', the
+# Moon's and Pluto's from NASA's planetary fact sheets, the moons' from JPL's satellite physical
+# parameters (Saturn's icy moons: Verbiscer et al. 2007; Nix and Hydra: Weaver et al. 2016, New
+# Horizons), the asteroids' from JPL's Small-Body Database, Eris' (Sicardy et al. 2011), Haumea's
+# (Ortiz et al. 2017) and Makemake's (Ortiz et al. 2012) from their occultations, Halley's nucleus
+# from Giotto (Keller et al. 1986)
+ALBEDOS = {"Mercury": 0.142, "Venus": 0.689, "Earth": 0.434, "Moon": 0.12, "Mars": 0.170,
+        "Jupiter": 0.538, "Saturn": 0.499, "Uranus": 0.488, "Neptune": 0.442, "Pluto": 0.52,
+        "Phobos": 0.071, "Deimos": 0.068, "Io": 0.63, "Europa": 0.67, "Ganymede": 0.43,
+        "Callisto": 0.20, "Mimas": 0.962, "Enceladus": 1.375, "Tethys": 1.229, "Dione": 0.998,
+        "Rhea": 0.949, "Titan": 0.22, "Hyperion": 0.3, "Iapetus": 0.6, "Miranda": 0.32,
+        "Ariel": 0.53, "Umbriel": 0.26, "Titania": 0.35, "Oberon": 0.31, "Proteus": 0.096,
+        "Triton": 0.719, "Nereid": 0.155, "Charon": 0.372, "Nix": 0.56, "Hydra": 0.83,
+        "Ceres": 0.090, "Vesta": 0.423, "Pallas": 0.101, "Hygiea": 0.072, "Eris": 0.96,
+        "Haumea": 0.51, "Makemake": 0.82, "Halley": 0.04}
 # Mars' tesseral harmonics, the orders m >= 1 of degrees 2 to 6: JPL's MRO120F
 # (Konopliv et al. 2020), normalized [C_nm, S_nm] as its table has them, at ZONAL_HARMONICS' radius
 # and in the frame of IAU_ROTATION's Mars (Kuchynka et al. 2014), whose pole and prime meridian are
@@ -1444,11 +1460,11 @@ def equatorial_mu(mu, entry, r):
 def body_entry(name, relativistic=False, pole=None, epoch=J2000_EPOCH):
     """A body's entry of the Bodies section: relativistic or not, its zonal and tesseral harmonics
     with their radius if ZONAL_HARMONICS and TESSERAL_HARMONICS have them, else its radius from
-    RADII if it has one, its moment of inertia and its tides (MOMENTS_OF_INERTIA, TIDES), and its
-    spin axis (`pole`, else IAU_ROTATION's at `epoch`), which the harmonics turn about and the
-    inspector measures satellites' inclinations from, with the spin rate that its moment of
-    inertia and its tides need and the prime meridian that its tesseral harmonics' frame starts
-    from."""
+    RADII if it has one, its albedo (ALBEDOS), its moment of inertia and its tides
+    (MOMENTS_OF_INERTIA, TIDES), and its spin axis (`pole`, else IAU_ROTATION's at `epoch`), which
+    the harmonics turn about and the inspector measures satellites' inclinations from, with the
+    spin rate that its moment of inertia and its tides need and the prime meridian that its
+    tesseral harmonics' frame starts from."""
     entry = {"relativistic": True} if relativistic else {}
     if name in ZONAL_HARMONICS:
         radius, zonal = ZONAL_HARMONICS[name]
@@ -1457,6 +1473,8 @@ def body_entry(name, relativistic=False, pole=None, epoch=J2000_EPOCH):
         entry["radius_m"] = RADII[name] * KM
     if name in TESSERAL_HARMONICS:
         entry["tesseral"] = TESSERAL_HARMONICS[name]
+    if name in ALBEDOS:
+        entry["albedo"] = ALBEDOS[name]
     if pole is not None:
         entry["pole"] = list(pole)
     elif name in IAU_ROTATION:

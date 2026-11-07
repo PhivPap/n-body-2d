@@ -76,7 +76,7 @@ json valid_config() {
                     "tesseral": [[[1e-8, -2e-8], [3e-8, 4e-8]], [[0, 0], [5e-9, 0], [0, -6e-9]]],
                     "pole": [3.0, 0.0, 4.0], "prime_meridian": [1.0, 2.0, 0.0],
                     "spin_rate_rad_s": 1.76e-4, "moment_of_inertia": 0.254,
-                    "love_number": 0.565, "time_lag_s": 1.5},
+                    "love_number": 0.565, "time_lag_s": 1.5, "albedo": 0.538},
             "Io": {}
         }
     })");
@@ -173,11 +173,11 @@ void test_body_data(const fs::path& dir) {
             && (*jupiter.prime_meridian - sf::Vector3<double>(0.64, 2.0, -0.48) / std::sqrt(4.64))
                                .length() < 1e-15);
     CHECK(jupiter.spin_rate_rad_s == 1.76e-4 && jupiter.moment_of_inertia == 0.254);
-    CHECK(jupiter.love_number == 0.565 && jupiter.time_lag_s == 1.5);
+    CHECK(jupiter.love_number == 0.565 && jupiter.time_lag_s == 1.5 && jupiter.albedo == 0.538);
     const Config::BodyData& io = cfg.body_data.at("Io");
     CHECK(!io.radius_m && !io.relativistic && io.zonal.empty() && !io.pole);
     CHECK(io.tesseral.empty() && !io.prime_meridian && !io.spin_rate_rad_s);
-    CHECK(!io.moment_of_inertia && !io.love_number && !io.time_lag_s);
+    CHECK(!io.moment_of_inertia && !io.love_number && !io.time_lag_s && !io.albedo);
     CHECK(parse(dir, with("/Bodies", json::object())).body_data.empty());
 
     // J2 to J8, a coefficient just below 1, and poles whose lengths would overflow or underflow
@@ -223,6 +223,7 @@ void test_body_data(const fs::path& dir) {
         CHECK(again.spin_rate_rad_s == data.spin_rate_rad_s);
         CHECK(again.moment_of_inertia == data.moment_of_inertia);
         CHECK(again.love_number == data.love_number && again.time_lag_s == data.time_lag_s);
+        CHECK(again.albedo == data.albedo);
     }
     CHECK(json::parse(std::ifstream(dir / "written.json")).at("Io") == json::object());
     json invalid = with("/Bodies/Sun/radius_m", -1.0);
@@ -605,6 +606,12 @@ void test_invalid(const fs::path& dir) {
     CHECK_THROWS(parse(dir, with("/Bodies/Io/love_number", 0.03)));  // no radius
     CHECK_THROWS(parse(dir, with("/Bodies/Sun/time_lag_s", 600.0)));  // no Love number
     CHECK(parse(dir, with("/Bodies/Sun/love_number", 0.03)).body_data.at("Sun").love_number);
+    // An albedo in [0, 2], needing nothing else
+    for (const double albedo : {-0.01, 2.01}) {
+        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/albedo", albedo)));
+    }
+    CHECK(parse(dir, with("/Bodies/Io/albedo", 0.63)).body_data.at("Io").albedo == 0.63);
+    CHECK(parse(dir, with("/Bodies/Io/albedo", 0.0)).body_data.at("Io").albedo == 0.0);
 }
 }  // namespace
 

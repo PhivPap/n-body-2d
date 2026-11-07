@@ -113,14 +113,17 @@
             "pole": [0.12235349347232782, -0.0310378702450671, 0.9920011457885356]
         },
         "Mercury": {
-            "radius_m": 2439400.0
+            "radius_m": 2439400.0,
+            "albedo": 0.142
         },
         "Venus": {
-            "radius_m": 6051800.0
+            "radius_m": 6051800.0,
+            "albedo": 0.689
         },
         "Earth": {
             "radius_m": 6378136.6,
             "zonal": [0.00108262539, -2.53241e-06, -1.619898e-06],
+            "albedo": 0.434,
             "pole": [6.123233995736766e-17, 0.3977771559319137, 0.9174820620691818],
             "spin_rate_rad_s": 7.292115373194001e-05,
             "moment_of_inertia": 0.3306943235814803,
@@ -162,6 +165,7 @@
                     [6.435460418712447e-10, 1.9135208923910434e-10]
                 ]
             ],
+            "albedo": 0.17,
             "pole": [0.44615527077685735, -0.05551648976641482, 0.8932319932257491],
             "prime_meridian": [-0.7067364464274368, -0.6341815887229394, 0.3135877992141388],
             "spin_rate_rad_s": 7.088218070006562e-05,
@@ -172,128 +176,167 @@
         "Jupiter": {
             "radius_m": 71492000.0,
             "zonal": [0.0146965722, -4.24e-08, -0.0005866092, -6.9e-08, 3.4198e-05],
+            "albedo": 0.538,
             "pole": [-0.014597290902157927, -0.03580440043579436, 0.9992522024032526]
         },
         "Saturn": {
             "radius_m": 60330000.0,
             "zonal": [0.016290573, 5.9e-08, -0.000935314, -2.24e-07, 8.634e-05],
+            "albedo": 0.499,
             "pole": [0.0854788318610717, 0.46244167759081517, 0.882519724499492]
         },
         "Uranus": {
             "radius_m": 25559000.0,
             "zonal": [0.0035107, 0.0, -3.42e-05],
+            "albedo": 0.488,
             "pole": [0.21199958153779855, 0.9679890018799518, -0.13436320056939954]
         },
         "Neptune": {
             "radius_m": 25225000.0,
             "zonal": [0.0034084, 0.0, -3.34e-05],
+            "albedo": 0.442,
             "pole": [0.3585765089087283, -0.31440959287033216, 0.878959325094137]
         },
         "Pluto": {
             "radius_m": 1188300.0,
+            "albedo": 0.52,
             "pole": [-0.677967909916917, 0.624497537629506, -0.3877658296157241]
         },
         "Moon": {
-            "radius_m": 1737400.0
+            "radius_m": 1737400.0,
+            "albedo": 0.12
         },
         "Phobos": {
-            "radius_m": 11080.0
+            "radius_m": 11080.0,
+            "albedo": 0.071
         },
         "Deimos": {
-            "radius_m": 6200.0
+            "radius_m": 6200.0,
+            "albedo": 0.068
         },
         "Io": {
-            "radius_m": 1821490.0
+            "radius_m": 1821490.0,
+            "albedo": 0.63
         },
         "Europa": {
-            "radius_m": 1560800.0
+            "radius_m": 1560800.0,
+            "albedo": 0.67
         },
         "Ganymede": {
-            "radius_m": 2631200.0
+            "radius_m": 2631200.0,
+            "albedo": 0.43
         },
         "Callisto": {
-            "radius_m": 2410300.0
+            "radius_m": 2410300.0,
+            "albedo": 0.2
         },
         "Mimas": {
-            "radius_m": 198200.0
+            "radius_m": 198200.0,
+            "albedo": 0.962
         },
         "Enceladus": {
-            "radius_m": 252100.0
+            "radius_m": 252100.0,
+            "albedo": 1.375
         },
         "Tethys": {
-            "radius_m": 531000.0
+            "radius_m": 531000.0,
+            "albedo": 1.229
         },
         "Dione": {
-            "radius_m": 561400.0
+            "radius_m": 561400.0,
+            "albedo": 0.998
         },
         "Rhea": {
-            "radius_m": 763500.0
+            "radius_m": 763500.0,
+            "albedo": 0.949
         },
         "Titan": {
-            "radius_m": 2575000.0
+            "radius_m": 2575000.0,
+            "albedo": 0.22
         },
         "Hyperion": {
-            "radius_m": 135000.0
+            "radius_m": 135000.0,
+            "albedo": 0.3
         },
         "Iapetus": {
-            "radius_m": 734300.0
+            "radius_m": 734300.0,
+            "albedo": 0.6
         },
         "Miranda": {
-            "radius_m": 235800.0
+            "radius_m": 235800.0,
+            "albedo": 0.32
         },
         "Ariel": {
-            "radius_m": 578900.0
+            "radius_m": 578900.0,
+            "albedo": 0.53
         },
         "Umbriel": {
-            "radius_m": 584700.0
+            "radius_m": 584700.0,
+            "albedo": 0.26
         },
         "Titania": {
-            "radius_m": 788900.0
+            "radius_m": 788900.0,
+            "albedo": 0.35
         },
         "Oberon": {
-            "radius_m": 761400.0
+            "radius_m": 761400.0,
+            "albedo": 0.31
         },
         "Proteus": {
-            "radius_m": 210000.0
+            "radius_m": 210000.0,
+            "albedo": 0.096
         },
         "Triton": {
-            "radius_m": 1352600.0
+            "radius_m": 1352600.0,
+            "albedo": 0.719
         },
         "Nereid": {
-            "radius_m": 170000.0
+            "radius_m": 170000.0,
+            "albedo": 0.155
         },
         "Charon": {
-            "radius_m": 606000.0
+            "radius_m": 606000.0,
+            "albedo": 0.372
         },
         "Nix": {
-            "radius_m": 19300.0
+            "radius_m": 19300.0,
+            "albedo": 0.56
         },
         "Hydra": {
-            "radius_m": 20900.0
+            "radius_m": 20900.0,
+            "albedo": 0.83
         },
         "Ceres": {
-            "radius_m": 469700.0
+            "radius_m": 469700.0,
+            "albedo": 0.09
         },
         "Vesta": {
-            "radius_m": 262700.0
+            "radius_m": 262700.0,
+            "albedo": 0.423
         },
         "Pallas": {
-            "radius_m": 256000.0
+            "radius_m": 256000.0,
+            "albedo": 0.101
         },
         "Hygiea": {
-            "radius_m": 217000.0
+            "radius_m": 217000.0,
+            "albedo": 0.072
         },
         "Eris": {
-            "radius_m": 1163000.0
+            "radius_m": 1163000.0,
+            "albedo": 0.96
         },
         "Haumea": {
-            "radius_m": 798000.0
+            "radius_m": 798000.0,
+            "albedo": 0.51
         },
         "Makemake": {
-            "radius_m": 715000.0
+            "radius_m": 715000.0,
+            "albedo": 0.82
         },
         "Halley": {
-            "radius_m": 5500.0
+            "radius_m": 5500.0,
+            "albedo": 0.04
         }
     },
     "Scenario": {

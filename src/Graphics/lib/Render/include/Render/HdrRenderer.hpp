@@ -10,6 +10,7 @@
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "Render/Disc.hpp"
+#include "Render/Lighting.hpp"
 #include "Render/RenderGroups.hpp"
 #include "SFML/Graphics.hpp"
 
@@ -73,6 +74,15 @@ public:
         // the auto exposure's memory and floor, and a locked white point given in absolute terms,
         // are in absolute terms, so that zooming alone changes no body's light
         double exposure_gain = 1.0;
+        // The stars that light the lit discs (Disc::append()): their camera coordinates and radii
+        // over d_t (Lighting.hpp)
+        int light_count = 0;
+        std::array<sf::Glsl::Vec4, Lighting::LIGHTS_MAX> lights{};
+        // A scene lit by stars, whose light is reflected (the exposure reaches as far down as
+        // with discs), and its stars, which it doesn't meter: circles in window pixels (y down)
+        bool reflected = false;
+        int unmetered_count = 0;
+        std::array<sf::Glsl::Vec3, Lighting::UNMETERED_MAX> unmetered{};
     };
 
     // Throws std::runtime_error without float render targets or geometry shaders
@@ -130,7 +140,7 @@ private:
     bool snap_exposure = true;                  // the white point jumps to the measured one
     double exposure_gain = 1.0;                 // the last frame's
     float min_white = 0.f;                      // the auto white point's floor last set
-    bool histogram_for_discs = false;           // reaching further down, see measure_exposure()
+    bool histogram_extended = false;            // reaching further down, see measure_exposure()
     uint32_t frame_count = 0;                   // moves the dither
     std::array<uint8_t, 256> group_drawn{};     // per group index (any 8-bit one)
     std::vector<sf::Vector2f> previous;         // the bodies' positions last frame
@@ -159,6 +169,7 @@ private:
     sf::Shader disc_depth_shader;
     sf::Shader trail_shader;
     sf::Shader reduce_shader;
+    sf::Shader unmetered_reduce_shader;  // but for the stars of a lit scene
     sf::Shader histogram_shader;
     sf::Shader white_shader;
     // The tonemap: plain, with world trails, with discs (DISCS), and with both
@@ -170,6 +181,7 @@ private:
     std::array<sf::Shader*, 17> light_shaders();  // the seventeen above
     void upload_discs(const sf::VertexArray& bodies, const Disc::Batch& discs, const Frame& frame);
     void draw_disc_depths(const Disc::Batch& discs);
+    static void set_lights(sf::Shader& shader, const Frame& frame);
     void draw_world_trails(const sf::VertexArray& world_segments, const Frame& frame,
             float ev_scale, bool discs);
     void update_segments(const sf::VertexArray& bodies, const Frame& frame);

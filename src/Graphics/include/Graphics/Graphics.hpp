@@ -27,6 +27,7 @@
 #include "RLCaller/RLCaller.hpp"
 #include "Render/Cue.hpp"
 #include "Render/Disc.hpp"
+#include "Render/Lighting.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
@@ -92,6 +93,7 @@ public:
     void toggle_bloom();
     void stretch_increase();
     void stretch_decrease();
+    void toggle_lighting();  // Sunlit, or Camera: every body glowing
     // Legend rows, 0 for key 1; others do nothing
     void toggle_group(uint32_t row);
     void solo_group(uint32_t row);
@@ -148,12 +150,24 @@ private:
     // how each shows this frame
     std::vector<Cue::SizedBody> sized_bodies;
     std::vector<Disc::Look> sized_looks;
+    // Sunlit (Lighting.hpp), which I switches with Camera (every body glowing): what each sized
+    // body does with light, its albedo, the stars (by sized rank; the LIGHTS_MAX biggest light the
+    // others) and this frame's lights; the particles' size codes are their reflected light's
+    enum class Light : uint8_t { GLOWS, REFLECTS, DARK };
+    std::vector<Light> sized_light;
+    std::vector<double> sized_albedo;
+    std::vector<size_t> star_ranks;  // the biggest first
+    bool has_reflectors = false;     // a body that isn't a star or dark
+    std::vector<Lighting::Star> lights;
+    std::vector<uint8_t> reflected_codes;
+    bool sunlit = true;  // not in the config
     // This frame's bodies at their real size, the projection they are seen through, the depth codes
     // (Cue.hpp) and what the renderer draws of them
     std::vector<Disc::Disc> discs;
     Projection disc_projection{};
     Cue::Depth depth_codes{};
     Disc::Batch disc_batch;
+    std::vector<uint8_t> disc_lit;  // by disc: stars light it
     // Per named body: hidden behind a disc, and how far right of its centre its own disc reaches
     std::vector<uint8_t> named_hidden;
     std::vector<float> named_disc_reach;
@@ -246,6 +260,10 @@ private:
     Disc::View disc_view(const Projection& projection) const;
     double exposure_gain() const;
     void add_sized_body(uint32_t index, double radius_m);
+    void classify_light(std::span<const Config::IndexedBodyData> body_data);
+    bool lit() const;  // sunlit, with a star
+    void update_reflected_light();
+    void add_unmetered_stars(HdrRenderer::Frame& frame) const;
     void update_discs();
     std::optional<uint32_t> transform_bodies();
     void update_sized_vertices();

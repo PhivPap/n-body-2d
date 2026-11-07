@@ -210,6 +210,9 @@ void Controller::handle_events(sf::RenderWindow& window) {
             case sf::Keyboard::Scan::B:
                 graphics.toggle_bloom();
                 break;
+            case sf::Keyboard::Scan::I:
+                graphics.toggle_lighting();
+                break;
             case sf::Keyboard::Scan::Num1:
             case sf::Keyboard::Scan::Num2:
             case sf::Keyboard::Scan::Num3:

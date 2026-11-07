@@ -153,11 +153,14 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Disc::View& discs
                     sample(trail, static_cast<uint32_t>(back)).position + origin);
             const bool in_front = !perspective || c.z >= projection.near_m;
             const Projection::Vec w = in_front ? projection.camera_to_window(c) : c;
-            uint8_t size_code = Cue::SIZE_NEUTRAL;
+            // A point's light its vertex's (a lit particle's reflected light, this frame's), a
+            // sized body's its size and light (Cue::SizedBody), as a disc over its area
+            uint8_t size_code = BodyVertex::size(vertices[trail.body]);
             if (body) {
+                const float light_log2 = body->size_log2 + body->light_log2;
                 size_code = Disc::look(discs, c, radius_m) == Disc::Look::POINT
-                                    ? body->size_code
-                                    : Cue::size_code(body->size_log2
+                                    ? Cue::size_code(light_log2)
+                                    : Cue::size_code(light_log2
                                                      - static_cast<float>(std::log2(
                                                              Disc::area_px(projection, c,
                                                                      radius_m))));
