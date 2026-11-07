@@ -13,6 +13,7 @@
 #include "Constants/Constants.hpp"
 #include "Logger/Logger.hpp"
 #include "NamedBodies/NamedBodies.hpp"
+#include "Render/BodyRadius.hpp"
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
 #include "Render/Cue.hpp"
@@ -171,7 +172,11 @@ void test_cue() {
     CHECK(Cue::size_code(0.f) == Cue::SIZE_NEUTRAL && Cue::size_log2(Cue::SIZE_NEUTRAL) == 0.f);
     CHECK(Cue::size_log2(Cue::size_code(13.3f)) == 13.5f
             && Cue::size_log2(Cue::size_code(-7.6f)) == -7.5f);
-    CHECK(Cue::size_code(100.f) == Cue::SIZE_CODE_MAX && Cue::size_code(-100.f) == 0);
+    CHECK(Cue::size_code(100.f) == Cue::SIZE_CODE_MAX && Cue::size_code(-100.f) == 1);
+    // A dark body's: no light at all
+    constexpr float INF = std::numeric_limits<float>::infinity();
+    CHECK(Cue::size_code(-INF) == Cue::SIZE_DARK && Cue::size_log2(Cue::SIZE_DARK) == -INF
+            && std::exp2(Cue::log2_factor(Cue::DEPTH_NEUTRAL, Cue::SIZE_DARK, 2.f)) == 0.f);
     CHECK(Cue::size_log2(2e6, 1e6) == 2.f && Cue::size_log2(1e6, 1e6) == 0.f);
     // Depth codes in perspective: the squared distance ratio, whatever the distance (a distance
     // that isn't a number far away); at least a body's radius away
@@ -1350,6 +1355,31 @@ void test_quantile_and_smoothing() {
 }  // namespace
 
 
+// The radii from masses: Chen and Kipping's relation at the Earth's, Jupiter's and the Sun's
+// masses (1.008 R_E, 1.255 R_J, 0.960 R_sun), joined at its transitions, rising with the mass but
+// for the Jovian worlds; black holes above 300 solar masses at their horizons; nothing massless
+void test_body_radius() {
+    using namespace BodyRadius;
+    constexpr double EARTH = 5.9722e24, JUPITER = 1.89813e27, SUN = SOLAR_MASS_KG;
+    CHECK_NEAR(from_mass_m(EARTH) / 6.371e6, 1.008, 1e-3);
+    CHECK_NEAR(from_mass_m(JUPITER) / 6.9911e7, 1.2546, 1e-3);
+    CHECK_NEAR(from_mass_m(SUN) / 6.957e8, 0.9602, 1e-3);
+    for (const double transition : {2.04 * EARTH, 0.414 * JUPITER, 0.08 * SUN}) {
+        CHECK_NEAR(from_mass_m(transition * (1.0 + 1e-9)) / from_mass_m(transition), 1.0, 1e-8);
+    }
+    CHECK(from_mass_m(2.0 * EARTH) > from_mass_m(EARTH)
+            && from_mass_m(100.0 * EARTH) > from_mass_m(10.0 * EARTH)
+            && from_mass_m(JUPITER) < from_mass_m(0.414 * JUPITER)
+            && from_mass_m(10.0 * SUN) > from_mass_m(SUN));
+    CHECK(!black_hole(STAR_MASS_MAX_SOLAR * SUN) && black_hole(STAR_MASS_MAX_SOLAR * SUN * 1.01));
+    const double hole = 4.3e6 * SUN;
+    CHECK_NEAR(from_mass_m(hole),
+            2.0 * Constants::Simulation::G * hole
+                    / (Constants::Simulation::SPEED_OF_LIGHT * Constants::Simulation::SPEED_OF_LIGHT),
+            1.0);
+    CHECK(from_mass_m(0.0) == 0.0 && from_mass_m(-1.0) == 0.0);
+}
+
 int main() {
     Log::verbosity = Log::Verbosity::ERROR;
     test_srgb();
@@ -1358,6 +1388,7 @@ int main() {
     test_ramps();
     test_body_vertex();
     test_cue();
+    test_body_radius();
     test_discs();
     test_render_groups();
     test_other_group();

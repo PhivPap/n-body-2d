@@ -2,6 +2,7 @@ project(lib-graphics-render)
 
 # Add library
 add_library(${PROJECT_NAME}
+    ${CMAKE_CURRENT_LIST_DIR}/src/BodyRadius.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Colors.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Disc.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/ToneMath.cpp

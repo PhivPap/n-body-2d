@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include "Camera/Projection.hpp"
 #include "Constants/Constants.hpp"
@@ -29,9 +30,10 @@ namespace Cue {
 // arithmetically (GLSL 1.50 has no bit casts) and take the logarithm of; its top bit, a positive
 // float's sign, is free (BodyVertex::DISC). DEPTH_NEUTRAL: at the target's distance. The size
 // factor's log2 in CUE_SIZE_STEPS_PER_OCTAVE steps, offset by SIZE_NEUTRAL (the reference radius)
-// into 7 bits.
+// into 7 bits, from 1: SIZE_DARK, 0, is no light at all (a black hole's).
 constexpr uint16_t DEPTH_NEUTRAL = 0x3f80;
 constexpr uint8_t SIZE_NEUTRAL = 64;
+constexpr uint8_t SIZE_DARK = 0;
 constexpr uint8_t SIZE_CODE_MAX = 127;
 
 // The depth code of a positive squared distance ratio (an infinity's is an infinity's, far away),
@@ -53,14 +55,21 @@ inline float depth_log2(uint16_t code) {
     return -0.5f * (exponent - 127.f + std::log2(1.f + mantissa / 128.f));
 }
 
-// The code of the size factor's log2, rounded, clamped to 7 bits
+// The code of the size factor's log2, rounded, clamped to 7 bits from 1; SIZE_DARK for -infinity
 inline uint8_t size_code(float size_log2) {
+    if (size_log2 == -std::numeric_limits<float>::infinity()) {
+        return SIZE_DARK;
+    }
     const float steps = std::round(size_log2 * Constants::Graphics::CUE_SIZE_STEPS_PER_OCTAVE);
-    return static_cast<uint8_t>(std::clamp(steps + SIZE_NEUTRAL, 0.f,
+    return static_cast<uint8_t>(std::clamp(steps + SIZE_NEUTRAL, 1.f,
             static_cast<float>(SIZE_CODE_MAX)));
 }
 
+// -infinity for SIZE_DARK
 inline float size_log2(uint8_t code) {
+    if (code == SIZE_DARK) {
+        return -std::numeric_limits<float>::infinity();
+    }
     return (static_cast<float>(code) - static_cast<float>(SIZE_NEUTRAL))
            / Constants::Graphics::CUE_SIZE_STEPS_PER_OCTAVE;
 }
@@ -113,7 +122,8 @@ inline uint16_t Depth::code(const Projection::Vec& camera, double floor_m) const
                                    : ratio_sq(std::max(camera.dot(camera), floor_m * floor_m)));
 }
 
-// A body with a radius: its size factor's log2 and code, and its radius, which floors its distance
+// A body with a radius: its size factor's log2 and code (a black hole's -infinity and SIZE_DARK),
+// and its radius, which floors its distance
 struct SizedBody {
     uint32_t index;
     uint8_t size_code;

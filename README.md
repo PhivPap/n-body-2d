@@ -260,7 +260,11 @@ only light fainter than the grid's lines lets them show through.
   distance, as a real one is (Phobos as bright as Mars behind it): Saturn's disc is about as
   bright as its rings, and the near side of the rings crosses it while the far side passes behind.
   A disc that sets the white point keeps its colour rather than turning white. With the eye inside
-  a body, it isn't drawn.
+  a body, it isn't drawn. A named body without a radius in the `Bodies` section gets one from its
+  mass (Chen and Kipping's 2017 mass-radius relation for planets and stars), and one heavier than
+  300 suns is a black hole: its horizon's radius, and no light, a black disc against what is
+  behind it (Sgr A\*, the binary black hole's pair). The particles of a big population (a
+  galaxy's stars, gas, rings, belts) stay points: each stands for many stars or a parcel of gas.
 - **Colour modes** (`V` cycles them):
   - *White*: every body alike.
   - *Groups*: each group of bodies in its own colour, from the config (see `render.groups`

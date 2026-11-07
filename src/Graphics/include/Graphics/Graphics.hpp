@@ -194,7 +194,8 @@ private:
     std::vector<uint32_t> tracked_bodies, previously_tracked;
     std::vector<int32_t> primaries;  // per named body, see Orbit::find_primaries
     std::vector<Orbit::Vec> named_poles;  // per named body, its pole or zero, see Orbit::body_orbit
-    std::unordered_map<uint32_t, double> body_radii;  // of the bodies with one in the Bodies section
+    // Of the bodies with one in the Bodies section, and of the named bodies with a mass, from it
+    std::unordered_map<uint32_t, double> body_radii;
     RLCaller primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
     std::optional<Orbit::BodyOrbit> selection_orbit{};
     uint64_t frame = 0;
@@ -244,6 +245,7 @@ private:
     float hover_radius() const;
     Disc::View disc_view(const Projection& projection) const;
     double exposure_gain() const;
+    void add_sized_body(uint32_t index, double radius_m);
     void update_discs();
     std::optional<uint32_t> transform_bodies();
     void update_sized_vertices();

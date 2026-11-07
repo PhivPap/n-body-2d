@@ -136,8 +136,9 @@ void main() {
     occlusion = log2_ratio_sq;
 #endif
     float depth = depth_cue * min(-0.5 * log2_ratio_sq, CUE_DEPTH_LOG2_MAX);
-    float size = (float(flags >> 1) - CUE_SIZE_NEUTRAL) / CUE_SIZE_STEPS_PER_OCTAVE;
-    float factor = depth + size != 0.0 ? exp2(depth + size) : 1.0;
+    int size_code = flags >> 1;  // 0: dark, a black hole
+    float size = (float(size_code) - CUE_SIZE_NEUTRAL) / CUE_SIZE_STEPS_PER_OCTAVE;
+    float factor = size_code == 0 ? 0.0 : depth + size != 0.0 ? exp2(depth + size) : 1.0;
 #ifdef DISC
     int disc = gl_VertexID / 6;  // two triangles a disc
     sphere = texelFetch(disc_data, ivec2(0, disc), 0);

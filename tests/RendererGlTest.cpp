@@ -316,7 +316,8 @@ struct DiscScene {
 
     // A sphere at camera coordinates `centre`, its body of `group` last in `bodies`
     void add(const Projection& projection, const Cue::Depth& depth, Projection::Vec centre,
-            double radius_m, uint8_t group = 0, bool highlight = false) {
+            double radius_m, uint8_t group = 0, bool highlight = false,
+            uint8_t size = Cue::SIZE_NEUTRAL) {
         const sf::Vector2<double> window_size(SIZE);
         const std::optional<Disc::Disc> disc =
                 Disc::make({.projection = projection, .body_diameter_px = 1.0},
@@ -325,16 +326,17 @@ struct DiscScene {
         const Projection::Vec w = projection.camera_to_window(centre);
         bodies.push_back({.pos = {static_cast<float>(w.x), static_cast<float>(w.y)},
                 .group = group, .highlight = highlight,
-                .depth = static_cast<uint16_t>(depth.code(centre, radius_m) | BodyVertex::DISC)});
+                .depth = static_cast<uint16_t>(depth.code(centre, radius_m) | BodyVertex::DISC),
+                .size = size});
         Disc::append(batch, *disc, vertices({bodies.back()})[0], projection, depth, window_size);
         discs.push_back(*disc);
     }
 };
 
 // Bodies at their real size: a disc's size, light and depths; its silhouette as Disc::hit() has it
-// off the axis; bodies behind it hidden, in front added; discs hiding each other; orthographic;
-// the selection's rim; trail segments and world trails behind it hidden, in front shown; its
-// sweep; its hue kept at the white point; the exposure following a dim one down
+// off the axis; bodies behind it hidden, in front added; a dark one's no light; discs hiding each
+// other; orthographic; the selection's rim; trail segments and world trails behind it hidden, in
+// front shown; its sweep; its hue kept at the white point; the exposure following a dim one down
 void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     using namespace Constants::Graphics;
     using Kind = Projection::Kind;
@@ -417,6 +419,15 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(near(pixel(renderer, 128, 96), {per_px, per_px, per_px}, 1e-5f)
             && near(pixel(renderer, 126, 94), sf::Vector3f(1.f, 1.f, 1.f) * (1.f + per_px), 1e-5f)
             && pixel(renderer, 30, 30) == sf::Vector3f(1.f, 1.f, 1.f));
+    // A dark disc, a black hole's (Cue::SIZE_DARK): no light, and what is behind it hidden all the
+    // same; a dark point no light either
+    DiscScene dark;
+    dark.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_DARK);
+    dark.bodies.push_back(point({128.5f, 96.5f}, 15.0));
+    dark.bodies.push_back({.pos = {30.5f, 30.5f}, .size = Cue::SIZE_DARK});
+    renderer.draw(window, vertices(dark.bodies), plain, no_lines, dark.batch);
+    CHECK(luminance_around(renderer, 128, 96, 14) == 0.f
+            && pixel(renderer, 30, 30) == sf::Vector3f());
 
     // A body drawn as a disc, or not at all with the eye inside it (BodyVertex::DISC), has no point
     Body eye_inside = point({128.5f, 96.5f}, 0.5);

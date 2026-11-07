@@ -10,6 +10,7 @@
 #include "Constants/Constants.hpp"
 #include "Logger/Logger.hpp"
 #include "Logger/Time.hpp"
+#include "Render/BodyRadius.hpp"
 #include "Render/BodyVertex.hpp"
 #include "Render/Colors.hpp"
 #include "Render/Cue.hpp"
@@ -291,18 +292,31 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
             named_poles[*rank] = *entry.data.pole;
         }
         if (entry.data.radius_m) {
-            const double radius = *entry.data.radius_m;
-            body_radii[index] = radius;
-            const float size_log2 = Cue::size_log2(radius, graphics_cfg.reference_radius_m);
-            sized_bodies.push_back({.index = index, .size_code = Cue::size_code(size_log2),
-                    .size_log2 = size_log2, .radius_m = radius});
-            BodyVertex::set_size(body_vertex_array[index], sized_bodies.back().size_code);
+            add_sized_body(index, *entry.data.radius_m);
+        }
+    }
+    // Named bodies without a radius get one from their masses (BodyRadius.hpp): black holes
+    // their horizons'
+    for (const uint32_t index : named_bodies.indices()) {
+        if (!body_radii.contains(index) && bodies.mass(index) > 0.0) {
+            add_sized_body(index, BodyRadius::from_mass_m(bodies.mass(index)));
         }
     }
     std::sort(sized_bodies.begin(), sized_bodies.end(),
             [](const Cue::SizedBody& a, const Cue::SizedBody& b) { return a.index < b.index; });
     sized_looks.assign(sized_bodies.size(), Disc::Look::POINT);
     update_tracked_bodies();
+}
+
+// A body drawn with a radius, (radius / R_ref)^2 as bright, or none at all if it is a black hole
+void Graphics::add_sized_body(uint32_t index, double radius_m) {
+    body_radii[index] = radius_m;
+    const float size_log2 = BodyRadius::black_hole(bodies.mass(index))
+                                    ? -std::numeric_limits<float>::infinity()
+                                    : Cue::size_log2(radius_m, graphics_cfg.reference_radius_m);
+    sized_bodies.push_back({.index = index, .size_code = Cue::size_code(size_log2),
+            .size_log2 = size_log2, .radius_m = radius_m});
+    BodyVertex::set_size(body_vertex_array[index], sized_bodies.back().size_code);
 }
 
 sf::RenderWindow& Graphics::get_window() {
