@@ -66,7 +66,8 @@ json valid_config() {
                 "reference_radius_m": 6.371e6,
                 "groups": {
                     "G1-d": {"color": "#c4d6ff", "brightness": 1.0},
-                    "star-0": {"color": "#7D6AA8", "brightness": 0.25}
+                    "star-0": {"color": "#7D6AA8", "brightness": 0.25, "radius_m": 2.5e4,
+                               "albedo": 0.05}
                 }
             }
         },
@@ -145,6 +146,9 @@ void test_valid(const fs::path& dir) {
     CHECK(styles.at("G1-d").brightness == 1.f);
     CHECK(styles.at("star-0").color == sf::Color(0x7d, 0x6a, 0xa8));
     CHECK(styles.at("star-0").brightness == 0.25f);
+    // A group's radius and albedo are optional
+    CHECK(!styles.at("G1-d").radius_m && !styles.at("G1-d").albedo);
+    CHECK(styles.at("star-0").radius_m == 2.5e4 && styles.at("star-0").albedo == 0.05);
     CHECK(parse(dir, with("/Graphics/render/groups", json::object()))
                     .graphics.group_styles.empty());
 
@@ -493,6 +497,16 @@ void test_invalid(const fs::path& dir) {
     }
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/brightness", -0.1)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/brightness", 16.1)));
+    // A group's radius above 0 and finite, its albedo within its range, both numbers
+    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", 0.0)));
+    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", -3.0)));
+    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", "big")));
+    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/albedo", -0.01)));
+    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/albedo", 2.01)));
+    CHECK(parse(dir, with("/Graphics/render/groups/G1-d/albedo", 0.0))
+                    .graphics.group_styles.at("G1-d").albedo == 0.0);
+    CHECK(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", 1e-3))
+                    .graphics.group_styles.at("G1-d").radius_m == 1e-3);
     CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", 10.5)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", -10.5)));
     // The cues: a reference radius above 0; the depth cue of configs generated before it was

@@ -111,6 +111,11 @@ public:
             std::string color_str;  // "#rrggbb"
             sf::Color color{};      // sRGB, parsed from color_str by validate()
             float brightness;       // 0: drawn as hidden
+            // Optional, for its bodies that the Bodies section gives no radius: the radius of
+            // each, a sphere of the cross-section it stands for (a ring particle's share of the
+            // area its ring covers), which its light goes by as a body's does, and its albedo
+            std::optional<double> radius_m{};
+            std::optional<double> albedo{};
         };
         // The starting view: the camera looks at `target_m` from `distance_m` away, from the
         // azimuth `yaw_deg` (from +x towards +y) and the elevation `pitch_deg`, z up

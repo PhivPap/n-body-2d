@@ -116,11 +116,17 @@ Config::Config(const fs::path& path, const RealismOverrides& realism) {
         const auto j_named_bodies = j_graphics.at("named_bodies");
         const auto j_render = j_graphics.at("render");
         std::map<std::string, Graphics::GroupStyle> group_styles;
-        // An object (it throws otherwise) of {"color": "#rrggbb", "brightness": number}
+        // An object (it throws otherwise) of {"color": "#rrggbb", "brightness": number}, with
+        // "radius_m" and "albedo" (numbers) if given
         for (const auto& [key, j_style] :
                 j_render.at("groups").get<std::map<std::string, json>>()) {
+            const auto number = [&j_style](const char* field) -> std::optional<double> {
+                return j_style.contains(field) ? std::optional(j_style.at(field).get<double>())
+                                               : std::nullopt;
+            };
             group_styles.emplace(key, Graphics::GroupStyle{.color_str = j_style.at("color"),
-                    .brightness = j_style.at("brightness")});
+                    .brightness = j_style.at("brightness"), .radius_m = number("radius_m"),
+                    .albedo = number("albedo")});
         }
         graphics = Graphics{.enabled = j_graphics.at("enabled"),
                 .resolution = {j_graphics.at("resolution").at(0),
@@ -1016,6 +1022,17 @@ bool Config::Graphics::validate() {
             ok = false;
             Log::error("Config::Graphics::render::groups `{}`: brightness {} not within allowed "
                     "range {}", key, style.brightness, GROUP_BRIGHTNESS_RANGE);
+        }
+        if (style.radius_m && !(*style.radius_m > 0.0 && std::isfinite(*style.radius_m))) {
+            ok = false;
+            Log::error("Config::Graphics::render::groups `{}`: radius_m {} must be > 0 and finite",
+                    key, *style.radius_m);
+        }
+        using Constants::Simulation::ALBEDO_MAX;
+        if (style.albedo && !(*style.albedo >= 0.0 && *style.albedo <= ALBEDO_MAX)) {
+            ok = false;
+            Log::error("Config::Graphics::render::groups `{}`: albedo {} must be >= 0 and <= {}",
+                    key, *style.albedo, ALBEDO_MAX);
         }
     }
     return ok;

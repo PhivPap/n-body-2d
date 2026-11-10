@@ -8,6 +8,7 @@
 #include "Constants/Constants.hpp"
 #include "Logger/Logger.hpp"
 #include "Render/Colors.hpp"
+#include "Render/Lighting.hpp"
 #include "StopWatch/StopWatch.hpp"
 
 
@@ -16,7 +17,8 @@ std::vector<sf::Glsl::Vec4> style_table(std::span<const RenderGroup> groups) {
     std::vector<sf::Glsl::Vec4> table(MAX_RENDER_GROUPS, sf::Glsl::Vec4(0.f, 0.f, 0.f, 0.f));
     for (size_t k = 0; k < std::min<size_t>(groups.size(), MAX_RENDER_GROUPS); k++) {
         const sf::Vector3f color = Colors::unit_luminance(Colors::to_linear(groups[k].color));
-        table[k] = {color.x, color.y, color.z, groups[k].visible ? groups[k].brightness : 0.f};
+        table[k] = {color.x, color.y, color.z,
+                groups[k].visible ? groups[k].brightness * groups[k].light : 0.f};
     }
     return table;
 }
@@ -65,7 +67,9 @@ RenderGroups::RenderGroups(const Bodies& bodies, const IdGroups& id_groups, cons
             group_of_id_group[g] = static_cast<uint32_t>(table.size());
             table.push_back({.name = std::string(id_groups.names[g]), .count = 0,
                     .color = style ? style->color : GROUP_PALETTE[row],
-                    .brightness = style ? style->brightness : 1.f, .in_legend = true});
+                    .brightness = style ? style->brightness : 1.f, .in_legend = true,
+                    .radius_m = style ? style->radius_m : std::nullopt,
+                    .albedo = style ? style->albedo : std::nullopt});
         }
         else {
             if (row == LEGEND_GROUPS_MAX) {
@@ -95,7 +99,8 @@ RenderGroups::RenderGroups(const Bodies& bodies, const IdGroups& id_groups, cons
             if (table.size() < MAX_RENDER_GROUPS) {
                 group_of_key[key] = static_cast<uint32_t>(table.size());
                 table.push_back({.name = name, .count = 0, .color = style.color,
-                        .brightness = style.brightness, .in_legend = false});
+                        .brightness = style.brightness, .in_legend = false,
+                        .radius_m = style.radius_m, .albedo = style.albedo});
             }
             else {
                 Log::warning("Style `{}` left out: there is room for {} render groups", name,
@@ -191,6 +196,15 @@ bool RenderGroups::show_all() {
     }
     update_visibility();
     return changed;
+}
+
+void RenderGroups::set_light(double reference_radius_m, bool lit) {
+    for (RenderGroup& group : table) {
+        const double size = group.radius_m ? *group.radius_m / reference_radius_m : 1.0;
+        const double reflected = lit && group.albedo ? *group.albedo / Lighting::DEFAULT_ALBEDO
+                                                     : 1.0;
+        group.light = static_cast<float>(size * size * reflected);
+    }
 }
 
 void RenderGroups::update_visibility() {

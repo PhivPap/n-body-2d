@@ -308,6 +308,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
             [](const Cue::SizedBody& a, const Cue::SizedBody& b) { return a.index < b.index; });
     sized_looks.assign(sized_bodies.size(), Disc::Look::POINT);
     classify_light(body_data);
+    update_groups();
     update_tracked_bodies();
 }
 
@@ -328,8 +329,15 @@ void Graphics::classify_light(std::span<const Config::IndexedBodyData> body_data
         sized_light.push_back(BodyRadius::black_hole(bodies.mass(index)) ? Light::DARK
                               : star                                     ? Light::GLOWS
                                                                          : Light::REFLECTS);
+        // Over its group's light, which every body of the group is drawn with
+        // (RenderGroups::set_light())
+        const std::optional<double> group_albedo =
+                render_groups.groups()[render_groups.of_body()[index]].albedo;
         const auto albedo = albedos.find(index);
-        sized_albedo.push_back(albedo != albedos.end() ? albedo->second : Lighting::DEFAULT_ALBEDO);
+        sized_albedo.push_back(
+                (albedo != albedos.end() ? albedo->second : Lighting::DEFAULT_ALBEDO)
+                * (group_albedo && *group_albedo > 0.0 ? Lighting::DEFAULT_ALBEDO / *group_albedo
+                                                       : 1.0));
         if (star) {
             star_ranks.push_back(k);
         }
@@ -370,12 +378,18 @@ void Graphics::add_unmetered_stars(HdrRenderer::Frame& frame) const {
     }
 }
 
-// A body drawn with a radius, (radius / R_ref)^2 as bright, or none at all if it is a black hole
+// A body drawn with a radius, (radius / R_ref)^2 as bright, or none at all if it is a black hole.
+// In a group with a radius, which gives every body of it that radius' light
+// (RenderGroups::set_light()), its own radius against the group's makes that.
 void Graphics::add_sized_body(uint32_t index, double radius_m) {
     body_radii[index] = radius_m;
-    const float size_log2 = BodyRadius::black_hole(bodies.mass(index))
-                                    ? -std::numeric_limits<float>::infinity()
-                                    : Cue::size_log2(radius_m, graphics_cfg.reference_radius_m);
+    const std::optional<double> group_radius_m =
+            render_groups.groups()[render_groups.of_body()[index]].radius_m;
+    const float size_log2 =
+            BodyRadius::black_hole(bodies.mass(index))
+                    ? -std::numeric_limits<float>::infinity()
+                    : Cue::size_log2(radius_m,
+                              group_radius_m.value_or(graphics_cfg.reference_radius_m));
     sized_bodies.push_back({.index = index, .size_code = Cue::size_code(size_log2),
             .size_log2 = size_log2, .radius_m = radius_m});
     BodyVertex::set_size(body_vertex_array[index], sized_bodies.back().size_code);
@@ -1110,7 +1124,10 @@ void Graphics::update_legend_panel() {
 }
 
 // After the legend's visibility changed: the shader's table, and the panel
+// The groups as the renderer draws them, with their bodies' light: their styles' radii, and
+// their albedos while stars light the scene
 void Graphics::update_groups() {
+    render_groups.set_light(graphics_cfg.reference_radius_m, lit());
     renderer.set_groups(render_groups.groups());
     update_legend_panel();
 }
@@ -1579,6 +1596,7 @@ void Graphics::toggle_lighting() {
             BodyVertex::set_size(body_vertex_array[i], Cue::SIZE_NEUTRAL);
         }
     }
+    update_groups();  // their albedos act while lit
     update_legend_panel();
     action_log.log(fmt::format("Light: {}{}", sunlit ? "Sunlit" : "Camera",
             star_ranks.empty() ? " (no star in this scenario)" : ""));

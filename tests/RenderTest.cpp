@@ -549,6 +549,45 @@ void test_visibility() {
     }));
 }
 
+// A group's radius and albedo scale its bodies' light: (radius / reference radius)^2, and while
+// stars light the scene its albedo over the default one, which a body without one reflects by;
+// times its brightness in the shader's table, nothing while hidden; groups without them, and the
+// default group, as they were
+void test_group_light() {
+    std::vector<std::string> ids = {"Sun"};
+    add_numbered(ids, "ring-", 300);
+    add_numbered(ids, "dust-", 200);
+    add_numbered(ids, "belt-", 100);
+    const Bodies bodies = make_bodies(ids);
+    Style ring = style(sf::Color::White, 0.5f);
+    ring.radius_m = 2.5e4;
+    ring.albedo = 0.6;
+    Style dust = style(sf::Color::Red);
+    dust.albedo = 0.03;
+    RenderGroups groups = make_groups(bodies, {{"ring", ring}, {"dust", dust}});
+    CHECK(groups.groups()[0].radius_m == 2.5e4 && groups.groups()[0].albedo == 0.6);
+    CHECK(!groups.groups()[1].radius_m && groups.groups()[1].albedo == 0.03);
+    CHECK(!groups.groups()[2].radius_m && !groups.groups()[2].albedo);
+    const auto light = [&groups](size_t group) { return style_table(groups.groups())[group].w; };
+    // Before set_light(): as styled
+    CHECK(light(0) == 0.5f && light(1) == 1.f && light(2) == 1.f && light(3) == 1.f);
+    // Glowing (no star, or the camera's light): the radius alone
+    groups.set_light(1e5, false);
+    CHECK_NEAR(light(0), 0.5 * 0.0625, 1e-7);
+    CHECK(light(1) == 1.f && light(2) == 1.f && light(3) == 1.f);
+    // Lit by stars: the albedo too
+    groups.set_light(1e5, true);
+    CHECK_NEAR(light(0), 0.5 * 0.0625 * 0.6 / Lighting::DEFAULT_ALBEDO, 1e-7);
+    CHECK_NEAR(light(1), 0.03 / Lighting::DEFAULT_ALBEDO, 1e-7);
+    CHECK(light(2) == 1.f && light(3) == 1.f);
+    // Another reference radius, and hidden
+    groups.set_light(2.5e4, false);
+    CHECK(light(0) == 0.5f);
+    groups.toggle(0);
+    CHECK(light(0) == 0.f);
+    CHECK(groups.groups()[0].light == 1.f);
+}
+
 void test_trail_segments() {
     std::array<uint8_t, 256> visible{};
     visible[0] = 1;  // group 1 hidden
@@ -1629,6 +1668,7 @@ int main() {
     test_other_group();
     test_group_capacity();
     test_visibility();
+    test_group_light();
     test_trail_segments();
     test_world_trails();
     test_world_trails_following();

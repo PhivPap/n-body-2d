@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -22,10 +23,16 @@ struct RenderGroup {
     float brightness;
     bool visible = true;
     bool in_legend;
+    // Its style's (Config::Graphics::GroupStyle): the radius and the albedo of each of its bodies
+    // that has none of its own, and what those give of a reference body's light (set_light())
+    std::optional<double> radius_m{};
+    std::optional<double> albedo{};
+    float light = 1.f;
 };
 
 // The deposit shader's table: per group, its colour in linear RGB at unit luminance and its
-// brightness (0 while hidden), padded with zeros (hidden) to MAX_RENDER_GROUPS
+// brightness times its bodies' light (0 while hidden), padded with zeros (hidden) to
+// MAX_RENDER_GROUPS
 std::vector<sf::Glsl::Vec4> style_table(std::span<const RenderGroup> groups);
 
 // Every body's render group. The legend's rows are the populations (IdGroups), largest first: the
@@ -50,6 +57,12 @@ public:
     bool toggle(uint32_t row);
     bool solo(uint32_t row);
     bool show_all();
+    // The groups' light: of a group with a radius, (radius / reference radius)^2, as a body's
+    // size factor is (Cue.hpp), and where stars light the scene (`lit`), of one with an albedo,
+    // that over the default one, which every body without one of its own reflects by
+    // (Lighting.hpp). A body with a radius of its own in such a group is drawn by its own
+    // (Graphics::add_sized_body()).
+    void set_light(double reference_radius_m, bool lit);
 
 private:
     std::vector<uint8_t> group_of_body;
