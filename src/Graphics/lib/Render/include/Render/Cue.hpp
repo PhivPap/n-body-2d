@@ -11,11 +11,12 @@
 
 
 // The depth and size cues: a body's light is scaled by its cue factor
-// C = (d_t / max(d, d_min))^k (R / R_ref)^2, d_t the camera's distance from its target and d the
-// body's from the eye, d_min CUE_MIN_DISTANCE_FRACTION of d_t or the body's radius, k
+// C = (d_t / max(d, d_min))^k (R / R_ref)^2, d_t the distance the frame's light is relative to
+// (the camera's from its target, bounded: light_distance()) and d the body's from the
+// eye, d_min CUE_MIN_DISTANCE_FRACTION of d_t (the near plane's distance) or the body's radius, k
 // CUE_DEPTH_EXPONENT in perspective (light falls with the square of the distance; 0 in
 // orthographic, which has no eye), and for a body with a radius R the size factor against the
-// reference radius R_ref. The light is relative to the camera's target: (d_ref / d_t)^k more
+// reference radius R_ref. The light is relative to d_t: (d_ref / d_t)^k more
 // makes it absolute, d_ref the configured starting distance, so that a body's light depends on
 // its distance from the eye alone (HdrRenderer::Frame::exposure_gain). Its vertex holds the codes
 // of its squared distance ratio (d / d_t)^2 (depth_code(), floored at its radius) and of the size
@@ -120,6 +121,17 @@ inline Depth orthographic_depth(double target_distance_m, double front_m) {
 inline uint16_t Depth::code(const Projection::Vec& camera, double floor_m) const {
     return depth_code(orthographic ? behind_sq(camera.z)
                                    : ratio_sq(std::max(camera.dot(camera), floor_m * floor_m)));
+}
+
+// d_t, the distance a frame's light is relative to: the camera's from its target, which keeps what
+// is near the target in the shaders' single precision, within LIGHT_DISTANCE_FACTOR_MAX times
+// the configured starting distance d_ref either way, which keeps the light of everything else in
+// it and the gain (d_ref / d_t)^2 a float: the camera's distance spans 63 orders of magnitude,
+// and in flight it is whatever the speed is set to, near or far from what is in view
+inline double light_distance(double camera_distance_m, double start_distance_m) {
+    using Constants::Graphics::LIGHT_DISTANCE_FACTOR_MAX;
+    return std::clamp(camera_distance_m, start_distance_m / LIGHT_DISTANCE_FACTOR_MAX,
+            start_distance_m * LIGHT_DISTANCE_FACTOR_MAX);
 }
 
 // A body with a radius: its size factor's log2 and code (a black hole's -infinity and SIZE_DARK),

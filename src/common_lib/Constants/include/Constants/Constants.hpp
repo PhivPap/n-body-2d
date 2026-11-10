@@ -184,24 +184,32 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // is logarithmic over 6 stops at least in scenes of faint light (reflected light is ~1e-9 of a
 // star's; the scenarios' starting views that had 6 stops or more keep their looks), and the auto
 // white point is the AUTO_WHITE_QUANTILE of the brightest pixels of the
-// non-empty EXPOSURE_BLOCK_PX square blocks, at least AUTO_WHITE_MIN bodies per pixel. It comes
-// from a histogram of EXPOSURE_HISTOGRAM_BINS bins, EXPOSURE_BINS_PER_OCTAVE per octave, starting
-// at 2^EXPOSURE_LOG2_MIN (to 2^40: the cues make bodies millions of times brighter), and the shown
-// white point follows it over EXPOSURE_ADAPT_TIME. With discs, which it follows down, it starts at
-// 2^DISC_EXPOSURE_LOG2_MIN (a disc of the smallest size factor, 2^-32, filling the view at the
-// narrowest field of view in the highest window: its light per pixel), with as many bins more;
-// without them, the bins below would cost GPU-bound frames 2.5%.
+// non-empty EXPOSURE_BLOCK_PX square blocks, at least AUTO_WHITE_MIN bodies per pixel (in absolute
+// terms; AUTO_WHITE_SMALLEST where nothing floors it: with discs or reflected light, which it
+// follows down). It comes from a histogram of EXPOSURE_HISTOGRAM_BINS bins,
+// EXPOSURE_BINS_PER_OCTAVE per octave, centred on the last white point, so that it follows the
+// light however bright or faint it gets (the cues make bodies millions of times brighter, a disc
+// near the eye spreads its light thinly, reflected light is ~1e-9 of a star's): bins from a
+// fixed level left the white point at their ends once the light was beyond them, 2^8 times
+// fainter than a body at the camera's target. The shown white point follows it over
+// EXPOSURE_ADAPT_TIME; where it jumps to it (the first frame, a resize) it is measured
+// EXPOSURE_SNAP_PASSES times, each centred on the last, half the bins' range further at most.
 constexpr float TONE_SOFTENING = 2.f;
 constexpr float TONE_SOFTENING_SHARE = 1.f / 64.f;
 constexpr float HIGHLIGHT_DESATURATION = 0.25f;  // top share of the display range blended to white
 // Depth and size cues: a body's light is scaled by (d_t / max(d, d_min))^k (R / R_ref)^2, d_t the
-// camera's distance from its target, d the body's from the eye, d_min CUE_MIN_DISTANCE_FRACTION
+// distance the frame's light is relative to (the camera's from its target, within
+// LIGHT_DISTANCE_FACTOR_MAX times the configured one either way, which keeps the shaders' single
+// precision in range at any zoom), d the body's from the eye, d_min CUE_MIN_DISTANCE_FRACTION
 // of d_t or its radius, k CUE_DEPTH_EXPONENT in perspective (light falls with the square of the
 // distance) and 0 in orthographic (no eye), R the radius of a body that has one and R_ref the
-// reference radius. The shaders take (max(d, d_min) / d_t)^2 as a bfloat16 and the size factor's
-// log2 in CUE_SIZE_STEPS_PER_OCTAVE steps (7 bits).
+// reference radius. d_min is the near plane's distance: no body in view is nearer, so that a
+// body's light depends on its distance from the eye alone (at 1e-2 of d_t, bodies nearer than
+// that dimmed as the camera's distance grew). The shaders take (max(d, d_min) / d_t)^2 as a
+// bfloat16 and the size factor's log2 in CUE_SIZE_STEPS_PER_OCTAVE steps (7 bits).
 constexpr float CUE_DEPTH_EXPONENT = 2.f;
-constexpr double CUE_MIN_DISTANCE_FRACTION = 0.01;
+constexpr double CUE_MIN_DISTANCE_FRACTION = CAMERA_NEAR_FRACTION;
+constexpr double LIGHT_DISTANCE_FACTOR_MAX = 1e6;
 constexpr float CUE_SIZE_STEPS_PER_OCTAVE = 2.f;
 // Bodies with a radius wider on screen than their splats are drawn at their real size, at most
 // DISCS_MAX of them (the others stay points); a selected one shows a rim DISC_SELECT_RIM_PX wide
@@ -209,14 +217,11 @@ constexpr uint32_t DISCS_MAX = 1024;
 constexpr float DISC_SELECT_RIM_PX = 2.f;
 constexpr float AUTO_WHITE_QUANTILE = 0.999f;
 constexpr float AUTO_WHITE_MIN = 1.f;
+constexpr float AUTO_WHITE_SMALLEST = 1e-30f;
 constexpr uint32_t EXPOSURE_BLOCK_PX = 8;
 constexpr uint32_t EXPOSURE_HISTOGRAM_BINS = 192;
 constexpr float EXPOSURE_BINS_PER_OCTAVE = 4.f;
-constexpr float EXPOSURE_LOG2_MIN = -8.f;
-constexpr float DISC_EXPOSURE_LOG2_MIN = -72.f;
-constexpr auto DISC_EXPOSURE_HISTOGRAM_BINS = EXPOSURE_HISTOGRAM_BINS
-        + static_cast<uint32_t>(
-                (EXPOSURE_LOG2_MIN - DISC_EXPOSURE_LOG2_MIN) * EXPOSURE_BINS_PER_OCTAVE);
+constexpr int EXPOSURE_SNAP_PASSES = 8;
 constexpr auto EXPOSURE_ADAPT_TIME = std::chrono::milliseconds(400);
 constexpr double EXPOSURE_EV_STEP = 0.5;
 // The stretch lifts faint light STRETCH_FACTOR times a step (the tone curve's softening divided
@@ -339,7 +344,8 @@ static_assert(ORBIT_OPEN_DISTANCE_FACTOR > 1 && ORBIT_OPEN_PERIAPSIS_FACTOR > 1)
 static_assert(EXPOSURE_EV_RANGE.first < 0 && EXPOSURE_EV_RANGE.second > 0);
 static_assert(GROUP_BRIGHTNESS_RANGE.first == 0 && GROUP_BRIGHTNESS_RANGE.second > 0);
 static_assert(TONE_SOFTENING > 0 && TONE_SOFTENING_SHARE > 0 && TONE_SOFTENING_SHARE < 1);
-static_assert(AUTO_WHITE_MIN > 0);
+static_assert(AUTO_WHITE_MIN > 0 && AUTO_WHITE_SMALLEST > 0 && AUTO_WHITE_SMALLEST < AUTO_WHITE_MIN);
+static_assert(LIGHT_DISTANCE_FACTOR_MAX >= 1);
 static_assert(CUE_DEPTH_EXPONENT > 0);
 // Nearer than the near plane, bodies aren't drawn
 static_assert(CUE_MIN_DISTANCE_FRACTION >= CAMERA_NEAR_FRACTION && CUE_MIN_DISTANCE_FRACTION < 1);
@@ -350,14 +356,15 @@ static_assert(DISCS_MAX >= 1 && DISCS_MAX <= 1024 && DISC_SELECT_RIM_PX > 0);
 static_assert(BODY_DIAMETER_PIXELS_RANGE.second + 3 <= 255);
 static_assert(HIGHLIGHT_DESATURATION > 0 && HIGHLIGHT_DESATURATION <= 1);
 static_assert(AUTO_WHITE_QUANTILE > 0 && AUTO_WHITE_QUANTILE < 1);
-// The white point's shader reads the bins eight at a time; whole bins below
+// The white point's shader reads the bins eight at a time. The bins span whole octaves, half
+// of them either side of the last white point's octave, so that their edges stay where they are
+// as it moves.
 static_assert(EXPOSURE_BLOCK_PX >= 1 && EXPOSURE_HISTOGRAM_BINS >= 8
-              && EXPOSURE_HISTOGRAM_BINS % 8 == 0 && DISC_EXPOSURE_HISTOGRAM_BINS % 8 == 0);
-static_assert(DISC_EXPOSURE_LOG2_MIN <= EXPOSURE_LOG2_MIN
-              && (EXPOSURE_LOG2_MIN - DISC_EXPOSURE_LOG2_MIN) * EXPOSURE_BINS_PER_OCTAVE
-                         == static_cast<float>(DISC_EXPOSURE_HISTOGRAM_BINS
-                                               - EXPOSURE_HISTOGRAM_BINS));
-static_assert(EXPOSURE_BINS_PER_OCTAVE > 0 && EXPOSURE_EV_STEP > 0);
+              && EXPOSURE_HISTOGRAM_BINS % 8 == 0);
+static_assert(EXPOSURE_BINS_PER_OCTAVE > 0 && EXPOSURE_EV_STEP > 0
+              && EXPOSURE_BINS_PER_OCTAVE == static_cast<int>(EXPOSURE_BINS_PER_OCTAVE)
+              && EXPOSURE_HISTOGRAM_BINS % (2 * static_cast<int>(EXPOSURE_BINS_PER_OCTAVE)) == 0);
+static_assert(EXPOSURE_SNAP_PASSES >= 1);
 static_assert(STRETCH_STEPS_RANGE.first <= 0 && STRETCH_STEPS_RANGE.second >= 0);
 static_assert(STRETCH_FACTOR > 1);
 static_assert(SEGMENT_MIN_PX > 0 && SEGMENT_MIN_PX < SEGMENT_MAX_PX);

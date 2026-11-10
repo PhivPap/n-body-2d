@@ -207,10 +207,32 @@ void test_cue() {
             && Cue::log2_factor(Cue::depth_code(0.25f), Cue::size_code(-2.f), 0.f) == -2.f);
     const float floor_log2 = -static_cast<float>(std::log2(CUE_MIN_DISTANCE_FRACTION));
     CHECK(Cue::depth_log2_max() == floor_log2
-            && Cue::depth_cue_log2(Cue::depth_code(1e-6f), 2.f) == 2.f * floor_log2
+            && Cue::depth_cue_log2(Cue::depth_code(1e-9f), 2.f) == 2.f * floor_log2
             && Cue::depth_cue_log2(Cue::depth_code(0.f), 0.5f) == 0.5f * floor_log2
             && Cue::depth_cue_log2(Cue::depth_code(1.f / 64.f), 1.f) == 3.f
-            && Cue::depth_cue_log2(Cue::depth_code(1e-6f), 0.f) == 0.f);
+            && Cue::depth_cue_log2(Cue::depth_code(1e-9f), 0.f) == 0.f);
+    // The floor is the near plane's distance: a body in view is at its own distance's light,
+    // whatever the camera's distance (a hundredth of it away: 2^13.3 times a body's at d_t)
+    CHECK(CUE_MIN_DISTANCE_FRACTION == CAMERA_NEAR_FRACTION);
+    CHECK_NEAR(Cue::depth_cue_log2(Cue::depth_code(1e-4f), 2.f), std::log2(1e4), 0.01);
+
+    // The distance the light is relative to: the camera's, within LIGHT_DISTANCE_FACTOR_MAX of
+    // the starting one either way, so that the gain stays a float over the camera's whole range
+    CHECK(Cue::light_distance(3e11, 1.6e12) == 3e11 && Cue::light_distance(1.6e12, 1.6e12) == 1.6e12
+            && Cue::light_distance(1.6e12 * LIGHT_DISTANCE_FACTOR_MAX, 1.6e12)
+                       == 1.6e12 * LIGHT_DISTANCE_FACTOR_MAX);
+    CHECK(Cue::light_distance(CAMERA_DISTANCE_RANGE.first, 1.6e12)
+            == 1.6e12 / LIGHT_DISTANCE_FACTOR_MAX);
+    CHECK(Cue::light_distance(CAMERA_DISTANCE_RANGE.second, 1.6e12)
+            == 1.6e12 * LIGHT_DISTANCE_FACTOR_MAX);
+    for (const double start_m : {CAMERA_DISTANCE_RANGE.first, 1.6e12, CAMERA_DISTANCE_RANGE.second}) {
+        for (const double distance_m : {CAMERA_DISTANCE_RANGE.first, CAMERA_DISTANCE_RANGE.second}) {
+            const double ratio = start_m / Cue::light_distance(distance_m, start_m);
+            const auto gain = static_cast<float>(ratio * ratio);
+            CHECK(std::isnormal(gain) && std::isnormal(AUTO_WHITE_MIN / gain)
+                    && std::isnormal(TONE_SOFTENING / gain / 256.f));
+        }
+    }
 }
 
 // A view from the origin down +z, x right and y down, its axis at (400, 300) of an 800 x 600
@@ -1321,13 +1343,23 @@ void test_world_trails_following() {
 
 void test_white_from_histogram() {
     using namespace Constants::Graphics;
-    const auto white = [](const std::vector<float>& histogram,
+    // The bins centred on a white point: from half their octaves below its octave, whole
+    // octaves, so the same for every white point of an octave and an octave on for the next
+    const float half_octaves = EXPOSURE_HISTOGRAM_BINS / EXPOSURE_BINS_PER_OCTAVE / 2.f;
+    CHECK(ToneMath::histogram_log2_min(1.f) == -half_octaves
+            && ToneMath::histogram_log2_min(1.99f) == -half_octaves
+            && ToneMath::histogram_log2_min(2.f) == 1.f - half_octaves
+            && ToneMath::histogram_log2_min(0.99f) == -1.f - half_octaves
+            && ToneMath::histogram_log2_min(std::exp2(-80.3f)) == -81.f - half_octaves
+            && ToneMath::histogram_log2_min(AUTO_WHITE_SMALLEST) == -100.f - half_octaves);
+    const float log2_min = ToneMath::histogram_log2_min(1.f);
+    const auto white = [&](const std::vector<float>& histogram,
                                float quantile = AUTO_WHITE_QUANTILE, float min_white = 0.f) {
-        return ToneMath::white_from_histogram(histogram, quantile, min_white, EXPOSURE_LOG2_MIN,
+        return ToneMath::white_from_histogram(histogram, quantile, min_white, log2_min,
                 EXPOSURE_BINS_PER_OCTAVE);
     };
-    const auto bin_value = [](float bin) {  // where a bin, or a point in it, starts
-        return std::exp2(EXPOSURE_LOG2_MIN + bin / EXPOSURE_BINS_PER_OCTAVE);
+    const auto bin_value = [&](float bin) {  // where a bin, or a point in it, starts
+        return std::exp2(log2_min + bin / EXPOSURE_BINS_PER_OCTAVE);
     };
     std::vector<float> histogram(EXPOSURE_HISTOGRAM_BINS, 0.f);
     CHECK(!white(histogram));

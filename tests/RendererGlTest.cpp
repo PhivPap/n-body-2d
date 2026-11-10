@@ -613,10 +613,9 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     bloomed.bloom = true;
     const sf::Color corner = shoot(bloomed).getPixel({10, 10});
     CHECK(corner.r == 0 && corner.g == 0 && corner.b == 0);
-    // A dim disc alone sets the white point below AUTO_WHITE_MIN, and below the histogram's bottom
-    // without discs, 2^EXPOSURE_LOG2_MIN (within its bin, up to its upper edge), where a dim body
-    // doesn't
-    CHECK(per_px < std::exp2(EXPOSURE_LOG2_MIN));
+    // A dim disc alone sets the white point far below AUTO_WHITE_MIN (within its bin, up to its
+    // upper edge), where a dim body doesn't
+    CHECK(per_px < AUTO_WHITE_MIN / 256.f);
     renderer.set_groups(std::vector{group(sf::Color::White), group(sf::Color::White, 0.25f)});
     renderer.resize(SIZE);  // the exposure snaps to it
     DiscScene dim;
@@ -1127,6 +1126,70 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices({{.pos = {50.5f, 50.5f}, .size = Cue::size_code(-6.f)}}),
             zoomed);
     CHECK(octaves(renderer.read_white_point(), AUTO_WHITE_MIN / 4.f) < 1e-3f);
+    // Zoomed in 2^15 times, the gain 2^30: bodies that far beyond the target give 2^-30 of a
+    // body's light at it, far below what the bins held when they started at a fixed level, and
+    // the white point is still theirs, 8 bodies' in absolute terms; from a snap, and carried
+    // over from the same light at the gain 1
+    const std::vector<Body> far_stack(8, Body{.pos = {50.5f, 50.5f}, .size = Cue::size_code(-30.f)});
+    HdrRenderer::Frame far_in = frame();
+    far_in.exposure_gain = std::exp2(30.0);
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(far_stack), far_in);
+    CHECK(octaves(renderer.read_white_point(), 8.f * std::exp2(-30.f))
+            <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(stack(50, 50, 8)), frame());
+    const float at_start = renderer.read_white_point();
+    far_in.frame_time_s = 1e-9;  // no following
+    renderer.draw(window, vertices(far_stack), far_in);
+    CHECK(octaves(renderer.read_white_point(), at_start * std::exp2(-30.f)) < 1e-3f);
+    far_in.frame_time_s = 10.0;  // followed at once
+    renderer.draw(window, vertices(far_stack), far_in);
+    CHECK(octaves(renderer.read_white_point(), 8.f * std::exp2(-30.f))
+            <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // The bins move with the gain: measured in the very frame it changes, the light is still in
+    // them (4 bodies, where the last white point's bins, left where they were, start 2^7 above)
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(stack(50, 50, 8)), frame());
+    const std::vector<Body> fewer(4, Body{.pos = {50.5f, 50.5f}, .size = Cue::size_code(-30.f)});
+    renderer.draw(window, vertices(fewer), far_in);
+    CHECK(octaves(renderer.read_white_point(), 4.f * std::exp2(-30.f))
+            <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+
+    // Light that jumps beyond the bins without a snap: the white point goes to their end, half
+    // their range a frame, the next frame's bins with it, and is there within a few frames.
+    // Down 30 octaves (a lit scene's star no longer metered: frame 2), then up 50 (frame 3).
+    const float half_octaves = EXPOSURE_HISTOGRAM_BINS / EXPOSURE_BINS_PER_OCTAVE / 2.f;
+    HdrRenderer::Frame at_once = frame();
+    at_once.frame_time_s = 10.0;
+    HdrRenderer::Frame lit = unmetered;
+    lit.frame_time_s = 10.0;
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(lit_scene), at_once);
+    CHECK(octaves(renderer.read_white_point(), std::exp2(10.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    renderer.draw(window, vertices(lit_scene), lit);
+    const float first_down = std::log2(renderer.read_white_point());
+    CHECK(first_down >= 10.f - half_octaves && first_down <= 10.f - half_octaves + 0.25f);
+    renderer.draw(window, vertices(lit_scene), lit);
+    CHECK(octaves(renderer.read_white_point(), std::exp2(-20.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    const std::vector<Body> bright_body{{.pos = {150.5f, 100.5f}, .size = Cue::size_code(30.f)}};
+    renderer.draw(window, vertices(bright_body), lit);
+    const float first_up = std::log2(renderer.read_white_point());
+    CHECK(first_up > 0.f && first_up <= -20.f + half_octaves + 0.01f);
+    renderer.draw(window, vertices(bright_body), lit);
+    renderer.draw(window, vertices(bright_body), lit);
+    CHECK(octaves(renderer.read_white_point(), std::exp2(30.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // And from a snap, there in one frame from anywhere: 2^30 from 2^-20, and back
+    renderer.draw(window, vertices(lit_scene), lit);
+    renderer.draw(window, vertices(lit_scene), lit);
+    renderer.draw(window, vertices(lit_scene), lit);
+    CHECK(octaves(renderer.read_white_point(), std::exp2(-20.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(bright_body), frame());
+    CHECK(octaves(renderer.read_white_point(), std::exp2(30.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(lit_scene), unmetered);
+    CHECK(octaves(renderer.read_white_point(), std::exp2(-20.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
 }
 
 void test_tonemap(HdrRenderer& renderer, sf::RenderTexture& window) {

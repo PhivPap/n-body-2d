@@ -598,13 +598,25 @@ void main() {
     gl_FragColor = vec4(m, 0.0, 0.0, 0.0);
 }
 )glsl";
-// One point per block, added into the bin of its maximum's log2, of `bins` from 2^log2_min, at the
-// start of the target, HISTOGRAM_WIDTH bins wide
+// Where the histogram's bins start, for its shader and the white point's alike: where the last
+// white point centred them (ToneMath::histogram_log2_min(), which it wrote with itself), shifted
+// into this frame's light, or `start_log2` before there was one
+constexpr std::string_view histogram_window = R"glsl(
+uniform sampler2D previous;   // 1x1: the last white point, and the log2 its bins start at
+uniform float shift;          // log2 of the gain's change since (HdrRenderer::Frame::exposure_gain)
+uniform float start_log2;
+
+float histogram_log2_min() {
+    vec2 last = texelFetch(previous, ivec2(0, 0), 0).rg;
+    return last.r > 0.0 ? last.g + shift : start_log2;
+}
+)glsl";
+// One point per block, added into the bin of its maximum's log2, of HISTOGRAM_BINS from
+// 2^histogram_log2_min(): light beyond them counts in the first or the last, which the white point
+// then moves towards
 constexpr std::string_view histogram_vertex_shader = R"glsl(
 uniform sampler2D blocks;
 uniform ivec2 blocks_size;
-uniform float log2_min;
-uniform int bins;
 
 void main() {
     ivec2 p = ivec2(gl_VertexID % blocks_size.x, gl_VertexID / blocks_size.x);
@@ -614,8 +626,9 @@ void main() {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
     }
-    float bin = clamp(floor((log2(m) - log2_min) * BINS_PER_OCTAVE), 0.0, float(bins - 1));
-    gl_Position = vec4((bin + 0.5) / float(HISTOGRAM_WIDTH) * 2.0 - 1.0, 0.0, 0.0, 1.0);
+    float bin = clamp(floor((log2(m) - histogram_log2_min()) * BINS_PER_OCTAVE), 0.0,
+            float(HISTOGRAM_BINS - 1));
+    gl_Position = vec4((bin + 0.5) / float(HISTOGRAM_BINS) * 2.0 - 1.0, 0.0, 0.0, 1.0);
 }
 )glsl";
 constexpr std::string_view histogram_fragment_shader = R"glsl(
@@ -623,13 +636,11 @@ void main() {
     gl_FragColor = vec4(1.0, 0.0, 0.0, 0.0);
 }
 )glsl";
-// The auto white point, into a 1x1 target, followed in log space. A single fragment reads every
-// bin, eight at a time and then four, so that their fetches overlap.
+// The auto white point, into a 1x1 target, followed in log space, with the log2 that the next
+// histogram's bins start at, centred on it. A single fragment reads every bin, eight at a time and
+// then four, so that their fetches overlap.
 constexpr std::string_view white_fragment_shader = R"glsl(
 uniform sampler2D histogram;
-uniform float log2_min;       // the histogram's
-uniform int bins;
-uniform sampler2D previous;   // 1x1
 uniform float quantile;
 uniform float min_white;      // bodies/px
 uniform float adapt;          // 1 - exp(-frame time / adapt time)
@@ -643,7 +654,8 @@ float bin(int i) {
 
 // Whether the white point is in bin i, of `count` blocks, searching from the top: the value with
 // `target` blocks above it, interpolated in the bin in log2; else the blocks above take its count
-bool white_in(int i, float count, float target, inout float above, inout float white) {
+bool white_in(int i, float count, float target, float log2_min, inout float above,
+        inout float white) {
     if (count > 0.0 && above + count > target) {
         white = exp2(log2_min + (float(i) + 1.0 - (target - above) / count) / BINS_PER_OCTAVE);
         return true;
@@ -652,33 +664,39 @@ bool white_in(int i, float count, float target, inout float above, inout float w
     return false;
 }
 
+// The white point of the histogram: the value with (1 - quantile) of the blocks above it,
+// interpolated in its bin in log2
+float measured(float total) {
+    float log2_min = histogram_log2_min();
+    float target = (1.0 - quantile) * total;
+    float above = 0.0;
+    float white = min_white;
+    for (int i = HISTOGRAM_BINS - 4; i >= 0; i -= 4) {
+        vec4 counts = vec4(bin(i), bin(i + 1), bin(i + 2), bin(i + 3));
+        if (white_in(i + 3, counts.w, target, log2_min, above, white)
+                || white_in(i + 2, counts.z, target, log2_min, above, white)
+                || white_in(i + 1, counts.y, target, log2_min, above, white)
+                || white_in(i, counts.x, target, log2_min, above, white)) {
+            break;
+        }
+    }
+    return max(white, min_white);
+}
+
 void main() {
     float total = 0.0;
-    for (int i = 0; i < bins; i += 8) {
+    for (int i = 0; i < HISTOGRAM_BINS; i += 8) {
         total += bin(i) + bin(i + 1) + bin(i + 2) + bin(i + 3) + bin(i + 4) + bin(i + 5)
                  + bin(i + 6) + bin(i + 7);
     }
     float old = texelFetch(previous, ivec2(0, 0), 0).r * rescale;
-    if (total == 0.0) {  // nothing visible: keep the white point
-        gl_FragColor = vec4(old > 0.0 ? old : min_white, 0.0, 0.0, 0.0);
-        return;
+    float w = old > 0.0 ? old : min_white;  // nothing visible: the white point stays
+    if (total > 0.0) {
+        float white = measured(total);
+        w = snap || !(old > 0.0) ? white : exp2(mix(log2(old), log2(white), adapt));
     }
-    // The value with (1 - quantile) of the blocks above it, interpolated in its bin in log2
-    float target = (1.0 - quantile) * total;
-    float above = 0.0;
-    float white = min_white;
-    for (int i = bins - 4; i >= 0; i -= 4) {
-        vec4 counts = vec4(bin(i), bin(i + 1), bin(i + 2), bin(i + 3));
-        if (white_in(i + 3, counts.w, target, above, white)
-                || white_in(i + 2, counts.z, target, above, white)
-                || white_in(i + 1, counts.y, target, above, white)
-                || white_in(i, counts.x, target, above, white)) {
-            break;
-        }
-    }
-    white = max(white, min_white);
-    float w = snap || !(old > 0.0) ? white : exp2(mix(log2(old), log2(white), adapt));
-    gl_FragColor = vec4(w, 0.0, 0.0, 0.0);
+    gl_FragColor = vec4(w, floor(log2(w)) - float(HISTOGRAM_BINS) / BINS_PER_OCTAVE / 2.0, 0.0,
+            0.0);
 }
 )glsl";
 // The image onto the window: an asinh stretch to the white point, the pixel's hue at full
@@ -876,7 +894,7 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define MAX_RAMP_STOPS {}\n"
                        "#define DENSITY_STOPS {}\n"
                        "#define BLOCK {}\n"
-                       "#define HISTOGRAM_WIDTH {}\n"
+                       "#define HISTOGRAM_BINS {}\n"
                        "#define BINS_PER_OCTAVE {:.6f}\n"
                        "#define SELECT_COVERAGE_GAIN {:.6f}\n"
                        "#define TRAIL_TAKEOVER_MIN {:.6f}\n"
@@ -889,7 +907,7 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define UNMETERED_MAX {}\n"
                        "#define PI 3.14159265\n",
                    defines, MAX_RENDER_GROUPS, MAX_RAMP_STOPS, std::size(DENSITY_STOPS),
-                   EXPOSURE_BLOCK_PX, DISC_EXPOSURE_HISTOGRAM_BINS, EXPOSURE_BINS_PER_OCTAVE,
+                   EXPOSURE_BLOCK_PX, EXPOSURE_HISTOGRAM_BINS, EXPOSURE_BINS_PER_OCTAVE,
                    SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN, TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
                    CUE_SIZE_STEPS_PER_OCTAVE,
                    Cue::depth_log2_max(), DISC_SELECT_RIM_PX, Lighting::LIGHTS_MAX,
@@ -1089,9 +1107,13 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
             || !unmetered_reduce_shader.loadFromMemory(
                     shader_source(reduce_fragment_shader, "#define UNMETERED\n"),
                     sf::Shader::Type::Fragment)
-            || !histogram_shader.loadFromMemory(shader_source(histogram_vertex_shader),
+            || !histogram_shader.loadFromMemory(
+                    shader_source(std::string(histogram_window)
+                                  + std::string(histogram_vertex_shader)),
                     shader_source(histogram_fragment_shader))
-            || !white_shader.loadFromMemory(shader_source(white_fragment_shader),
+            || !white_shader.loadFromMemory(
+                    shader_source(std::string(histogram_window)
+                                  + std::string(white_fragment_shader)),
                     sf::Shader::Type::Fragment)
             || !tonemap_shaders[0].loadFromMemory(shader_source(tonemap_fragment_shader),
                     sf::Shader::Type::Fragment)
@@ -1111,7 +1133,7 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
                     sf::Shader::Type::Fragment)) {
         throw std::runtime_error("Failed to load the renderer's shaders");
     }
-    resize_float_target(histogram, {DISC_EXPOSURE_HISTOGRAM_BINS, 1});
+    resize_float_target(histogram, {EXPOSURE_HISTOGRAM_BINS, 1});
     for (sf::RenderTexture& target : exposure) {
         resize_float_target(target, {1, 1});
     }
@@ -1157,11 +1179,9 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     histogram_shader.setUniform("blocks", blocks.getTexture());
     white_shader.setUniform("histogram", histogram.getTexture());
     white_shader.setUniform("quantile", AUTO_WHITE_QUANTILE);
-    white_shader.setUniform("min_white", AUTO_WHITE_MIN);
     white_shader.setUniform("rescale", 1.f);
     for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
-        shader->setUniform("log2_min", EXPOSURE_LOG2_MIN);
-        shader->setUniform("bins", static_cast<int>(EXPOSURE_HISTOGRAM_BINS));
+        shader->setUniform("shift", 0.f);
     }
     std::vector<sf::Glsl::Vec3> density_stops;
     for (const sf::Color color : DENSITY_STOPS) {
@@ -1503,36 +1523,39 @@ void HdrRenderer::draw_trails(const Frame& frame, float ev_scale) {
 
 // The auto white point of this frame's light, all on the GPU: block maxima, their histogram, then
 // the white point, followed from the previous one, which is kept in absolute terms (rescaled by
-// the gain's change: zooming alone doesn't move it). It is AUTO_WHITE_MIN in absolute terms at
-// least, so that a faint body alone isn't stretched to white, but with discs, or in a scene lit
-// by stars (Frame::reflected), only the bottom of the histogram, which reaches further down then:
-// a disc near the eye spreads its light thinly over the window, reflected light is ~1e-9 of a
-// star's, and the exposure follows them down. The stars of a lit scene aren't metered (the
-// unmetered circles): they overexpose, as the sun does in a photograph of what it lights.
-// Uniforms are set only when they change: every setUniform() syncs with NVIDIA's threaded driver.
+// the gain's change: zooming alone doesn't move it). The histogram's bins are centred on the
+// previous white point, so they hold it wherever the light goes, and what is beyond them counts
+// at their ends: light that changed by more than half their range moves the white point there,
+// and the next frame's bins with it. It is AUTO_WHITE_MIN in absolute terms at least, so that a
+// faint body alone isn't stretched to white, but with discs, or in a scene lit by stars
+// (Frame::reflected), nothing floors it: a disc near the eye spreads its light thinly over the
+// window, reflected light is ~1e-9 of a star's, and the exposure follows them down. The stars of
+// a lit scene aren't metered (the unmetered circles): they overexpose, as the sun does in a
+// photograph of what it lights. Where the white point jumps to the measured one, it is measured
+// EXPOSURE_SNAP_PASSES times, each centred on the last, so that it is there in one frame from
+// anywhere. Uniforms are set only when they change: every setUniform() syncs with NVIDIA's
+// threaded driver.
 void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     using namespace Constants::Graphics;
-    const bool extended = discs || frame.reflected;
-    if (extended != histogram_extended) {
-        histogram_extended = extended;
-        const float log2_min = extended ? DISC_EXPOSURE_LOG2_MIN : EXPOSURE_LOG2_MIN;
-        const int bins = static_cast<int>(
-                extended ? DISC_EXPOSURE_HISTOGRAM_BINS : EXPOSURE_HISTOGRAM_BINS);
-        for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
-            shader->setUniform("log2_min", log2_min);
-            shader->setUniform("bins", bins);
-        }
-    }
-    const float white_floor =
-            extended ? std::exp2(DISC_EXPOSURE_LOG2_MIN)
-                  : static_cast<float>(std::max(AUTO_WHITE_MIN / frame.exposure_gain, 1e-30));
+    const float white_floor = static_cast<float>(
+            discs || frame.reflected
+                    ? AUTO_WHITE_SMALLEST
+                    : std::max(AUTO_WHITE_MIN / frame.exposure_gain,
+                              static_cast<double>(AUTO_WHITE_SMALLEST)));
     if (white_floor != min_white) {
         min_white = white_floor;
         white_shader.setUniform("min_white", min_white);
+        for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
+            shader->setUniform("start_log2", ToneMath::histogram_log2_min(min_white));
+        }
     }
     const bool rescaled = frame.exposure_gain != exposure_gain;
     if (rescaled) {
-        white_shader.setUniform("rescale", static_cast<float>(exposure_gain / frame.exposure_gain));
+        const double rescale = exposure_gain / frame.exposure_gain;
+        white_shader.setUniform("rescale", static_cast<float>(rescale));
+        for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
+            shader->setUniform("shift", static_cast<float>(std::log2(rescale)));
+        }
         exposure_gain = frame.exposure_gain;
     }
     sf::Shader& reduce = frame.unmetered_count > 0 ? unmetered_reduce_shader : reduce_shader;
@@ -1553,22 +1576,29 @@ void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     histogram_shader.setUniform("blocks_size", sf::Glsl::Ivec2(sf::Vector2i(blocks.getSize())));
     sf::RenderStates histogram_states(additive);
     histogram_states.shader = &histogram_shader;
-    histogram.clear(sf::Color::Transparent);
-    histogram.draw(block_points, histogram_states);
-    histogram.display();
-
     const double adapt_s = std::chrono::duration<double>(EXPOSURE_ADAPT_TIME).count();
-    white_shader.setUniform("previous", exposure[exposure_index].getTexture());
     white_shader.setUniform("adapt",
             static_cast<float>(1.0 - std::exp(-frame.frame_time_s / adapt_s)));
     white_shader.setUniform("snap", snap_exposure);
-    exposure_index = 1 - exposure_index;
-    exposure[exposure_index].draw(sf::RectangleShape({1.f, 1.f}), replacing(white_shader));
-    exposure[exposure_index].display();
-    snap_exposure = false;
-    if (rescaled) {
-        white_shader.setUniform("rescale", 1.f);
+    const int passes = snap_exposure ? EXPOSURE_SNAP_PASSES : 1;
+    for (int pass = 0; pass < passes; pass++) {
+        for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
+            shader->setUniform("previous", exposure[exposure_index].getTexture());
+        }
+        histogram.clear(sf::Color::Transparent);
+        histogram.draw(block_points, histogram_states);
+        histogram.display();
+        exposure_index = 1 - exposure_index;
+        exposure[exposure_index].draw(sf::RectangleShape({1.f, 1.f}), replacing(white_shader));
+        exposure[exposure_index].display();
+        if (rescaled && pass == 0) {  // the white point is in this frame's light from here on
+            white_shader.setUniform("rescale", 1.f);
+            for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
+                shader->setUniform("shift", 0.f);
+            }
+        }
     }
+    snap_exposure = false;
 }
 
 // The bloom pyramid: this frame's light above the threshold, downsampled level by level, then

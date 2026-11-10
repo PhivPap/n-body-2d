@@ -258,6 +258,7 @@ private:
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     float hover_radius() const;
     Disc::View disc_view(const Projection& projection) const;
+    double light_distance() const;
     double exposure_gain() const;
     void add_sized_body(uint32_t index, double radius_m);
     void classify_light(std::span<const Config::IndexedBodyData> body_data);

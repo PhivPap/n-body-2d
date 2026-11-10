@@ -73,6 +73,12 @@ TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selecti
     return old_level > 0.f ? aged : TrailPixel{};
 }
 
+float histogram_log2_min(float white) {
+    using namespace Constants::Graphics;
+    return std::floor(std::log2(white))
+           - static_cast<float>(EXPOSURE_HISTOGRAM_BINS) / EXPOSURE_BINS_PER_OCTAVE / 2.f;
+}
+
 std::optional<float> white_from_histogram(std::span<const float> histogram, float quantile,
         float min_white, float log2_min, float bins_per_octave) {
     float total = 0.f;

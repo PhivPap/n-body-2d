@@ -510,11 +510,16 @@ Disc::View Graphics::disc_view(const Projection& projection) const {
             .body_diameter_px = static_cast<double>(body_diameter_pixels)};
 }
 
-// The frame's light in absolute terms over its light relative to the camera's target (Cue.hpp):
-// (d_ref / d_t)^2, d_ref the configured starting distance, in both projections (orthographic's
-// scale is the target's, so P changes nothing)
+// The distance the frame's light is relative to, d_t (Cue.hpp)
+double Graphics::light_distance() const {
+    return Cue::light_distance(camera.view().distance_m, graphics_cfg.camera.distance_m);
+}
+
+// The frame's light in absolute terms over its light relative to d_t (Cue.hpp): (d_ref / d_t)^2,
+// d_ref the configured starting distance, in both projections (orthographic's scale is the
+// target's, so P changes nothing)
 double Graphics::exposure_gain() const {
-    const double ratio = graphics_cfg.camera.distance_m / camera.view().distance_m;
+    const double ratio = graphics_cfg.camera.distance_m / light_distance();
     return ratio * ratio;
 }
 
@@ -543,16 +548,15 @@ void Graphics::update_discs() {
             disc_lit.push_back(lit() && sized_light[k] == Light::REFLECTS);
         }
     }
-    const Camera::View& camera_view = camera.view();
-    if (camera_view.kind == Projection::Kind::PERSPECTIVE) {
-        depth_codes = Cue::depth(camera_view.distance_m, true);
+    if (camera.view().kind == Projection::Kind::PERSPECTIVE) {
+        depth_codes = Cue::depth(light_distance(), true);
     }
     else if (!discs.empty()) {
         double front_m = std::numeric_limits<double>::infinity();
         for (const Disc::Disc& disc : discs) {
             front_m = std::min(front_m, disc.centre.z - 2.0 * disc.radius_m);
         }
-        depth_codes = Cue::orthographic_depth(camera_view.distance_m, front_m);
+        depth_codes = Cue::orthographic_depth(light_distance(), front_m);
     }
     else {
         depth_codes = {};
@@ -839,7 +843,7 @@ void Graphics::draw_bodies() {
             .depth_cue = perspective ? Constants::Graphics::CUE_DEPTH_EXPONENT : 0.f,
             .exposure_gain = gain};
     // The stars, as lit discs take them: camera coordinates and radii over d_t
-    const double inverse_target = 1.0 / camera.view().distance_m;
+    const double inverse_target = 1.0 / light_distance();
     for (const Lighting::Star& star : lights) {
         const Projection::Vec c = disc_projection.to_camera(star.position) * inverse_target;
         frame.lights[frame.light_count++] = sf::Glsl::Vec4(static_cast<float>(c.x),

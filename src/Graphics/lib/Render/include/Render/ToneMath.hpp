@@ -42,6 +42,9 @@ sf::Vector3f trail_light(sf::Vector3f light, float age, float fade_time, float w
 // the pixel (a body's light covers it); else the pixel ages, and is black once its level reaches 0
 TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selection_coverage,
         float frame_time, float fade_time, float white, float beta);
+// The log2 that the bins of the white point's histogram start at when centred on `white` (> 0):
+// half their octaves below its octave, a whole number, so that the bins' edges stay as it moves
+float histogram_log2_min(float white);
 // The auto white point from a histogram of block maxima in log2 bins, bin i starting at
 // 2^(log2_min + i / bins_per_octave): the value with (1 - quantile) of the blocks above it,
 // interpolated in its bin in log2, at least `min_white`. Nullopt if the histogram is empty.

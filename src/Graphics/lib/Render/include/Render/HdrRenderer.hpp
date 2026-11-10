@@ -140,7 +140,6 @@ private:
     bool snap_exposure = true;                  // the white point jumps to the measured one
     double exposure_gain = 1.0;                 // the last frame's
     float min_white = 0.f;                      // the auto white point's floor last set
-    bool histogram_extended = false;            // reaching further down, see measure_exposure()
     uint32_t frame_count = 0;                   // moves the dither
     std::array<uint8_t, 256> group_drawn{};     // per group index (any 8-bit one)
     std::vector<sf::Vector2f> previous;         // the bodies' positions last frame

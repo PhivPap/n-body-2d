@@ -236,7 +236,9 @@ only light fainter than the grid's lines lets them show through.
   percentile of the brightest pixel in each 8×8 block, trails aside), smoothly over 0.4 s, down
   to the light of a single body a pixel, or with discs on screen as far down as a disc's surface
   goes (a planet filling the window from near its surface). Zooming alone doesn't move it, as it
-  changes no body's light. `[` and `]` make the image darker or brighter by half a stop (EV), and
+  changes no body's light, however far the camera's distance goes from what is in view (in
+  flight, it is whatever the speed is set to). `[` and `]` make the image darker or brighter by
+  half a stop (EV), and
   `E` locks the current white point, so the brightness stops adapting, for example while two
   galaxies merge; zooming then changes only what you come nearer to or move away from.
 - **Stretch** (`Ctrl`+`Up`/`Down`) lifts faint light, twice as much a step up to x256, while the
@@ -245,9 +247,8 @@ only light fainter than the grid's lines lets them show through.
 - **Distance.** Light falls with the square of the distance from the eye, as from a real source:
   a body twice as near is four times as bright, so from inside a galaxy its near stars stand out
   of the disk behind them, and moving the camera changes only the light of what it comes nearer
-  to or moves away from. A body closer than a hundredth of the camera's distance from the point it
-  looks at, or than its own radius, is as bright as one there. Orthographic views have no eye, and
-  no falloff.
+  to or moves away from. A body nearer than its own radius is as bright as one there.
+  Orthographic views have no eye, and no falloff.
 - **Size cue.** A body with a radius in the `Bodies` section is (its radius / `render.
   reference_radius_m`)² as bright, so Jupiter outshines Io: the Solar System's 44 bodies have
   their radii and a reference of 100 km, which the curve's logarithm shows from the Sun down to
