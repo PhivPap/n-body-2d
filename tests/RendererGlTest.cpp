@@ -1156,6 +1156,25 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(octaves(renderer.read_white_point(), 4.f * std::exp2(-30.f))
             <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
 
+    // A lit scene's white point lets the brightest fiftieth of its blocks overexpose: with 3
+    // blocks of 2^10 bodies among 200 of 4, it is the 4 bodies', where a scene of glowing bodies,
+    // metered to its brightest thousandth, takes the 2^10
+    std::vector<uint32_t> field(200, 4);
+    field[17] = field[90] = field[151] = 1024;
+    HdrRenderer::Frame lit_field = frame();
+    lit_field.reflected = true;
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(blocks_of(field)), lit_field);
+    CHECK(octaves(renderer.read_white_point(), 4.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(blocks_of(field)), frame());
+    CHECK(octaves(renderer.read_white_point(), 1024.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // 5 such blocks are more than a fiftieth: the lit scene's white point is theirs too
+    field[3] = field[120] = 1024;
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(blocks_of(field)), lit_field);
+    CHECK(octaves(renderer.read_white_point(), 1024.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+
     // Light that jumps beyond the bins without a snap: the white point goes to their end, half
     // their range a frame, the next frame's bins with it, and is there within a few frames.
     // Down 30 octaves (a lit scene's star no longer metered: frame 2), then up 50 (frame 3).

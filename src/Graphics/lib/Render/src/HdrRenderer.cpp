@@ -1178,7 +1178,6 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     }
     histogram_shader.setUniform("blocks", blocks.getTexture());
     white_shader.setUniform("histogram", histogram.getTexture());
-    white_shader.setUniform("quantile", AUTO_WHITE_QUANTILE);
     white_shader.setUniform("rescale", 1.f);
     for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
         shader->setUniform("shift", 0.f);
@@ -1531,7 +1530,10 @@ void HdrRenderer::draw_trails(const Frame& frame, float ev_scale) {
 // (Frame::reflected), nothing floors it: a disc near the eye spreads its light thinly over the
 // window, reflected light is ~1e-9 of a star's, and the exposure follows them down. The stars of
 // a lit scene aren't metered (the unmetered circles): they overexpose, as the sun does in a
-// photograph of what it lights. Where the white point jumps to the measured one, it is measured
+// photograph of what it lights, and so may the brightest of what they light, the blocks above
+// LIT_WHITE_QUANTILE: a planet reflects a million times a small body's light, and metered to
+// AUTO_WHITE_QUANTILE, a handful of planets in view left the belts and rings around them black.
+// Where the white point jumps to the measured one, it is measured
 // EXPOSURE_SNAP_PASSES times, each centred on the last, so that it is there in one frame from
 // anywhere. Uniforms are set only when they change: every setUniform() syncs with NVIDIA's
 // threaded driver.
@@ -1548,6 +1550,11 @@ void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
         for (sf::Shader* shader : {&histogram_shader, &white_shader}) {
             shader->setUniform("start_log2", ToneMath::histogram_log2_min(min_white));
         }
+    }
+    const float quantile = frame.reflected ? LIT_WHITE_QUANTILE : AUTO_WHITE_QUANTILE;
+    if (quantile != white_quantile) {
+        white_quantile = quantile;
+        white_shader.setUniform("quantile", white_quantile);
     }
     const bool rescaled = frame.exposure_gain != exposure_gain;
     if (rescaled) {

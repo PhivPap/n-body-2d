@@ -185,7 +185,10 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // white point is the AUTO_WHITE_QUANTILE of the brightest pixels of the
 // non-empty EXPOSURE_BLOCK_PX square blocks, at least AUTO_WHITE_MIN bodies per pixel (in absolute
 // terms; AUTO_WHITE_SMALLEST where nothing floors it: with discs or reflected light, which it
-// follows down). It comes from a histogram of EXPOSURE_HISTOGRAM_BINS bins,
+// follows down). In a scene lit by stars it is the LIT_WHITE_QUANTILE: the brightest fiftieth of
+// the view may overexpose, as the stars do, so that a few planets, which reflect a million times
+// the light of the small bodies around them, don't leave belts, rings and disks black. It comes
+// from a histogram of EXPOSURE_HISTOGRAM_BINS bins,
 // EXPOSURE_BINS_PER_OCTAVE per octave, centred on the last white point, so that it follows the
 // light however bright or faint it gets (the cues make bodies millions of times brighter, a disc
 // near the eye spreads its light thinly, reflected light is ~1e-9 of a star's): bins from a
@@ -215,6 +218,7 @@ constexpr float CUE_SIZE_STEPS_PER_OCTAVE = 2.f;
 constexpr uint32_t DISCS_MAX = 1024;
 constexpr float DISC_SELECT_RIM_PX = 2.f;
 constexpr float AUTO_WHITE_QUANTILE = 0.999f;
+constexpr float LIT_WHITE_QUANTILE = 0.98f;
 constexpr float AUTO_WHITE_MIN = 1.f;
 constexpr float AUTO_WHITE_SMALLEST = 1e-30f;
 constexpr uint32_t EXPOSURE_BLOCK_PX = 8;
@@ -363,6 +367,7 @@ static_assert(DISCS_MAX >= 1 && DISCS_MAX <= 1024 && DISC_SELECT_RIM_PX > 0);
 static_assert(BODY_DIAMETER_PIXELS_RANGE.second + 3 <= 255);
 static_assert(HIGHLIGHT_DESATURATION > 0 && HIGHLIGHT_DESATURATION <= 1);
 static_assert(AUTO_WHITE_QUANTILE > 0 && AUTO_WHITE_QUANTILE < 1);
+static_assert(LIT_WHITE_QUANTILE > 0 && LIT_WHITE_QUANTILE <= AUTO_WHITE_QUANTILE);
 // The white point's shader reads the bins eight at a time. The bins span whole octaves, half
 // of them either side of the last white point's octave, so that their edges stay where they are
 // as it moves.

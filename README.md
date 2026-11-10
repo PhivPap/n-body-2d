@@ -242,7 +242,10 @@ only light fainter than the grid's lines lets them show through.
 - **Exposure** is automatic: the white point follows the brightest pixels on screen (the 99.9th
   percentile of the brightest pixel in each 8×8 block, trails aside), smoothly over 0.4 s, down
   to the light of a single body a pixel, or with discs on screen as far down as a disc's surface
-  goes (a planet filling the window from near its surface). Zooming alone doesn't move it, as it
+  goes (a planet filling the window from near its surface). In a scene lit by its stars it is
+  the 98th percentile: the stars, and the brightest fiftieth of what they light, may overexpose,
+  so that a few planets, which reflect a million times the light of the small bodies around them,
+  don't leave belts, rings and disks black. Zooming alone doesn't move it, as it
   changes no body's light, however far the camera's distance goes from what is in view (in
   flight, it is whatever the speed is set to). `[` and `]` make the image darker or brighter by
   half a stop (EV), and
