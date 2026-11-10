@@ -438,6 +438,96 @@ void test_translate() {
     }
 }
 
+// Scaling the distance about the eye: the eye stays, the target moves along the view's axis, and
+// perspective shows every point where it did, at its depth, while orthographic's scale follows
+// the distance; out of the distance's range the camera stays as it is, and the range's ends are
+// reached from any distance
+void test_scale_distance() {
+    using Constants::Graphics::CAMERA_DISTANCE_RANGE;
+    for (const Camera& start : assorted_cameras()) {
+        const Projection before = start.projection();
+        const Vec target = start.view().target;
+        const double distance = start.view().distance_m;
+        const Vec points[] = {target, target + Vec(2e8, -5e8, 7e8), target + 4e9 * before.forward};
+        for (const double factor : {1.25, 0.8, 1e-6, 1e9}) {
+            Camera camera = start;
+            CHECK(camera.scale_distance(factor));
+            const Projection after = camera.projection();
+            CHECK(camera.view().distance_m == factor * distance);
+            CHECK(camera.view().yaw_rad == start.view().yaw_rad);
+            CHECK(camera.view().pitch_rad == start.view().pitch_rad);
+            CHECK(after.forward == before.forward);
+            // The eye from the old target, as it was (to the rounding of its world coordinates)
+            CHECK_VEC(camera.target_offset(target) - factor * distance * after.forward,
+                    -distance * before.forward, 1e-4 * std::max(factor, 1.0));
+            CHECK_VEC(camera.target_offset(target), (factor - 1.0) * distance * before.forward,
+                    1e-4 * std::max(factor, 1.0));
+            CHECK_NEAR(after.near_m, factor * before.near_m, 1e-12 * factor * before.near_m);
+            if (start.view().kind == Kind::PERSPECTIVE) {
+                for (const Vec point : points) {
+                    // Relative to the old target: the eye may be placed from the new one
+                    const Vec was = before.to_camera(point), is = after.to_camera(point);
+                    CHECK_VEC(is, was, 1e-4 * std::max(factor, 1.0));
+                }
+                CHECK(after.scale == before.scale);
+            }
+            else {
+                CHECK_NEAR(after.scale, before.scale / factor, 1e-12 * before.scale / factor);
+            }
+        }
+        // Out of range: refused, and nothing moves
+        Camera camera = start;
+        CHECK(!camera.scale_distance(2.0 * CAMERA_DISTANCE_RANGE.second / distance));
+        CHECK(!camera.scale_distance(0.5 * CAMERA_DISTANCE_RANGE.first / distance));
+        CHECK(!camera.scale_distance(std::nan("")));
+        CHECK(camera.view().distance_m == distance && camera.view().target == target);
+        CHECK(camera.target_offset(target) == Vec());
+    }
+    // Through the whole range and back, the target 1e54 m away on the way, the eye is where it
+    // was to the rounding of its own coordinates (a body 1e11 m out: 15 um), and so is a body's
+    // place in the window; looking around from there doesn't move it either
+    const Vec sun(1.2e11, -4e10, 3e9);
+    for (const double start_m : {3e9, 1e-3}) {
+        Camera camera(view(Kind::PERSPECTIVE, sun, start_m, 35.0, 20.0), WINDOW);
+        const Vec eye = camera.projection().eye_position();
+        const sf::Vector2<double> seen = window_of(camera, sun + Vec(1e8, 2e8, -1e8));
+        int steps = 0;
+        while (camera.scale_distance(1.25)) {
+            steps++;
+        }
+        CHECK(camera.view().distance_m > 1e53);
+        CHECK_VEC(camera.projection().eye_position(), eye, 1e-4);
+        // After each look, not only there and back, where a rounded move cancels itself
+        camera.look({300.0, -120.0});
+        CHECK_VEC(camera.projection().eye_position(), eye, 1e-4);
+        camera.look({-300.0, 120.0});
+        CHECK_VEC(camera.projection().eye_position(), eye, 1e-4);
+        while (camera.scale_distance(0.8)) {
+        }
+        CHECK(camera.view().distance_m < 1e-8);
+        CHECK_VEC(camera.projection().eye_position(), eye, 1e-4);
+        while (camera.view().distance_m < 0.99 * start_m && camera.scale_distance(1.25)) {
+        }
+        CHECK_VEC(camera.projection().eye_position(), eye, 1e-4);
+        if (start_m > 1.0) {
+            CHECK_NEAR((window_of(camera, sun + Vec(1e8, 2e8, -1e8)) - seen).length(), 0.0, 1.0);
+        }
+        CHECK(steps > 400);
+    }
+    // The same limits from anywhere: steps of a factor stop within one of the range's ends
+    for (const double distance : {1e-3, 1e13, 1e24}) {
+        Camera camera(view(Kind::PERSPECTIVE, {}, distance, 0.0, 0.0), WINDOW);
+        while (camera.scale_distance(1.25)) {
+        }
+        CHECK(camera.view().distance_m > CAMERA_DISTANCE_RANGE.second / 1.25
+                && camera.view().distance_m <= CAMERA_DISTANCE_RANGE.second);
+        while (camera.scale_distance(1.0 / 1.25)) {
+        }
+        CHECK(camera.view().distance_m < CAMERA_DISTANCE_RANGE.first * 1.25
+                && camera.view().distance_m >= CAMERA_DISTANCE_RANGE.first);
+    }
+}
+
 // Framing: a sphere at the target spans FRAME_FILL of the window's smaller side, its outline in
 // perspective, in both projections and window shapes; within the distance's range
 void test_framing() {
@@ -468,8 +558,8 @@ void test_framing() {
 
 // Free flight: eased in, forward at FLIGHT_SPEED distances a second, FLIGHT_FAST_FACTOR times
 // that with the fast key, sideways and down along the window, easing out to a stop once released;
-// the same at 50 and 500 frames a second; stopped at once; the wheel's speed steps; and the
-// velocity turns with the view
+// the same at 50 and 500 frames a second; stopped at once; at the speed of the camera's distance,
+// whatever it is scaled to; and the velocity turns with the view
 void test_flight() {
     using namespace Constants::Graphics;
     using Key = Flight::Key;
@@ -556,44 +646,34 @@ void test_flight() {
                         * (0.05 - tau * (1.0 - std::exp(-0.05 / tau))) * axes.forward,
                 1e-9 * distance);
 
-        // The wheel's speed steps: faster and slower by FLIGHT_SPEED_STEP, at most
-        // FLIGHT_SPEED_STEPS_MAX either way, the fast key on top; at the lowest speed it still
-        // eases out, by its own speed times the time constant
+        // Its speed is the camera's distance's: a distance scaled about the eye scales it, and
+        // at a tiny one it still eases out, by its speed there times the time constant
         Flight paced;
         CHECK(paced.speed() == FLIGHT_SPEED);
-        CHECK(paced.change_speed(3));
-        CHECK_NEAR(paced.speed(), FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, 3), 1e-15);
         paced.set_key(Key::FAST, true);
-        CHECK_NEAR(paced.speed(), FLIGHT_FAST_FACTOR * FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, 3),
-                1e-14);
+        CHECK(paced.speed() == FLIGHT_FAST_FACTOR * FLIGHT_SPEED);
         paced.set_key(Key::FAST, false);
         paced.set_key(Key::FORWARD, true);
         Camera paced_camera = start;
+        const double faster = std::pow(FLIGHT_SPEED_STEP, 3);
+        CHECK(paced_camera.scale_distance(faster));
         fly(paced_camera, paced, 2.0, 100.0);
         at = paced_camera.view().target;
         fly(paced_camera, paced, 1.0, 100.0);
-        CHECK_VEC(paced_camera.target_offset(at),
-                FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, 3) * distance * axes.forward,
+        CHECK_VEC(paced_camera.target_offset(at), FLIGHT_SPEED * faster * distance * axes.forward,
                 1e-6 * distance);
-        CHECK(paced_camera.view().distance_m == distance);
-        CHECK(paced.change_speed(-3));
-        CHECK(paced.speed() == FLIGHT_SPEED);
-        CHECK(paced.change_speed(1000));
-        CHECK(!paced.change_speed(1));
-        CHECK_NEAR(paced.speed(),
-                FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, FLIGHT_SPEED_STEPS_MAX), 1e-9);
-        CHECK(paced.change_speed(-1000));
-        CHECK(!paced.change_speed(-1));
-        const double slowest = FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, -FLIGHT_SPEED_STEPS_MAX);
-        CHECK_NEAR(paced.speed(), slowest, 1e-15);
-        paced.stop();
+        CHECK(paced_camera.view().distance_m == faster * distance);
+        const double slow = 1e-12 * distance;
         Camera slow_camera = start;
+        CHECK(slow_camera.scale_distance(1e-12));
+        paced.stop();
         fly(slow_camera, paced, 2.0, 100.0);
         paced.release_keys();
-        at = slow_camera.view().target;
+        const Vec slow_from = slow_camera.view().target;  // rounded: its ulp is 30 um
+        const Vec slow_rounding = slow_camera.target_offset(slow_from);
         fly(slow_camera, paced, 20.0 * tau, 100.0);
-        CHECK_VEC(slow_camera.target_offset(at), slowest * distance * tau * axes.forward,
-                1e-3 * slowest * distance * tau);
+        CHECK_VEC(slow_camera.target_offset(slow_from) - slow_rounding,
+                FLIGHT_SPEED * slow * tau * axes.forward, 1e-3 * FLIGHT_SPEED * slow * tau);
         CHECK(!paced.advance(slow_camera, 0.01));
 
         // Looking around while flying forward: it goes where the camera looks
@@ -782,6 +862,7 @@ int main() {
     test_projection_origin();
     test_look();
     test_translate();
+    test_scale_distance();
     test_framing();
     test_flight();
     test_go_to();

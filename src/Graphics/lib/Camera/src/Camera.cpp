@@ -47,14 +47,17 @@ Vec Camera::eye_direction() const {
 
 // The eye from the target, or in world coordinates where their rounding (half an ulp) moves what
 // is at the target's depth by at most CAMERA_ROUNDING_MAX_PX: the bodies' projection then has no
-// origin to subtract
+// origin to subtract. In world coordinates the target and the eye's offset from it are summed
+// before the rounding kept apart, so that a target far beyond the eye (a long distance scaled
+// about it, keep_eye()) still places the eye: the offset cancels the target exactly there.
 Projection Camera::projection() const {
     const Vec forward = -eye_direction();
     const Vec right(-std::sin(current.yaw_rad), std::cos(current.yaw_rad), 0.0);
     const double focal = focal_px();
     const bool perspective = current.kind == Projection::Kind::PERSPECTIVE;
-    const Vec eye = target_error - current.distance_m * forward;
-    const Vec eye_world = current.target + eye;
+    const Vec offset = -current.distance_m * forward;
+    const Vec eye = target_error + offset;
+    const Vec eye_world = (current.target + offset) + target_error;
     const auto ulp = [](double x) {
         return std::nextafter(std::abs(x), std::numeric_limits<double>::infinity()) - std::abs(x);
     };
@@ -99,11 +102,20 @@ void Camera::orbit(sf::Vector2<double> drag_px) {
     turn(drag_px);
 }
 
-// The eye, at target + distance * direction, stays where it was
+// The eye is at target + distance * direction, a product that projection() rounds the same way:
+// the target moves by the old one and back by the new one, sums that move_target() keeps
+// exactly, so that the eye is where it was to the last bit of its coordinates, however long the
+// distance (a single move by their difference left it 1e-16 of the distance off each time,
+// which a distance 1e42 times the Solar System's size made the whole of it)
+void Camera::keep_eye(Vec direction_before, double distance_before_m) {
+    move_target(distance_before_m * direction_before);
+    move_target(-current.distance_m * eye_direction());
+}
+
 void Camera::look(sf::Vector2<double> drag_px) {
     const Vec before = eye_direction();
     turn(drag_px);
-    move_target(current.distance_m * (before - eye_direction()));
+    keep_eye(before, current.distance_m);
 }
 
 void Camera::pan(sf::Vector2<double> drag_px) {
@@ -163,6 +175,19 @@ void Camera::set_distance(double distance_m) {
     using Constants::Graphics::CAMERA_DISTANCE_RANGE;
     current.distance_m =
             std::clamp(distance_m, CAMERA_DISTANCE_RANGE.first, CAMERA_DISTANCE_RANGE.second);
+}
+
+bool Camera::scale_distance(double factor) {
+    using Constants::Graphics::CAMERA_DISTANCE_RANGE;
+    const double distance_m = factor * current.distance_m;
+    if (!(distance_m >= CAMERA_DISTANCE_RANGE.first
+                && distance_m <= CAMERA_DISTANCE_RANGE.second)) {
+        return false;
+    }
+    const double before_m = current.distance_m;
+    current.distance_m = distance_m;
+    keep_eye(eye_direction(), before_m);
+    return true;
 }
 
 void Camera::top_view() {

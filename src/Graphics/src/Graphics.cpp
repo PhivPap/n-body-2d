@@ -1266,16 +1266,21 @@ void Graphics::resize_view(sf::Vector2f new_size) {
     reset_trails(true);
 }
 
-// In flight, the wheel sets the speed instead
+// In flight, the wheel sets the speed instead: the camera's distance, about its eye, so that the
+// view stays, and with the distance the near plane, which slowing down brings in
 void Graphics::zoom_view(double delta, sf::Vector2i position) {
+    go_to.reset();
     if (flying) {
-        if (delta != 0.0 && !flight.change_speed(delta > 0.0 ? 1 : -1)) {
+        using Constants::Graphics::FLIGHT_SPEED_STEP;
+        if (delta != 0.0
+                && !camera.scale_distance(delta > 0.0 ? FLIGHT_SPEED_STEP
+                                                      : 1.0 / FLIGHT_SPEED_STEP)) {
             Log::warning("Reached the {} flight speed", delta > 0.0 ? "highest" : "lowest");
         }
+        reset_trails();
         update_camera_panel();
         return;
     }
-    go_to.reset();
     if (delta > 0.0 && !camera.dolly(1.0, sf::Vector2<double>(position))) {
         Log::warning("Reached max zoom, cannot zoom in");
     }

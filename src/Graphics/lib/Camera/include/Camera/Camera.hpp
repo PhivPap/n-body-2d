@@ -62,6 +62,11 @@ public:
     void centre_on(Projection::Vec point);
     // Within CAMERA_DISTANCE_RANGE
     void set_distance(double distance_m);
+    // Makes the distance `factor` times as long with the eye kept in place, exactly: the target
+    // moves along the view's axis, so that perspective shows what it showed, also after the
+    // distance went through its whole range and back. False, and the camera stays, if the
+    // distance would leave CAMERA_DISTANCE_RANGE.
+    bool scale_distance(double factor);
     void top_view();  // looking down the z axis (pitch 90 degrees), keeping the yaw
     void reset();
     void set_projection(Projection::Kind kind);
@@ -78,4 +83,7 @@ private:
     // The unit vector from the target to the eye
     Projection::Vec eye_direction() const;
     void turn(sf::Vector2<double> drag_px);
+    // Moves the target so that the eye is where it was at `direction_before` from the target,
+    // `distance_before_m` away
+    void keep_eye(Projection::Vec direction_before, double distance_before_m);
 };

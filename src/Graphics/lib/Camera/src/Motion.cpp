@@ -25,25 +25,9 @@ bool Flight::is_held(Key key) const {
     return held[static_cast<size_t>(key)];
 }
 
-double Flight::cruise_speed() const {
-    using namespace Constants::Graphics;
-    return FLIGHT_SPEED * std::pow(FLIGHT_SPEED_STEP, speed_steps);
-}
-
 double Flight::speed() const {
-    return cruise_speed()
-           * (is_held(Key::FAST) ? Constants::Graphics::FLIGHT_FAST_FACTOR : 1.0);
-}
-
-bool Flight::change_speed(int steps) {
-    using Constants::Graphics::FLIGHT_SPEED_STEPS_MAX;
-    const int changed = std::clamp(speed_steps + steps, -FLIGHT_SPEED_STEPS_MAX,
-            FLIGHT_SPEED_STEPS_MAX);
-    if (changed == speed_steps) {
-        return false;
-    }
-    speed_steps = changed;
-    return true;
+    using namespace Constants::Graphics;
+    return FLIGHT_SPEED * (is_held(Key::FAST) ? FLIGHT_FAST_FACTOR : 1.0);
 }
 
 // With the keys' velocity w and the time constant tau, v(t) = w + (v0 - w) e^(-t / tau), which
@@ -63,7 +47,7 @@ bool Flight::advance(Camera& camera, double dt_s) {
     const double decay = std::exp(-dt_s / tau);
     const Vec moved = dt_s * wanted + tau * (1.0 - decay) * (velocity - wanted);
     velocity = wanted + decay * (velocity - wanted);
-    const double stop_speed = FLIGHT_STOP_FRACTION * cruise_speed();
+    const double stop_speed = FLIGHT_STOP_FRACTION * FLIGHT_SPEED;
     if (wanted == Vec() && velocity.lengthSquared() < stop_speed * stop_speed) {
         velocity = {};
     }

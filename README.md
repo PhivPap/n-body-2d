@@ -206,9 +206,15 @@ keys fly instead of doing their usual jobs:
 | Left-drag           | Look around: turn the view around the eye                  |
 | Mouse wheel         | Faster / slower, by a quarter a step (the view stays)      |
 
-Each second it flies half the distance between the eye and the point it looks at, times what the
-wheel set (the config panel shows the speed instead of the distance meanwhile), so zooming in
-before flying slows the flight down along with the view, and it eases in and out over a fraction of a second. Looking
+Each second it flies half the distance between the eye and the point it looks at, and the wheel
+changes that distance without moving the eye: the view stays, the point moves nearer or farther
+along the line of sight, and the config panel shows the speed instead of the distance. The speed's
+limits are the distance's, from under a nanometre to 5e53 metres a second, the same in every
+scenario and at any zoom. The nearest thing drawn is a thousandth of that distance from the eye,
+2 milliseconds of flight away: slowing down lets you fly right up to a moon, and at a speed that
+crosses the whole scene in a moment, what is that near isn't drawn. Leaving flight keeps the
+distance, so the view turns and zooms around the point that far ahead. The flight eases in and out
+over a fraction of a second. Looking
 around turns the view the way turning it does, but around the eye, which stays put. Flying moves
 along the camera's own axes, so it goes where the camera looks.
 
