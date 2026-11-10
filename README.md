@@ -430,6 +430,7 @@ pressing.
 | `saturn-rings`            |   250k | Saturn's rings with their gaps, shepherd moons and major moons       |
 | `binary-black-hole`       |   100k | Two supermassive black holes clearing a cavity in a disk             |
 | `solar-system-belts`      |    50k | The planets with the asteroid belt, Hildas, Trojans and Kuiper belt  |
+| `solar-system-full`       |     1M | The Solar System with its moons, the rings of the four giant planets and the belts: one to fly through |
 | `stellar-flyby`           |    90k | A passing star on a tilted orbit tears through two debris disks      |
 | `protoplanetary-disk`     |   200k | A massive young disk around a star grows spiral arms                 |
 | `galaxy-spiral`           |   300k | A disk galaxy that grows its own spiral arms                         |

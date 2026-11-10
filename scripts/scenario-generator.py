@@ -54,7 +54,12 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     them at their real size once their discs on screen are wider than their splats, their light
     spread over their solid angles: every surface is as bright per pixel from any distance, as
     light falls with the square of the distance from the eye; black holes have none, as a radius
-    would floor their relativity's distances (the renderer gives them their horizon's, dark).
+    would floor their relativity's distances (the renderer gives them their horizon's, dark). A
+    style may give its group's particles a radius and an albedo too: solar-system-full's ring
+    particles each stand for their share of the area their ring covers (the ring's area times
+    1 - exp(-optical depth)), so that the rings are as bright against their planets as the real
+    ones; its starting exposure (`exposure_ev`) is two stops under the automatic one, which its
+    main belt would otherwise fill to white.
   * The simulator integrates with a fixed global timestep, so a scenario can only contain orbits
     whose periods are within a few orders of magnitude of each other (a moon around a planet inside
     a galaxy would need ~1e10 steps per galactic orbit). Scenarios are designed around that: the
@@ -213,6 +218,7 @@ FOV_DEG = 45.0  # the camera's vertical field of view
 COLOR_MODES = ("White", "Groups", "Speed", "Doppler", "Density")  # Graphics.render.color_mode
 EXPOSURE_EV_RANGE = (-10.0, 10.0)
 GROUP_BRIGHTNESS_RANGE = (0.0, 16.0)  # 0 draws a group as hidden
+ALBEDO_MAX = 2.0
 # Bodies are named unless their id group (id_group()) is a population: more than
 # NAMED_GROUP_MAX_SIZE members, or more than NAMED_SEQUENCE_MAX_SIZE numbered in sequence. The
 # legend's rows are the populations, largest first; past LEGEND_GROUPS_MAX they are "Other".
@@ -252,7 +258,8 @@ def legend_key(bodies, group):
 def estimate_ips(algorithm, n, theta, massive=None, flatness=1.0):
     """Iterations per second, fitted to measurements on a Ryzen 9 9950X3D (8 cores) + RTX 5070 Ti
     in a headless session: within 0.93-1.17x for All Pairs, for the GPU tree within 0.84-1.26x of
-    the generated scenarios (0.8-1.7x of the spheres and disks it was also fitted to, worst at
+    the generated scenarios but solar-system-full's 1.58x (its `measured_speed`; 0.8-1.7x of the
+    spheres and disks it was also fitted to, worst at
     small theta) and for the CPU tree within 0.87-1.08x but galaxy-barred's 1.48x. `massive`
     bodies (default: all) pull the others; the trees' walks skip the cells of massless ones, so
     test particles among a few massive bodies cost little more than their sort and build. They
@@ -1158,6 +1165,9 @@ class Scenario:
     pairs: list = field(default_factory=list)  # BoundPairs (tight orbits that must hold)
     trails: float = 0.0  # trail fade time [s]
     algorithm: str | None = None  # None: by body count
+    # Its measured speed (bench, steps/s at full scale on the reference machine) over
+    # estimate_ips()'s, where that model is off
+    measured_speed: float = 1.0
     theta: float = 0.3  # Barnes-Hut opening angle (cell side / distance), see the module docstring
     tips: list = field(default_factory=list)
     check_time: float = 0.0  # simulated time --verify runs (default: 3 show periods)
@@ -1176,6 +1186,9 @@ class Scenario:
     realism_early_checks: list = field(default_factory=list)
     virial_prefix: str = ""  # ids of the subsystem whose virial ratio is reported
     color_mode: str = "Groups"  # the starting colour mode, one of COLOR_MODES
+    # The starting exposure [EV] against the automatic one: below 0 where what fills the view (a
+    # belt) would otherwise be as bright as the white point allows
+    exposure_ev: float = 0.0
     styles: dict = field(default_factory=dict)  # body id or id group -> style()
     # The radius [m] at which a body with a radius in the Bodies section has the light of one
     # without, (R / R_ref)^2 of it otherwise
@@ -1235,12 +1248,18 @@ def realism_speed(options, acting, interval=1):
     return 1 / (steps + extra * (steps if interval == 1 else 1 / interval))
 
 
-def style(color, brightness=1.0):
+def style(color, brightness=1.0, radius=None, albedo=None):
     """How the simulator draws a group of bodies (Graphics.render.groups): an sRGB "#rrggbb"
-    colour and a brightness (0 draws the group as hidden)."""
+    colour and a brightness (0 draws the group as hidden), and for its bodies that the Bodies
+    section gives no radius, the `radius` [m] of each (of a sphere of the cross-section it stands
+    for: a ring particle's share of its ring's area) and its `albedo`, as body_entry()'s."""
     assert re.fullmatch(r"#[0-9a-fA-F]{6}", color), f"colour {color!r} is not #rrggbb"
     assert GROUP_BRIGHTNESS_RANGE[0] <= brightness <= GROUP_BRIGHTNESS_RANGE[1], brightness
-    return {"color": color, "brightness": brightness}
+    assert radius is None or radius > 0, radius
+    assert albedo is None or 0 <= albedo <= ALBEDO_MAX, albedo
+    return {"color": color, "brightness": brightness,
+            **({"radius_m": radius} if radius is not None else {}),
+            **({"albedo": albedo} if albedo is not None else {})}
 
 
 SCENARIOS = {}
@@ -2681,6 +2700,39 @@ def densest(pos, radius):
     return c
 
 
+# Saturn's ring segments: inner, outer [km], relative particle surface density (~ optical depth)
+SATURN_RING_SEGMENTS = [(66900, 74510, 0.02),  # D ring
+        (74658, 91975, 0.12),  # C ring
+        (91975, 117507, 1.00),  # B ring
+        (117507, 122340, 0.07),  # Cassini Division
+        (122340, 133410, 0.50),  # A ring, inside the Encke gap (Pan)
+        (133740, 136485, 0.42),  # A ring between the Encke and Keeler (Daphnis) gaps
+        (136530, 136775, 0.42)]  # A ring outer edge
+SATURN_RING_INNER = SATURN_RING_SEGMENTS[0][0] * KM
+
+
+def saturn_ring_radii(rng, n):
+    """The radii [m] of `n` particles of Saturn's rings: the D, C, B and A rings with the Cassini
+    Division and the Encke and Keeler gaps, by their surface densities, and the narrow F ring (a
+    sixtieth of them)."""
+    n_f = n // 60  # the narrow F ring
+    area = np.array([w * (r2 ** 2 - r1 ** 2) for r1, r2, w in SATURN_RING_SEGMENTS])
+    counts = np.floor((n - n_f) * area / area.sum()).astype(int)
+    counts[2] += n - n_f - counts.sum()
+    radii = []
+    for (r1, r2, _), count in zip(SATURN_RING_SEGMENTS, counts):
+        # ringlets and density waves: random radial modulation of the particle density
+        waves = [(rng.uniform(300, 3000), rng.uniform(0, 2 * math.pi)) for _ in range(4)]
+        got = []
+        while sum(len(g) for g in got) < count:
+            r = np.sqrt(rng.uniform(r1 ** 2, r2 ** 2, 2 * count + 100))
+            mod = 1 + sum(0.18 * np.sin(2 * math.pi * r / lam + ph) for lam, ph in waves)
+            got.append(r[rng.random(len(r)) * 1.8 < mod])
+        radii.append(np.concatenate(got)[:count])
+    radii.append(140220 + 25 * rng.standard_normal(n_f))  # F ring core
+    return np.concatenate(radii) * KM
+
+
 @scenario("saturn-rings", "disks",
         "Saturn's rings with their gaps, shepherd moons and major moons (250k bodies)")
 def saturn_rings(rng, scale, realism=()):
@@ -2713,31 +2765,8 @@ def saturn_rings(rng, scale, realism=()):
     system, pairs = build_system("Saturn", saturn, moons, circular_mu)
     s = system.index("Saturn")
 
-    # Ring segments: inner, outer [km], relative particle surface density (~ optical depth)
-    segments = [(66900, 74510, 0.02),  # D ring
-            (74658, 91975, 0.12),  # C ring
-            (91975, 117507, 1.00),  # B ring
-            (117507, 122340, 0.07),  # Cassini Division
-            (122340, 133410, 0.50),  # A ring, inside the Encke gap (Pan)
-            (133740, 136485, 0.42),  # A ring between the Encke and Keeler (Daphnis) gaps
-            (136530, 136775, 0.42)]  # A ring outer edge
     n = scaled(250_000, scale, 1000)
-    n_f = n // 60  # the narrow F ring
-    area = np.array([w * (r2 ** 2 - r1 ** 2) for r1, r2, w in segments])
-    counts = np.floor((n - n_f) * area / area.sum()).astype(int)
-    counts[2] += n - n_f - counts.sum()
-    radii = []
-    for (r1, r2, _), count in zip(segments, counts):
-        # ringlets and density waves: random radial modulation of the particle density
-        waves = [(rng.uniform(300, 3000), rng.uniform(0, 2 * math.pi)) for _ in range(4)]
-        got = []
-        while sum(len(g) for g in got) < count:
-            r = np.sqrt(rng.uniform(r1 ** 2, r2 ** 2, 2 * count + 100))
-            mod = 1 + sum(0.18 * np.sin(2 * math.pi * r / lam + ph) for lam, ph in waves)
-            got.append(r[rng.random(len(r)) * 1.8 < mod])
-        radii.append(np.concatenate(got)[:count])
-    radii.append(140220 + 25 * rng.standard_normal(n_f))  # F ring core
-    r = np.concatenate(radii) * KM
+    r = saturn_ring_radii(rng, n)
     th = rng.uniform(0, 2 * math.pi, len(r))
     v = np.sqrt(circular_mu(G * saturn, r) / r)
     ring = Bodies.group("ring-", 0.0, planar(np.stack([r * np.cos(th), r * np.sin(th)], -1)),
@@ -2755,7 +2784,7 @@ def saturn_rings(rng, scale, realism=()):
             "the rings flat; without it the moons keep their nodes. Ring particles are "
             "massless; moons have their real masses.", View(1.6e8, elevation=25),
             show_period=orbital_period(G * saturn, mimas), show_seconds=12,
-            dt_max=orbital_period(G * saturn, 66900 * KM) / STEPS_PER_ORBIT, pairs=pairs,
+            dt_max=orbital_period(G * saturn, SATURN_RING_INNER) / STEPS_PER_ORBIT, pairs=pairs,
             # 20 days: over Mimas' 21 orbits its node regresses by 20 degrees, enough to tell J4
             # and J6 (1.5%) from its short-period terms (0.15 degrees)
             trails=0.4, theta=0.6, check_time=20 * DAY,
@@ -2843,10 +2872,10 @@ def binary_black_hole(rng, scale):
             styles={"gas": style("#ffb070")})
 
 
-@scenario("solar-system-belts", "disks",
-        "Planets plus the asteroid belt, Hildas, Trojans and Kuiper belt (50k bodies)")
-def solar_system_belts(rng, scale):
-    system, pairs = solar_system_at(HORIZONS_J2000, BARYCENTRES_J2000, moons=False)
+def small_bodies(rng, system, pairs, n):
+    """`n` massless small bodies of the Solar System `system` (solar_system_at(), with its bound
+    `pairs`), in its frame: the main belt with its Kirkwood gaps (55%), the Hildas (4%), Jupiter's
+    Trojans (9%) and the Kuiper belt (32%), on orbits inclined to the invariable plane."""
     sun = system.index("Sun")
     jup = system.index("Jupiter")
     nep = system.index("Neptune")
@@ -2858,7 +2887,6 @@ def solar_system_belts(rng, scale):
             0.0)
     lam_of = lambda i: math.atan2(*((system.pos[i] - system.pos[sun]) @ to_ecliptic)[1::-1])
     tilts = lambda sigma: (rng.rayleigh(sigma * DEG), rng.uniform(0, 2 * math.pi, len(sigma)))
-    n = scaled(50_000, scale, 1000)
     counts = particle_counts(n, [0.55, 0.04, 0.09, 0.32])
     mu_sun = G * M_SUN
     parts = []
@@ -2917,8 +2945,21 @@ def solar_system_belts(rng, scale):
     kuiper = Bodies.group("kuiper-", 0.0, r, v).turned(to_ecliptic)
 
     inner = Bodies.concat(*parts).turned(to_ecliptic).moved(system.pos[sun], system.vel[sun])
-    bodies = Bodies.concat(system, inner, kuiper).in_com_frame()
-    T_j = orbital_period(G * M_SUN, a_j)
+    return Bodies.concat(inner, kuiper)
+
+
+# The small bodies' colours: the main belt, the Hildas, the Trojans and the Kuiper belt
+SMALL_BODY_COLORS = {"mainbelt": "#c9b79c", "hilda": "#ffb36b", "trojan": "#7fe0b0",
+        "kuiper": "#8fb8ff"}
+
+
+@scenario("solar-system-belts", "disks",
+        "Planets plus the asteroid belt, Hildas, Trojans and Kuiper belt (50k bodies)")
+def solar_system_belts(rng, scale):
+    system, pairs = solar_system_at(HORIZONS_J2000, BARYCENTRES_J2000, moons=False)
+    n = scaled(50_000, scale, 1000)
+    bodies = Bodies.concat(system, small_bodies(rng, system, pairs, n)).in_com_frame()
+    T_j = orbital_period(G * M_SUN, next(p.a for p in pairs if p.secondary == "Jupiter"))
     return Scenario(bodies, f"The Solar System at J2000 with {n:,} small bodies: the main "
             "asteroid belt with its Kirkwood gaps, the Hilda group in 3:2 resonance with "
             "Jupiter, Jupiter's Trojan swarms at L4 and L5, and the Kuiper belt (cold and hot "
@@ -2934,8 +2975,202 @@ def solar_system_belts(rng, scale):
                     "Zoom out (mouse wheel) for the Kuiper belt at 30-50 AU.",
                     "Turn the view edge-on (left-drag) to compare the belts' thickness: the "
                     "Trojans are the puffiest, the cold classical Kuiper belt the flattest."],
-            styles=PLANET_STYLES | {"mainbelt": style("#c9b79c"), "hilda": style("#ffb36b"),
-                    "trojan": style("#7fe0b0"), "kuiper": style("#8fb8ff")})
+            styles=PLANET_STYLES | {group: style(color)
+                    for group, color in SMALL_BODY_COLORS.items()})
+
+
+# The share of the light falling on Saturn's B ring that it blocks (a normal optical depth of 1.6),
+# which SATURN_RING_SEGMENTS' densities are relative to
+SATURN_B_RING_COVERAGE = 0.8
+
+# The other giant planets' rings: inner and outer radius [km], normal optical depth, and the RMS
+# inclination of their particles' orbits to the planet's equator [deg] (a thick ring's).
+# Jupiter's (Ockert-Bell et al. 1999, Burns et al. 1999: dust off its small inner moons): the
+# halo, a torus 12,500 km thick, the main ring, and the gossamer rings of Amalthea and Thebe, as
+# thick as those moons' orbits are inclined.
+# Uranus' ten narrow rings (French et al. 1991, mean widths): 6, 5, 4, alpha, beta, eta, gamma,
+# delta, lambda and epsilon, by far the widest.
+# Neptune's (Porco et al. 1995): Galle, Le Verrier, Lassell and Adams.
+PLANET_RINGS = {
+    "Jupiter": [(92_000, 122_500, 1e-6, 3.0), (122_500, 129_000, 5.9e-6, 0.0),
+            (129_000, 182_000, 1e-7, 0.37), (129_000, 226_000, 3e-8, 1.09)],
+    "Uranus": [(41_836, 41_838, 0.3, 0.0), (42_232.5, 42_235.5, 0.5, 0.0),
+            (42_568.5, 42_571.5, 0.3, 0.0), (44_714.5, 44_721.5, 0.4, 0.0),
+            (45_656.5, 45_665.5, 0.3, 0.0), (47_174, 47_176, 0.3, 0.0),
+            (47_625, 47_629, 1.5, 0.0), (48_297.5, 48_302.5, 0.5, 0.0),
+            (50_022, 50_024, 0.1, 0.0), (51_120, 51_178, 1.5, 0.0)],
+    "Neptune": [(40_900, 42_900, 1e-4, 0.0), (53_145, 53_255, 6.2e-3, 0.0),
+            (53_255, 57_200, 1e-4, 0.0), (62_915, 62_950, 0.011, 0.0)],
+}
+# The arcs of Neptune's Adams ring (Fraternite, Egalite, Liberte, Courage): the ring's index in
+# PLANET_RINGS, the share of its particles in them (they are about ten times as dense as the rest
+# of it), and where each is along the ring and how long [deg]
+ADAMS_ARCS = (3, 1 / 3, [(0.0, 9.6), (12.5, 4.1), (26.0, 4.1), (34.0, 1.0)])
+
+
+def covered_area(rings):
+    """The area [m^2] that `rings` (as PLANET_RINGS') cover: each one's own times the share of the
+    light it blocks, 1 - exp(-optical depth)."""
+    return np.array([math.pi * ((r2 * KM) ** 2 - (r1 * KM) ** 2) * -math.expm1(-tau)
+            for r1, r2, tau, _ in rings])
+
+
+def equatorial_frame(pole):
+    """The rotation matrix from a body's equatorial frame (z along its unit `pole`) to the
+    reference frame."""
+    pole = np.asarray(pole, float)
+    x = np.cross([0.0, 0.0, 1.0], pole)
+    x = x / np.linalg.norm(x) if np.linalg.norm(x) > 1e-12 else np.array([1.0, 0.0, 0.0])
+    return np.stack([x, np.cross(pole, x), pole], -1)
+
+
+def ring_states(rng, n, mu, pole, rings, arcs=None):
+    """The positions and velocities of `n` massless particles of the `rings` (as PLANET_RINGS') of
+    a body of mu = G m with the spin axis `pole`, from it: on circular orbits that go round with
+    its spin, in its equator but for the rings with an inclination, shared among the rings by the
+    area each covers (covered_area()), so that every particle stands for the same cross-section.
+    `arcs`: as ADAMS_ARCS."""
+    covered = covered_area(rings)
+    counts = np.floor(n * covered / covered.sum()).astype(int)
+    counts[np.argmax(covered)] += n - counts.sum()
+    parts = []
+    for k, ((r1, r2, _, inclination), count) in enumerate(zip(rings, counts)):
+        r = np.sqrt(rng.uniform((r1 * KM) ** 2, (r2 * KM) ** 2, count))
+        longitude = rng.uniform(0, 2 * math.pi, count)
+        if arcs and arcs[0] == k:
+            _, share, spans = arcs
+            lengths = np.array([length for _, length in spans])
+            span = rng.choice(len(spans), count, p=lengths / lengths.sum())
+            start, length = np.array(spans)[span].T
+            longitude = np.where(rng.random(count) < share,
+                    (start + length * rng.random(count)) * DEG, longitude)
+        inc = rng.rayleigh(inclination * DEG, count) if inclination else np.zeros(count)
+        node = rng.uniform(0, 2 * math.pi, count)
+        parts.append(orbit_state(mu, r, 0.0, 0.0, longitude - node, inc, node))
+    pos, vel = (np.concatenate(x) for x in zip(*parts))
+    turn = equatorial_frame(pole)
+    return pos @ turn.T, vel @ turn.T
+
+
+# What solar-system-full's small bodies are as bright as together: this many bodies of the
+# reference radius (solar-system-belts' count), however many particles they are
+SMALL_BODY_LIGHT = 50_000
+
+
+@scenario("solar-system-full", "disks",
+        "The Solar System with its moons, the four giants' rings and the belts (1M bodies)")
+def solar_system_full(rng, scale):
+    system, pairs = solar_system_at(HORIZONS_J2000, BARYCENTRES_J2000)
+    n = scaled(1_000_000, scale, 4000) - len(system)
+    n_rings = n // 2  # half of the particles for the rings, half for the belts
+    n_saturn, n_uranus, n_dust = particle_counts(n_rings, [0.89, 0.06, 0.05])
+    mu = {planet: G * system.mass[system.index(planet)] for planet in ("Saturn", *PLANET_RINGS)}
+    pole = {planet: rotation(planet, J2000_EPOCH)[0] for planet in mu}
+
+    def around(planet, pos, vel):  # from the planet's frame to the system's
+        k = system.index(planet)
+        return pos + system.pos[k], vel + system.vel[k]
+
+    # Saturn's, as saturn-rings'
+    r = saturn_ring_radii(rng, n_saturn)
+    longitude = rng.uniform(0, 2 * math.pi, n_saturn)
+    v = np.sqrt(mu["Saturn"] / r)
+    turn = equatorial_frame(pole["Saturn"])
+    saturn_ring = Bodies.group("saturn-ring-", 0.0, *around("Saturn",
+            planar(np.stack([r * np.cos(longitude), r * np.sin(longitude)], -1)) @ turn.T,
+            planar(np.stack([-v * np.sin(longitude), v * np.cos(longitude)], -1)) @ turn.T))
+    saturn_covered = sum(SATURN_B_RING_COVERAGE * w * math.pi * ((r2 * KM) ** 2 - (r1 * KM) ** 2)
+            for r1, r2, w in SATURN_RING_SEGMENTS)
+    uranus_ring = Bodies.group("uranus-ring-", 0.0, *around("Uranus", *ring_states(rng, n_uranus,
+            mu["Uranus"], pole["Uranus"], PLANET_RINGS["Uranus"])))
+    # Jupiter's and Neptune's dust, one group: their particles shared by the areas they cover, so
+    # that each stands for the same cross-section
+    dust = {planet: covered_area(PLANET_RINGS[planet]).sum() for planet in ("Neptune", "Jupiter")}
+    n_neptune = round(n_dust * dust["Neptune"] / sum(dust.values()))
+    dust_states = [around(planet, *ring_states(rng, count, mu[planet], pole[planet],
+            PLANET_RINGS[planet], ADAMS_ARCS if planet == "Neptune" else None))
+            for planet, count in (("Neptune", n_neptune), ("Jupiter", n_dust - n_neptune))]
+    dust_ring = Bodies.group("dust-ring-", 0.0, *(np.concatenate(x) for x in zip(*dust_states)))
+    # A ring particle as a sphere of the cross-section it stands for
+    ring_radius = lambda covered, count: math.sqrt(covered / count / math.pi)
+
+    belts = small_bodies(rng, system, pairs, n - n_rings)
+    # The Hildas with the main belt, numbered on from it, so that the legend has a row for every
+    # group
+    hildas = np.char.startswith(belts.ids, "hilda-")
+    numbers = np.char.startswith(belts.ids, "mainbelt-").sum() + np.arange(hildas.sum())
+    belts.ids = belts.ids.astype(object)
+    belts.ids[hildas] = np.char.add("mainbelt-", numbers.astype(str))
+    belts.ids = belts.ids.astype(str)
+    small_radius = SOLAR_SYSTEM_REFERENCE_RADIUS * math.sqrt(SMALL_BODY_LIGHT / len(belts))
+    bodies = Bodies.concat(system, saturn_ring, uranus_ring, dust_ring, belts).in_com_frame()
+
+    inner = {"Saturn": SATURN_RING_INNER} | {planet: min(r1 for r1, _, _, _ in rings) * KM
+            for planet, rings in PLANET_RINGS.items()}
+    dt_planet = min(inner, key=lambda planet: orbital_period(mu[planet], inner[planet]))
+    io_period = orbital_period(mu["Jupiter"], next(p.a for p in pairs if p.secondary == "Io"))
+    key = lambda group: legend_key(bodies, group)
+    return Scenario(bodies, "The Solar System at J2000 as in solar-system (the Sun, the planets, "
+            "their 26 major moons, the dwarf planets and Halley's comet, from JPL Horizons), with "
+            f"{n:,} massless particles: the rings of the four giant planets, each in its planet's "
+            "equator (Saturn's D to A rings with the Cassini Division and the F ring, Uranus' ten "
+            "narrow rings round a planet tipped on its side, Neptune's with the arcs of the Adams "
+            "ring, and Jupiter's halo, main and gossamer rings), and the small bodies of "
+            "solar-system-belts (the main belt with its Kirkwood gaps and the Hildas, Jupiter's "
+            "Trojans and the Kuiper belt). A ring particle stands for its share of the area its "
+            "ring covers, so the rings are as bright against their planets as the real ones: "
+            "Saturn's outshine its disc, Uranus' are thin dark threads, and Jupiter's and "
+            "Neptune's, which are dust, a millionth and a thousandth as bright as their planets. "
+            f"The small bodies are together as bright as {SMALL_BODY_LIGHT:,} bodies 200 km "
+            "across. The timestep resolves the inner edge of Jupiter's halo and of Saturn's D "
+            "ring, orbits of 4.3 and 4.9 hours: a few hours pass in a second, so this is a "
+            "scenario to fly through (Tab), not to watch the planets go round.",
+            View(6 * AU, elevation=30), show_period=io_period, show_seconds=6,
+            dt_max=orbital_period(mu[dt_planet], inner[dt_planet]) / STEPS_PER_ORBIT,
+            dt_max_reason=f"{possessive(dt_planet)} innermost ring", pairs=pairs, trails=0.3,
+            theta=0.6,
+            # bench: 744 steps/s, where estimate_ips() has 1,178. Half a million test particles
+            # spread over the belts among 44 massive bodies cost 732 us a step, the model 483 (it
+            # was fitted to 17 massive bodies among 50,000); Saturn's rings 524 (443)
+            measured_speed=0.63, check_time=20 * DAY,
+            check=combined(*(bound_fraction_check(f"ring particles of {planet}",
+                    ids_with_prefix(f"{planet.lower()}-ring-"), planet, a_tolerance=0.01,
+                    required=0.999) for planet in ("Saturn", "Uranus")),
+                    thickness_check("ring particles of Saturn", ids_with_prefix("saturn-ring-"),
+                            "Saturn", floor=0.001 * DEG),
+                    bound_fraction_check("main-belt asteroids and Hildas",
+                            ids_with_prefix("mainbelt-"), "Sun", required=0.98)),
+            tips=["Right-click Saturn, press Shift+C to frame it and F to follow it: its rings, "
+                    "and the moons out to Titan. Uranus' rings stand almost upright, round its "
+                    "equator.",
+                    "Tab flies: the wheel sets the speed, which slows down enough to fly through "
+                    "the rings. The grid (G) is the ecliptic.",
+                    "Uranus' rings are dark threads, and Jupiter's and Neptune's as faint as "
+                    "the real ones: ] brightens the view, Ctrl+Up lifts faint light, and they "
+                    "show best with the planet out of the window.",
+                    f"{key('mainbelt')} and {key('kuiper')} hide the main belt and the Kuiper "
+                    "belt (the legend's keys); zoom out for the Kuiper belt at 30-50 AU."],
+            styles=PLANET_STYLES | {
+                    "saturn-ring": style("#e8dcc0", albedo=0.5,
+                            radius=ring_radius(saturn_covered, n_saturn - n_saturn // 60)),
+                    "uranus-ring": style("#aab4b8", albedo=0.05, radius=ring_radius(
+                            covered_area(PLANET_RINGS["Uranus"]).sum(), n_uranus)),
+                    "dust-ring": style("#c0aea0", albedo=0.05,
+                            radius=ring_radius(sum(dust.values()), n_dust)),
+                    "mainbelt": style(SMALL_BODY_COLORS["mainbelt"], albedo=0.1,
+                            radius=small_radius),
+                    "trojan": style(SMALL_BODY_COLORS["trojan"], albedo=0.07,
+                            radius=small_radius),
+                    "kuiper": style(SMALL_BODY_COLORS["kuiper"], albedo=0.1,
+                            radius=small_radius)},
+            body_data=solar_system_data(J2000_EPOCH),
+            reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS, epoch=J2000_EPOCH,
+            # Two stops under the automatic exposure, which the main belt sets in the starting
+            # view and Saturn's rings in a view of them: at it they are as bright as white
+            # allows, the belt a cream band that drowns the planets inside it
+            exposure_ev=-2.0,
+            # As solar-system's: without their planets' oblateness
+            precessing=("Miranda", "Proteus"))
 
 
 @scenario("stellar-flyby", "disks", "A passing star tears through two debris disks (90k bodies)")
@@ -3692,7 +3927,7 @@ def plan(sc):
     if "all_pairs_relativity" in sc.realism and algorithm != ALL_PAIRS:
         raise ValueError(f"all_pairs_relativity needs {ALL_PAIRS}, not {algorithm}")
     ips = estimate_ips(algorithm, n, sc.theta, int((sc.bodies.mass > 0).sum()), flatness) * (
-            realism_speed(sc.realism_options, acting))
+            realism_speed(sc.realism_options, acting)) * sc.measured_speed
     limits = [(sc.dt_max, sc.dt_max_reason)]
     limits += [(p.dt_limit, f"{p.secondary} around {p.primary}") for p in sc.pairs]
     dt_max, limiter = min(limits, key=lambda lim: lim[0])
@@ -3759,8 +3994,8 @@ def make_config(name, sc, p, csv_path):
             "named_bodies": {"show_labels": True, "scale_by_mass": True},
             "trails_fade_time_s": sc.trails,
             "trails_frame": "World",  # fixed in space, or "Followed": with the followed selection
-            "render": {"color_mode": sc.color_mode, "exposure_ev": 0.0, "bloom": True,
-                    "reference_radius_m": sc.reference_radius,
+            "render": {"color_mode": sc.color_mode, "exposure_ev": sc.exposure_ev,
+                    "bloom": True, "reference_radius_m": sc.reference_radius,
                     "groups": sc.styles},
         },
         # The bodies' physical data by id (radii, relativity, zonal harmonics, poles)
