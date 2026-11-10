@@ -10,13 +10,17 @@
 
 
 namespace {
-// The disc's bounding square, in its radii from its centre in the plane z = 0, through the camera:
+// A pixel's finest level is one of the levels 0 to this
+constexpr int LEVEL_SPAN =
+        Constants::Graphics::GRID_FINER_LEVELS + Constants::Graphics::GRID_COARSER_LEVELS;
+
+// The square of the plane z = 0 that may show, in its radii from its centre, through the camera:
 // camera coordinates, then clip coordinates whose w is the depth in perspective, so that the GPU
 // clips the square at the near plane and interpolates the positions in the plane
 // perspective-correctly
 constexpr std::string_view grid_vertex_shader = R"glsl(
 uniform bool perspective;
-uniform vec3 eye;          // from the disc's centre, in its radii
+uniform vec3 eye;          // from the square's centre, in its radii
 uniform vec3 right;
 uniform vec3 down;
 uniform vec3 forward;
@@ -24,7 +28,7 @@ uniform float scale;       // perspective: the focal length (px); orthographic: 
 uniform vec2 axis_px;      // where the view axis meets the window
 uniform vec2 target_size;  // pixels
 uniform float near_depth;  // perspective: in radii
-out vec2 plane;            // from the disc's centre, in its radii
+out vec2 plane;            // from the square's centre, in its radii
 
 void main() {
     plane = gl_Vertex.xy;
@@ -36,12 +40,12 @@ void main() {
             perspective ? camera.z - 2.0 * near_depth : 0.0, w);
 }
 )glsl";
-// A pixel's lines across x and across y, faded at the disc's rim and as the view turns edge-on
+// A pixel's lines across x and across y, faded where the plane is seen edge-on
 constexpr std::string_view grid_fragment_shader = R"glsl(
-uniform vec2 centre;      // the disc's centre from the grid's origin, in units
-uniform float radius;     // the disc's radius in units
+uniform vec2 centre;      // the square's centre from the grid's origin, in units
+uniform float radius;     // the square's radius in units
 uniform bool perspective;
-uniform vec3 eye;         // from the disc's centre, in its radii
+uniform vec3 eye;         // from the square's centre, in its radii
 uniform float view_sine;  // orthographic: the sine of the view's angle to the plane
 uniform vec4 color;
 in vec2 plane;
@@ -52,7 +56,7 @@ in vec2 plane;
 // 1600x900 with them). A line w px wide covers a pixel up to (w + 1) / 2 px from it.
 float lines(float p, float units_per_px) {
     float u = log2(MIN_SPACING_PX * units_per_px) / LOG2_FACTOR;
-    float level = clamp(floor(u) + 1.0, -float(LEVEL_SPAN), float(LEVEL_SPAN));
+    float level = clamp(floor(u) + 1.0, 0.0, float(LEVEL_SPAN));
     float per_unit = exp2(-level * LOG2_FACTOR);  // lines per unit
     float spacing_px = MIN_SPACING_PX * exp2((level - u) * LOG2_FACTOR);
     float lit = 0.0;
@@ -76,9 +80,8 @@ void main() {
     vec2 per_px = max(vec2(length(vec2(dFdx(p.x), dFdy(p.x))), length(vec2(dFdx(p.y), dFdy(p.y)))),
             vec2(1e-30));
     float sine = perspective ? abs(eye.z) / length(vec3(plane, 0.0) - eye) : view_sine;
-    float fade = (1.0 - smoothstep(FADE_START, 1.0, length(plane)))
-            * smoothstep(EDGE_ON_MIN, EDGE_ON_FULL, sine);
-    if (fade == 0.0) {  // beyond the disc's rim, or edge-on
+    float fade = smoothstep(EDGE_ON_MIN, EDGE_ON_FULL, sine);
+    if (fade == 0.0) {  // edge-on
         discard;
     }
     float lit = max(lines(p.x, per_px.x), lines(p.y, per_px.y));
@@ -98,13 +101,12 @@ std::string shader_source(std::string_view body) {
                        "#define LEVELS {}\n"
                        "#define LEVEL_SPAN {}\n"
                        "#define HALF_WIDENING_PX {:.6f}\n"
-                       "#define FADE_START {:.6f}\n"
                        "#define EDGE_ON_MIN {:.6f}\n"
                        "#define EDGE_ON_FULL {:.6f}\n",
                    GRID_SPACING_FACTOR, std::log2(GRID_SPACING_FACTOR), GRID_MIN_SPACING_PX,
                    std::log2(GRID_FULL_SPACING_PX / GRID_MIN_SPACING_PX), GRID_LEVELS,
-                   GRID_LEVEL_SPAN, (GRID_FULL_WIDTH_PX - 1.f) / 2.f, GRID_FADE_START,
-                   GRID_EDGE_ON_SINES.first, GRID_EDGE_ON_SINES.second)
+                   LEVEL_SPAN, (GRID_FULL_WIDTH_PX - 1.f) / 2.f, GRID_EDGE_ON_SINES.first,
+                   GRID_EDGE_ON_SINES.second)
            + std::string(body);
 }
 
@@ -116,14 +118,58 @@ float smoothstep(float edge0, float edge1, float x) {
 }  // namespace
 
 
-double GridMath::centre_scale(const Projection& projection, Projection::Vec look_at) {
+// Under the eye at the height h the plane is seen at the sine 1, and at the distance r from
+// there at h / sqrt(h^2 + r^2): the square reaches r = h / s for the sine s the grid has faded
+// out at, which holds every point seen at more. In orthographic a window offset (u, v) px is
+// the point of the plane eye + (u right + v down) / scale + t forward, whose z is 0.
+std::optional<GridMath::Extent> GridMath::extent(const Projection& projection,
+        sf::Vector2<double> window_size) {
+    using Vec = Projection::Vec;
+    const double edge_on = Constants::Graphics::GRID_EDGE_ON_SINES.first;
+    const Vec eye = projection.eye_position();
     if (projection.kind == Projection::Kind::ORTHOGRAPHIC) {
-        return projection.reference_scale;
+        const double sine = std::abs(projection.forward.z);
+        if (!(sine > edge_on) || !(window_size.x > 0.0 && window_size.y > 0.0)) {
+            return std::nullopt;
+        }
+        // Under where the view's axis meets the window, as far as the farthest corner from there
+        const Vec centre = eye - eye.z / projection.forward.z * projection.forward;
+        const sf::Vector2<double> reach_px(
+                std::max(projection.axis_px.x, window_size.x - projection.axis_px.x),
+                std::max(projection.axis_px.y, window_size.y - projection.axis_px.y));
+        return Extent{.centre = {centre.x, centre.y, 0.0},
+                .radius_m = reach_px.length() / projection.scale / sine,
+                .scale = projection.scale};
     }
-    const Projection::Vec target = projection.to_camera(look_at);
-    const Projection::Vec centre = projection.to_camera({look_at.x, look_at.y, 0.0});
-    return projection.reference_scale * std::sqrt(target.dot(target))
-           / std::max(std::sqrt(centre.dot(centre)), projection.near_m);
+    const double height_m = std::abs(eye.z);
+    const double radius_m = height_m / edge_on;
+    // Nothing of the square as far as the near plane: its corners are its farthest points
+    if (!(height_m > 0.0)
+            || std::sqrt(height_m * height_m + 2.0 * radius_m * radius_m) < projection.near_m) {
+        return std::nullopt;
+    }
+    return Extent{.centre = {eye.x, eye.y, 0.0}, .radius_m = radius_m,
+            .scale = projection.scale / height_m};
+}
+
+// The view's axis meets the plane h / s from the eye, s the sine of its angle to the plane
+std::optional<double> GridMath::view_scale(const Projection& projection) {
+    if (projection.kind == Projection::Kind::ORTHOGRAPHIC) {
+        return projection.scale;
+    }
+    const double height = projection.eye_position().z;
+    if (height == 0.0) {
+        return std::nullopt;
+    }
+    const double sine = std::abs(projection.forward.z);
+    const bool looks_at = height * projection.forward.z < 0.0
+                          && sine > Constants::Graphics::GRID_EDGE_ON_SINES.first;
+    return projection.scale / std::abs(height) * (looks_at ? sine : 1.0);
+}
+
+double GridMath::unit_m(double scale) {
+    using namespace Constants::Graphics;
+    return std::pow(GRID_SPACING_FACTOR, finest_level(scale) - GRID_FINER_LEVELS);
 }
 
 int GridMath::finest_level(double unit_px) {
@@ -153,8 +199,7 @@ float GridMath::line_width(float weight) {
 
 float GridMath::lines(float p, float units_per_px) {
     using namespace Constants::Graphics;
-    const int level =
-            std::clamp(finest_level(1.0 / units_per_px), -GRID_LEVEL_SPAN, GRID_LEVEL_SPAN);
+    const int level = std::clamp(finest_level(1.0 / units_per_px), 0, LEVEL_SPAN);
     auto spacing = static_cast<float>(std::pow(GRID_SPACING_FACTOR, level));
     float lit = 0.f;
     for (int k = 0; k < GRID_LEVELS; k++) {
@@ -167,10 +212,6 @@ float GridMath::lines(float p, float units_per_px) {
         spacing *= static_cast<float>(GRID_SPACING_FACTOR);
     }
     return lit;
-}
-
-float GridMath::radial_fade(float r) {
-    return 1.f - smoothstep(Constants::Graphics::GRID_FADE_START, 1.f, r);
 }
 
 float GridMath::edge_on_fade(float sine) {
@@ -191,22 +232,21 @@ Grid::Grid() : square(sf::PrimitiveType::TriangleStrip, 4) {
     shader.setUniform("color", sf::Glsl::Vec4(Constants::Graphics::GRID_COLOR));
 }
 
-void Grid::draw(sf::RenderTarget& target, const Projection& projection, Projection::Vec look_at) {
+void Grid::draw(sf::RenderTarget& target, const Projection& projection) {
     using namespace Constants::Graphics;
     using Vec = Projection::Vec;
     const sf::Vector2f size(target.getSize());
-    if (size.y == 0.f) {  // a window without height, whose camera has no scale
+    const std::optional<GridMath::Extent> extent =
+            GridMath::extent(projection, sf::Vector2<double>(size));
+    if (!extent) {
         return;
     }
-    // In the plane z = 0 under the target, GRID_RADIUS half window heights wide at its scale
-    const Vec centre(look_at.x, look_at.y, 0.0);
-    const double centre_scale = GridMath::centre_scale(projection, look_at);
-    const double radius_m = GRID_RADIUS * size.y / 2.0 / centre_scale;
+    const Vec centre = extent->centre;
+    const double radius_m = extent->radius_m;
     // The shader's unit, and its origin: the multiple of the coarsest spacing it may draw nearest
     // to the centre (std::remainder() is exact), so that its positions stay small
-    const double unit_m = std::pow(GRID_SPACING_FACTOR, GridMath::finest_level(centre_scale));
-    const double coarsest_m =
-            unit_m * std::pow(GRID_SPACING_FACTOR, GRID_LEVEL_SPAN + GRID_LEVELS - 1);
+    const double unit_m = GridMath::unit_m(extent->scale);
+    const double coarsest_m = unit_m * std::pow(GRID_SPACING_FACTOR, LEVEL_SPAN + GRID_LEVELS - 1);
     shader.setUniform("centre",
             sf::Glsl::Vec2(static_cast<float>(std::remainder(centre.x, coarsest_m) / unit_m),
                     static_cast<float>(std::remainder(centre.y, coarsest_m) / unit_m)));

@@ -790,10 +790,10 @@ void Graphics::update_velocity_scale() {
     }
 }
 
-// The reference grid in the x-y plane, under the target: the bodies' light covers it
+// The reference grid in the x-y plane: the bodies' light covers it
 void Graphics::draw_grid() {
     if (show_grid) {
-        grid.draw(window, camera.projection(), camera.view().target);
+        grid.draw(window, camera.projection());
     }
 }
 
@@ -1231,16 +1231,19 @@ void Graphics::draw_ui() {
     draw_tooltip();
 }
 
-// The config panel's camera, and the grid's scale at its target: what the wheel, P and R change.
-// In flight its speed replaces its distance.
+// The config panel's camera, and the grid's spacing where it looks at the plane: what the wheel,
+// P and R change. In flight its speed replaces its distance.
 void Graphics::update_camera_panel() {
     ConfigDisplayedData& data = config_panel.data();
     data.projection = projection_name(camera.view().kind);
     data.camera_distance_m = camera.view().distance_m;
     data.flight_speed_m_s = flying ? std::optional(flight.speed() * camera.view().distance_m)
                                    : std::nullopt;
-    data.grid_spacing_m = std::pow(Constants::Graphics::GRID_SPACING_FACTOR,
-            GridMath::full_level(GridMath::centre_scale(camera.projection(), camera.view().target)));
+    const std::optional<double> grid_scale = GridMath::view_scale(camera.projection());
+    data.grid_spacing_m = grid_scale ? std::optional(std::pow(
+                                               Constants::Graphics::GRID_SPACING_FACTOR,
+                                               GridMath::full_level(*grid_scale)))
+                                     : std::nullopt;
     data.window_px = sf::Vector2<uint32_t>(camera.window_size());
 }
 

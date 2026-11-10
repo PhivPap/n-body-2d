@@ -25,7 +25,9 @@ struct ConfigDisplayedData {
     sf::Vector2<uint32_t> window_px;
     bool vsync;
     bool grid;
-    double grid_spacing_m;  // of its lines at full weight at the camera's target
+    // Of the grid's lines at full weight where the camera looks at the plane; none with the eye
+    // in it
+    std::optional<double> grid_spacing_m;
     uint32_t max_fps;
     bool selection_show;
     bool selection_show_center_of_mass;

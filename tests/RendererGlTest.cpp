@@ -1298,15 +1298,13 @@ Projection looking_down(Projection::Kind kind, Projection::Vec look_at, double s
 }
 
 // The grid's 8-bit brightness at each pixel of a view straight down at the plane, at `scale` px/m
-// there, around the point under `look_at`, by GridMath: lines at the world's multiples, faded at
-// the disc's rim, `radius_px` from the centre. Units are the lines' finest level at `unit_scale`
-// px/m, the target's.
-std::vector<float> expected_grid(sf::Vector2u size, Projection::Vec look_at, double scale,
-        double radius_px, double unit_scale) {
+// there, over `look_at`, by GridMath: lines at the world's multiples
+std::vector<float> expected_grid(sf::Vector2u size, Projection::Vec look_at, double scale) {
     using namespace Constants::Graphics;
-    const double unit_m = std::pow(GRID_SPACING_FACTOR, GridMath::finest_level(unit_scale));
+    const double unit_m = GridMath::unit_m(scale);
     const double coarsest_m =
-            unit_m * std::pow(GRID_SPACING_FACTOR, GRID_LEVEL_SPAN + GRID_LEVELS - 1);
+            unit_m * std::pow(GRID_SPACING_FACTOR,
+                             GRID_FINER_LEVELS + GRID_COARSER_LEVELS + GRID_LEVELS - 1);
     const auto units_per_px = static_cast<float>(1.0 / (unit_m * scale));
     const auto along = [&](double world_m) {
         return static_cast<float>(std::remainder(world_m, coarsest_m) / unit_m);
@@ -1318,22 +1316,25 @@ std::vector<float> expected_grid(sf::Vector2u size, Projection::Vec look_at, dou
             const float lit = std::max(
                     GridMath::lines(along(look_at.x + offset_px.x / scale), units_per_px),
                     GridMath::lines(along(look_at.y - offset_px.y / scale), units_per_px));
-            const double r = offset_px.length() / radius_px;
-            expected.push_back(GRID_COLOR.a * lit * GridMath::radial_fade(static_cast<float>(r)));
+            expected.push_back(GRID_COLOR.a * lit);
         }
     }
     return expected;
 }
 
 // The reference grid in an 8-bit target: views straight down in either projection against
-// GridMath pixel by pixel, at targets off the origin; orthographic showing the plane under a target
-// off it, behind the eye too, where perspective shows nothing; perspective showing it farther than
-// the target with coarser lines; the near plane; nothing edge-on; a disc reaching behind the eye
-// clipped, nothing above the horizon; and in a turned view the line under the target on the
-// window's vertical centre line
+// GridMath pixel by pixel, over points off the origin, the whole window lit; orthographic
+// showing the plane under a target off it, behind the eye too, where perspective shows nothing;
+// perspective showing it farther than the target with coarser lines; the near plane; nothing
+// edge-on; the plane wherever it is in view, whatever the camera's target (a target a thousandth
+// of the eye's height ahead of it); fading towards the horizon by the sine of each pixel's line
+// of sight, from above and from below, with nothing beyond it; an oblique orthographic view
+// pixel by pixel, its lines across y farther apart than those across x; and in a turned view the
+// line under the target on the window's vertical centre line
 void test_grid() {
     using Kind = Projection::Kind;
     using Vec = Projection::Vec;
+    using namespace Constants::Graphics;
     constexpr double DEG = std::numbers::pi / 180.0;
     const sf::Vector2u size(511, 127);  // the view axis at a pixel's centre
     sf::RenderTexture target;
@@ -1343,9 +1344,9 @@ void test_grid() {
         return;
     }
     Grid grid;
-    const auto draw = [&](const Projection& projection, Vec look_at) {
+    const auto draw = [&](const Projection& projection) {
         target.clear(sf::Color::Black);
-        grid.draw(target, projection, look_at);
+        grid.draw(target, projection);
         target.display();
         return target.getTexture().copyToImage();
     };
@@ -1368,78 +1369,152 @@ void test_grid() {
         }
         return lit;
     };
-    const auto camera = [&](Kind kind, Vec look_at, double distance_m, double pitch_deg,
-                                double fov_deg) {
+    const auto orbit_camera = [&](Kind kind, Vec look_at, double distance_m, double pitch_deg,
+                                      double fov_deg) {
         return Camera({.kind = kind, .target = look_at, .distance_m = distance_m,
                               .yaw_rad = -90.0 * DEG, .pitch_rad = pitch_deg * DEG,
                               .fov_rad = fov_deg * DEG},
-                sf::Vector2<double>(size))
-                .projection();
+                sf::Vector2<double>(size));
+    };
+    const auto camera = [&](Kind kind, Vec look_at, double distance_m, double pitch_deg,
+                                double fov_deg) {
+        return orbit_camera(kind, look_at, distance_m, pitch_deg, fov_deg).projection();
     };
 
     // The finest level 64 m apart, 24 px: at a quarter weight, the next at three quarters
     const double scale = 0.375;
-    const double radius_px = Constants::Graphics::GRID_RADIUS * size.y / 2.0;
     for (const Vec look_at : {Vec(), Vec(1e3 + 100.0, -37.0, 0.0), Vec(3e12 + 21.0, -7e11, 0.0)}) {
-        const std::vector<float> expected = expected_grid(size, look_at, scale, radius_px, scale);
+        const std::vector<float> expected = expected_grid(size, look_at, scale);
         for (const Kind kind : {Kind::PERSPECTIVE, Kind::ORTHOGRAPHIC}) {
-            CHECK(difference(draw(looking_down(kind, look_at, scale, size), look_at), expected)
-                    <= 1.5f);
+            CHECK(difference(draw(looking_down(kind, look_at, scale, size)), expected) <= 1.5f);
         }
         for (const double z : {5.0, -2e4}) {
             const Vec off_plane(look_at.x, look_at.y, z);
-            const sf::Image image =
-                    draw(looking_down(Kind::ORTHOGRAPHIC, off_plane, scale, size), off_plane);
+            const sf::Image image = draw(looking_down(Kind::ORTHOGRAPHIC, off_plane, scale, size));
             CHECK(difference(image, expected) <= 1.5f);
         }
     }
-    const sf::Image on_target = draw(looking_down(Kind::ORTHOGRAPHIC, {}, scale, size), {});
-    CHECK(on_target.getPixel({255, 63}).r == Constants::Graphics::GRID_COLOR.a);
-    CHECK(on_target.getPixel({255 - 24, 30}).r == Constants::Graphics::GRID_COLOR.a / 4);
+    const sf::Image on_target = draw(looking_down(Kind::ORTHOGRAPHIC, {}, scale, size));
+    CHECK(on_target.getPixel({255, 63}).r == GRID_COLOR.a);
+    CHECK(on_target.getPixel({255 - 24, 30}).r == GRID_COLOR.a / 4);
     // The coarsest lines' extra width: a pixel 1 px from one is lit by half of it
-    const float extra_px = (Constants::Graphics::GRID_FULL_WIDTH_PX - 1.f) / 2.f;
-    CHECK(std::abs(on_target.getPixel({256, 30}).r - Constants::Graphics::GRID_COLOR.a * extra_px)
-            <= 1.f);
-    // In perspective, the plane 4 times as far as a target above it: lines by their spacing there,
-    // a level coarser than the target's, on a disc as wide on screen as under a target in the
-    // plane (at the plane's scale: not a quarter as wide)
+    const float extra_px = (GRID_FULL_WIDTH_PX - 1.f) / 2.f;
+    CHECK(std::abs(on_target.getPixel({256, 30}).r - GRID_COLOR.a * extra_px) <= 1.f);
+    // The whole window: the line y = 0, of the coarsest level, at full weight to both edges
+    CHECK(on_target.getPixel({0, 63}).r == GRID_COLOR.a
+            && on_target.getPixel({size.x - 1, 63}).r == GRID_COLOR.a);
+    // In perspective, the plane 4 times as far as a target above it, and 4,000 times: lines by
+    // their spacing there, a level and six levels coarser than at the target's distance
     const Vec above(1e3 + 100.0, -37.0, 3.0 * 1000.0 / scale);
-    CHECK(difference(draw(looking_down(Kind::PERSPECTIVE, above, scale, size), above),
-                  expected_grid(size, above, scale / 4.0, radius_px, scale / 4.0))
+    CHECK(difference(draw(looking_down(Kind::PERSPECTIVE, above, scale, size)),
+                  expected_grid(size, above, scale / 4.0))
             <= 1.5f);
-    // 4,000 times as far: still the whole disc, at the plane's scale
     const Vec high(1e3 + 100.0, -37.0, 3999.0 * 1000.0 / scale);
-    CHECK(difference(draw(looking_down(Kind::PERSPECTIVE, high, scale, size), high),
-                  expected_grid(size, high, scale / 4000.0, radius_px, scale / 4000.0))
+    CHECK(difference(draw(looking_down(Kind::PERSPECTIVE, high, scale, size)),
+                  expected_grid(size, high, scale / 4000.0))
             <= 1.5f);
-    CHECK_NEAR(GridMath::centre_scale(looking_down(Kind::PERSPECTIVE, high, scale, size), high),
-            scale / 4000.0, 1e-12);
-    CHECK(GridMath::centre_scale(looking_down(Kind::PERSPECTIVE, {}, scale, size), {}) == scale);
     // In perspective, nothing of the plane above the eye, nor nearer than the near plane: the eye
     // half the near depth above it, and twice
     const Vec under(0.0, 0.0, -2e4);
-    CHECK(lit_pixels(draw(looking_down(Kind::PERSPECTIVE, under, scale, size), under), 0, size.y)
-            == 0);
+    CHECK(lit_pixels(draw(looking_down(Kind::PERSPECTIVE, under, scale, size)), 0, size.y) == 0);
     const double distance = 1000.0 / scale;
     const double near_m = looking_down(Kind::PERSPECTIVE, {}, scale, size).near_m;
     for (const double eye_height : {0.5 * near_m, 2.0 * near_m}) {
         const Vec look_at(0.0, 0.0, eye_height - distance);
         const uint32_t lit = lit_pixels(
-                draw(looking_down(Kind::PERSPECTIVE, look_at, scale, size), look_at), 0, size.y);
+                draw(looking_down(Kind::PERSPECTIVE, look_at, scale, size)), 0, size.y);
         CHECK(eye_height < near_m ? lit == 0 : lit > 0);
     }
     // Edge-on: the eye in the plane, and orthographic 2 degrees above it
-    CHECK(lit_pixels(draw(camera(Kind::PERSPECTIVE, {}, 2000.0, 0.0, 60.0), {}), 0, size.y) == 0);
-    CHECK(lit_pixels(draw(camera(Kind::ORTHOGRAPHIC, {}, 2000.0, 2.0, 60.0), {}), 0, size.y) == 0);
-    // 10 degrees above the plane with a field of view of 120 degrees, the disc's radius 3.5 times
-    // the eye's distance: clipped behind the eye, the horizon 6.5 px above the centre
-    const sf::Image low = draw(camera(Kind::PERSPECTIVE, {}, 100.0, 10.0, 120.0), {});
+    CHECK(lit_pixels(draw(camera(Kind::PERSPECTIVE, {}, 2000.0, 0.0, 60.0)), 0, size.y) == 0);
+    CHECK(lit_pixels(draw(camera(Kind::ORTHOGRAPHIC, {}, 2000.0, 2.0, 60.0)), 0, size.y) == 0);
+
+    // The plane wherever it is in view, whatever the camera's target: from 1 km above it, 30
+    // degrees down, with the target 2 km away in the plane, 2 m ahead of the eye or 100 km
+    // beyond the plane, the same picture, lit from the bottom row up to the horizon's fade
+    const Camera orbit = orbit_camera(Kind::PERSPECTIVE, {}, 2000.0, 30.0, 60.0);
+    const sf::Image from_orbit = draw(orbit.projection());
+    CHECK(lit_pixels(from_orbit, size.y - 1, size.y) > 10
+            && lit_pixels(from_orbit, 20, 21) > 10);
+    for (const double factor : {1e-3, 50.0}) {
+        Camera flown = orbit;
+        CHECK(flown.scale_distance(factor));
+        const sf::Image from_flight = draw(flown.projection());
+        uint32_t differing = 0;
+        for (uint32_t j = 0; j < size.y; j++) {
+            for (uint32_t i = 0; i < size.x; i++) {
+                differing += std::abs(from_flight.getPixel({i, j}).r - from_orbit.getPixel({i, j}).r)
+                             > 1;
+            }
+        }
+        CHECK(differing == 0);
+    }
+
+    // Towards the horizon: on the window's centre column, the line x = 0 under the eye, every
+    // pixel at the fade of the sine of its line of sight's angle to the plane, and nothing
+    // beyond the horizon; from above the plane and from below it
+    const double focal = size.y / 2.0 / std::tan(30.0 * DEG);
+    for (const double pitch : {45.0, 12.0, -12.0}) {
+        const Projection projection = camera(Kind::PERSPECTIVE, {}, 2000.0, pitch, 60.0);
+        const sf::Image image = draw(projection);
+        float largest = 0.f;
+        uint32_t rows_lit = 0, rows_fading = 0;
+        for (uint32_t j = 0; j < size.y; j++) {
+            const Vec ray = projection.forward + (j + 0.5 - size.y / 2.0) / focal * projection.down;
+            // Towards the plane: down from above it, up from below
+            const bool meets = ray.z * projection.eye_position().z < 0.0;
+            const float fade = meets ? GridMath::edge_on_fade(static_cast<float>(
+                                               std::abs(ray.z) / ray.length()))
+                                     : 0.f;
+            largest = std::max(largest, std::abs(image.getPixel({255, j}).r - GRID_COLOR.a * fade));
+            rows_lit += fade == 1.f;
+            rows_fading += fade > 0.f && fade < 1.f;
+            if (!meets) {
+                CHECK(lit_pixels(image, j, j + 1) == 0);
+            }
+        }
+        CHECK(largest <= 1.5f);
+        CHECK(rows_lit > 20 && (pitch == 45.0 || rows_fading > 10));
+    }
+    // 10 degrees above the plane with a field of view of 120 degrees: clipped behind the eye, the
+    // horizon 6.5 px above the centre
+    const sf::Image low = draw(camera(Kind::PERSPECTIVE, {}, 100.0, 10.0, 120.0));
     CHECK(lit_pixels(low, 0, 55) == 0 && lit_pixels(low, 64, size.y) > 200);
+
+    // Orthographic from 30 degrees above the plane: pixel by pixel, the lines across y half as
+    // far apart on screen as those across x, so a level coarser
+    const Vec look_at(1e3 + 100.0, -37.0, 0.0);
+    const Projection oblique = camera(Kind::ORTHOGRAPHIC, look_at, focal / scale, 30.0, 60.0);
+    CHECK_NEAR(oblique.scale, scale, 1e-12);
+    const double unit_m = GridMath::unit_m(scale);
+    const double coarsest_m =
+            unit_m * std::pow(GRID_SPACING_FACTOR,
+                             GRID_FINER_LEVELS + GRID_COARSER_LEVELS + GRID_LEVELS - 1);
+    std::vector<float> expected;
+    for (uint32_t j = 0; j < size.y; j++) {
+        for (uint32_t i = 0; i < size.x; i++) {
+            const Vec on_axis = oblique.eye_position()
+                                + (i + 0.5 - size.x / 2.0) / scale * oblique.right
+                                + (j + 0.5 - size.y / 2.0) / scale * oblique.down;
+            const Vec on_plane = on_axis - on_axis.z / oblique.forward.z * oblique.forward;
+            const float lit = std::max(
+                    GridMath::lines(static_cast<float>(
+                                            std::remainder(on_plane.x, coarsest_m) / unit_m),
+                            static_cast<float>(1.0 / (unit_m * scale))),
+                    GridMath::lines(static_cast<float>(
+                                            std::remainder(on_plane.y, coarsest_m) / unit_m),
+                            static_cast<float>(1.0 / (unit_m * scale * 0.5))));
+            expected.push_back(GRID_COLOR.a * lit);
+        }
+    }
+    const sf::Image from_side = draw(oblique);
+    CHECK(difference(from_side, expected) <= 1.5f);
+    CHECK(lit_pixels(from_side, 0, size.y) > 2000);
 
     // 45 degrees above the plane from the -y side: the line x = 0 is at the centre column, where
     // the coarsest lines cross under the target
-    const sf::Image turned = draw(camera(Kind::PERSPECTIVE, {}, 2000.0, 45.0, 60.0), {});
-    CHECK(std::abs(turned.getPixel({255, 63}).r - Constants::Graphics::GRID_COLOR.a) <= 1);
+    const sf::Image turned = draw(camera(Kind::PERSPECTIVE, {}, 2000.0, 45.0, 60.0));
+    CHECK(std::abs(turned.getPixel({255, 63}).r - GRID_COLOR.a) <= 1);
     uint32_t rows = 0;
     bool centred = true;
     for (uint32_t j = 0; j < size.y; j++) {

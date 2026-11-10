@@ -90,20 +90,19 @@ constexpr double FRAME_FILL = 0.8;
 // The reference grid: lines in the world's x-y plane at the multiples of powers of
 // GRID_SPACING_FACTOR metres, which fade in from GRID_MIN_SPACING_PX apart on screen to
 // GRID_FULL_SPACING_PX, in GRID_COLOR: a pixel takes GRID_LEVELS levels from the finest that fades
-// in there, at most GRID_LEVEL_SPAN levels finer or coarser than at the camera's target. Lines are
-// 1 px wide up to half their full weight, then widen to GRID_FULL_WIDTH_PX at it. They are
-// drawn on a disc around the point under the target, GRID_RADIUS half window heights wide there,
-// which fades out from GRID_FADE_START of its radius, and they fade out as the view turns edge-on,
-// as the sine of the angle between the line of sight and the plane falls through
-// GRID_EDGE_ON_SINES.
+// in there. Lines are 1 px wide up to half their full weight, then widen to GRID_FULL_WIDTH_PX at
+// it. They are drawn wherever the plane is in view, and fade out where it is seen edge-on, as
+// the sine of the angle between the line of sight and the plane falls through
+// GRID_EDGE_ON_SINES: towards the horizon in perspective. A pixel's finest level is within
+// GRID_FINER_LEVELS finer (the corners of the widest fields of view) and GRID_COARSER_LEVELS
+// coarser (towards the horizon) of the one under the eye.
 constexpr double GRID_SPACING_FACTOR = 4;
 constexpr float GRID_MIN_SPACING_PX = 12.f;
 constexpr float GRID_FULL_SPACING_PX = 192.f;
 constexpr int GRID_LEVELS = 3;
-constexpr int GRID_LEVEL_SPAN = 3;
+constexpr int GRID_FINER_LEVELS = 2;
+constexpr int GRID_COARSER_LEVELS = 5;
 constexpr float GRID_FULL_WIDTH_PX = 1.5f;
-constexpr double GRID_RADIUS = 2.0;
-constexpr float GRID_FADE_START = 0.5f;
 constexpr Range<float> GRID_EDGE_ON_SINES = {0.05f, 0.25f};
 constexpr auto TRAILS_FADE_CHANGE_STEP = std::chrono::milliseconds(100);
 constexpr uint8_t INIT_BODY_PIXEL_DIAMETER = 1;
@@ -320,10 +319,18 @@ static_assert([] {
     }
     return GRID_LEVELS >= 1 && coarsest_px >= GRID_FULL_SPACING_PX;
 }());
-static_assert(GRID_LEVEL_SPAN >= 0 && GRID_FULL_WIDTH_PX >= 1 && GRID_RADIUS > 0);
-static_assert(GRID_FADE_START >= 0 && GRID_FADE_START < 1);
-static_assert(GRID_EDGE_ON_SINES.first >= 0 && GRID_EDGE_ON_SINES.first < GRID_EDGE_ON_SINES.second
+static_assert(GRID_FINER_LEVELS >= 0 && GRID_FULL_WIDTH_PX >= 1);
+static_assert(GRID_EDGE_ON_SINES.first > 0 && GRID_EDGE_ON_SINES.first < GRID_EDGE_ON_SINES.second
               && GRID_EDGE_ON_SINES.second <= 1);
+// Where the plane is seen at an angle of sine s from a height h, a pixel spans 1 / s^2 times as
+// much of it along the line of sight as under the eye: the levels reach where it has faded out
+static_assert([] {
+    double span = 1.0;
+    for (int k = 0; k < GRID_COARSER_LEVELS; k++) {
+        span *= GRID_SPACING_FACTOR;
+    }
+    return span * GRID_EDGE_ON_SINES.first * GRID_EDGE_ON_SINES.first >= 1.0;
+}());
 static_assert(TRAILS_FADE_CHANGE_STEP.count() > 0);
 static_assert(INIT_BODY_PIXEL_DIAMETER >= BODY_DIAMETER_PIXELS_RANGE.first);
 static_assert(INIT_BODY_PIXEL_DIAMETER <= BODY_DIAMETER_PIXELS_RANGE.second);
