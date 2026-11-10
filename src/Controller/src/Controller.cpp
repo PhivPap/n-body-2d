@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "Constants/Constants.hpp"
+#include "Controller/Timestep.hpp"
 #include "Logger/Logger.hpp"
 #include "Logger/Time.hpp"
 #include "Ui/Widgets.hpp"
@@ -47,6 +48,7 @@ Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, U
         Hub::ScenarioHub& hub, const std::filesystem::path& config_path,
         std::optional<Hub::ScenarioInfo> scenario)
         : sim(sim), graphics(graphics), ui(ui), hub(hub), config_path(config_path),
+          timestep_max_s(scenario ? scenario->timestep_max_s : std::nullopt),
           intro_card(std::move(scenario)),
           stats_update_rate_limiter(
                   std::chrono::duration<float>(1 / cfg.graphics.panel_update_hz)) {}
@@ -278,10 +280,9 @@ void Controller::update_panels() {
 
 void Controller::timestep_increase() {
     const double timestep = sim.get_timestep();
-    auto new_timestep = timestep * Constants::Simulation::TIMESTEP_CHANGE_FACTOR;
-    if (new_timestep > Constants::Simulation::TIMESTEP_RANGE.second) {
+    const double new_timestep = Timestep::longer(timestep, timestep_max_s);
+    if (new_timestep < timestep * Constants::Simulation::TIMESTEP_CHANGE_FACTOR) {
         Log::warning("Reached maximum timestep, cannot accelerate further");
-        new_timestep = Constants::Simulation::TIMESTEP_RANGE.second;
     }
     if (new_timestep != timestep) {
         sim.set_timestep(new_timestep);
@@ -291,10 +292,9 @@ void Controller::timestep_increase() {
 
 void Controller::timestep_decrease() {
     const double timestep = sim.get_timestep();
-    auto new_timestep = timestep / Constants::Simulation::TIMESTEP_CHANGE_FACTOR;
-    if (new_timestep < Constants::Simulation::TIMESTEP_RANGE.first) {
+    const double new_timestep = Timestep::shorter(timestep);
+    if (new_timestep > timestep / Constants::Simulation::TIMESTEP_CHANGE_FACTOR) {
         Log::warning("Reached minimum timestep, cannot decelerate further");
-        new_timestep = Constants::Simulation::TIMESTEP_RANGE.first;
     }
     if (new_timestep != timestep) {
         sim.set_timestep(new_timestep);

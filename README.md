@@ -85,7 +85,8 @@ place, following a planet without drifting and staying exact a hair's breadth fr
 looking around and gliding to the selection), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
 and their dashes, which stay as many as the screen holds at any zoom, named bodies, labels and the
-order markers are drawn in (far to near), and the renderer: its colours, tone curve, grid, depth
+order markers are drawn in (far to near), the keys' timestep and a scenario's limit to it, and
+the renderer: its colours, tone curve, grid, depth
 and size cues (their codes, and a body's light wherever it is), bodies at
 their real size (when a body becomes a disc, its silhouette against points on its outline, where
 lines of sight meet it, what it hides, and markers behind it), and the trails it keeps in space
@@ -159,7 +160,7 @@ Shift+F the moons' loops around the planet.
 | ------------------- | ---------------------------------------------------------- |
 | Esc                 | Open or close the scenario hub                             |
 | Space               | Pause or resume                                            |
-| Left / Right        | Decrease / increase the timestep by 10%                    |
+| Left / Right        | Decrease / increase the timestep by 10%, up to the scenario's largest |
 | Ctrl + Left / Right | Shorter / longer trails                                    |
 | Up / Down           | Bigger / smaller bodies                                    |
 | Ctrl + Up / Down    | More / less stretch: faint bodies brighter / dimmer        |
@@ -405,7 +406,9 @@ numpy and scipy by itself.
 Each scenario is a pair of files in `scenarios/`: `<name>.csv` holds the bodies and `<name>.json`
 is the config that runs them. The `Scenario` block in the config describes the scenario, gives
 tips, and states `timestep_max_s`: the largest timestep at which its tightest orbits still hold.
-You can speed a scenario up with the Right arrow until you reach it. The config also gives the
+You can speed a scenario up with the Right arrow until you reach it: the timestep stops there, and
+the config panel shows it in red. A config without the block has no such limit, and one whose own
+`timestep` is larger keeps it. The config also gives the
 scenario its look (`Graphics.render`): galaxies have blue-white disks, golden bulges and a faint
 violet dark-matter halo, and the cosmic web starts in Density mode. The tips name the keys worth
 pressing.

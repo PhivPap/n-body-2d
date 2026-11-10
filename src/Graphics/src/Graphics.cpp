@@ -179,7 +179,8 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
 
  Graphics::Graphics(const Config& cfg, const Bodies& bodies,
         std::span<const Config::IndexedBodyData> body_data,
-        std::optional<std::chrono::sys_seconds> epoch, sf::RenderWindow& window)
+        std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
+        sf::RenderWindow& window)
         : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
           window(window),
@@ -238,6 +239,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
     {
         ConfigDisplayedData& data = config_panel.data();
         data.timestep_s = cfg.sim.timestep;
+        data.timestep_max_s = timestep_max_s;
         data.algorithm = cfg.sim.simtype_str;
         data.theta = cfg.sim.theta;
         data.show_theta = cfg.sim.simtype != Config::Simulation::SimType::ALL_PAIRS;
@@ -1698,8 +1700,9 @@ void Graphics::notify_resumed() {
 void Graphics::notify_timestep_changed(double old_dt, double new_dt) {
     config_panel.data().timestep_s = new_dt;
     using Time = Log::Time;
-    action_log.log(fmt::format("Dt: {} -> {}", Time::from<Time::Unit::S>(old_dt),
-            Time::from<Time::Unit::S>(new_dt)));
+    action_log.log(fmt::format("Dt: {} -> {}{}", Time::from<Time::Unit::S>(old_dt),
+            Time::from<Time::Unit::S>(new_dt),
+            config_panel.data().timestep_limited() ? ", the scenario's longest" : ""));
 }
 
 void Graphics::update_simulation_stats(const SimulationStats& sim_stats) {

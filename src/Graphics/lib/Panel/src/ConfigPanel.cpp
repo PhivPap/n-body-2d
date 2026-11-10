@@ -13,7 +13,12 @@ void ConfigPanel::draw_contents() {
     if (!Ui::begin_rows("##config")) {
         return;
     }
-    Ui::row("Timestep", Log::Time::from(d.timestep_s).to_string());
+    if (d.timestep_limited()) {
+        Ui::warning_row("Timestep", Log::Time::from(d.timestep_s).to_string());
+    }
+    else {
+        Ui::row("Timestep", Log::Time::from(d.timestep_s).to_string());
+    }
     Ui::row("Algorithm", d.algorithm);
     if (d.show_theta) {  // the trees'
         Ui::row("Theta", fmt::format("{}", d.theta));

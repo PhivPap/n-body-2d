@@ -46,6 +46,8 @@ void on_off(bool on);
 bool begin_rows(const char* id);
 void end_rows();
 void row(std::string_view label, std::string_view value);
+// A row that warns: its label and value in ERROR_TEXT
+void warning_row(std::string_view label, std::string_view value);
 // `items` separated by commas, as many to a row as its value's width holds, the first by `label`
 void list_rows(std::string_view label, std::span<const std::string> items);
 void flag_row(std::string_view label, bool on);

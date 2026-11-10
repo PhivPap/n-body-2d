@@ -38,15 +38,20 @@ target_link_libraries(test-renderer-gl PRIVATE lib-graphics-render lib-constants
 add_test(NAME renderer-gl COMMAND test-renderer-gl)
 set_tests_properties(renderer-gl PROPERTIES SKIP_RETURN_CODE 77)
 
-# test-ui: where the panels go
+# test-ui: where the panels go, dates, and when the config panel's timestep warns
 add_executable(test-ui ${CMAKE_CURRENT_LIST_DIR}/UiTest.cpp)
-target_link_libraries(test-ui PRIVATE lib-ui lib-logger)
+target_link_libraries(test-ui PRIVATE lib-ui lib-graphics-panel lib-logger)
 add_test(NAME ui COMMAND test-ui)
 
 # test-hub: the scenario hub's catalogue, and running the generator
 add_executable(test-hub ${CMAKE_CURRENT_LIST_DIR}/HubTest.cpp)
 target_link_libraries(test-hub PRIVATE lib-hub lib-logger)
 add_test(NAME hub COMMAND test-hub)
+
+# test-controller: the keys' timestep and a scenario's limit to it
+add_executable(test-controller ${CMAKE_CURRENT_LIST_DIR}/ControllerTest.cpp)
+target_link_libraries(test-controller PRIVATE lib-controller lib-constants)
+add_test(NAME controller COMMAND test-controller)
 
 add_executable(test-named-bodies ${CMAKE_CURRENT_LIST_DIR}/NamedBodiesTest.cpp)
 target_link_libraries(test-named-bodies PRIVATE lib-graphics-named-bodies

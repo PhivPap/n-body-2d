@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "Check.hpp"
+#include "Panel/ConfigPanel.hpp"
 #include "Ui/Format.hpp"
 #include "Ui/Layout.hpp"
 
@@ -105,7 +106,21 @@ void test_date() {
     CHECK(Ui::Format::date(j2000, 1e13) == "-");
 }
 
+// The config panel's timestep warns from the scenario's largest on, if it has one
+void test_timestep_warning() {
+    ConfigDisplayedData data{};
+    data.timestep_s = 91.92;
+    CHECK(!data.timestep_limited());
+    data.timestep_max_s = 91.92;
+    CHECK(data.timestep_limited());
+    data.timestep_s = 200.0;
+    CHECK(data.timestep_limited());
+    data.timestep_s = 91.92 / 1.1;
+    CHECK(!data.timestep_limited());
+}
+
 int main() {
+    test_timestep_warning();
     test_stacking();
     test_bottom_stacks();
     test_not_fitting();

@@ -18,7 +18,7 @@ public:
     static std::atomic<bool> sigint_flag;  // set by the SIGINT handler
     
     // `config_path`: the scenario's, which the hub shows as running, and `scenario` its Scenario
-    // block, which the intro card shows
+    // block, which the intro card shows and whose largest timestep stops the keys'
     Controller(const Config& cfg, Simulation& sim, Graphics& graphics, Ui::Context& ui,
             Hub::ScenarioHub& hub, const std::filesystem::path& config_path,
             std::optional<Hub::ScenarioInfo> scenario);
@@ -41,6 +41,7 @@ private:
     Ui::Context& ui;
     Hub::ScenarioHub& hub;
     const std::filesystem::path& config_path;
+    const std::optional<double> timestep_max_s;  // the scenario's, if it has one
     Hub::IntroCard intro_card;
     RLCaller stats_update_rate_limiter;
     std::optional<sf::Mouse::Button> view_button;  // the button dragging the view, if any

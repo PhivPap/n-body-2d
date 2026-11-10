@@ -166,6 +166,14 @@ void row(std::string_view label, std::string_view value) {
     text(value, fonts().mono, Constants::Ui::TEXT);
 }
 
+void warning_row(std::string_view label, std::string_view value) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    text(label, fonts().text, Constants::Ui::ERROR_TEXT);
+    ImGui::TableNextColumn();
+    text(value, fonts().mono, Constants::Ui::ERROR_TEXT);
+}
+
 void list_rows(std::string_view label, std::span<const std::string> items) {
     ImGui::TableNextRow();
     ImGui::TableNextColumn();

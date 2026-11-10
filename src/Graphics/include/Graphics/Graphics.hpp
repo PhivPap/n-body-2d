@@ -51,11 +51,13 @@ public:
     enum class ViewDrag { TURN, PAN, LOOK };
 
     // Draws `bodies` on `window`, which it applies the config's frame rate and vsync to, with
-    // their entries of the Bodies section (`body_data`) and the date the simulation starts at,
-    // if it has one (`epoch`)
+    // their entries of the Bodies section (`body_data`), the date the simulation starts at, if
+    // it has one (`epoch`), and the scenario's largest timestep, if it has one
+    // (`timestep_max_s`), from which on the config panel shows the timestep as a warning
     Graphics(const Config& cfg, const Bodies& bodies,
             std::span<const Config::IndexedBodyData> body_data,
-            std::optional<std::chrono::sys_seconds> epoch, sf::RenderWindow& window);
+            std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
+            sf::RenderWindow& window);
     sf::RenderWindow& get_window();
     void resize_view(sf::Vector2f new_size);
     // A wheel step dollies towards the point under `position` (the event's) at the target's depth

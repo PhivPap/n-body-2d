@@ -9,6 +9,8 @@
 
 struct ConfigDisplayedData {
     double timestep_s;
+    // The scenario's largest timestep, if it has one: from it on the timestep shows as a warning
+    std::optional<double> timestep_max_s;
     std::string algorithm;
     double theta;
     bool show_theta;
@@ -36,6 +38,10 @@ struct ConfigDisplayedData {
     bool show_labels;
     bool show_named_orbits;
     bool scale_named_by_mass;
+
+    bool timestep_limited() const {
+        return timestep_max_s && timestep_s >= *timestep_max_s;
+    }
 };
 
 class ConfigPanel : public DataPanel<ConfigDisplayedData> {
