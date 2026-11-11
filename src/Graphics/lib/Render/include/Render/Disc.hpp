@@ -84,15 +84,17 @@ bool hides(const Disc& disc, const Projection& projection, Vec point);
 // of `data` for its shaders: its sphere (perspective: the unit direction of its centre from the eye
 // and its angular radius; orthographic: its centre and radius in window pixels), its depths
 // (perspective: its centre's distance over d_t; orthographic: its centre's depth behind the front
-// plane and its radius over d_t), 1 / area_px() and radius_px(), the view (where its axis meets
+// plane; and its radius over d_t), 1 / area_px() and radius_px(), the view (where its axis meets
 // the window, the focal length or the scale, and 1 in orthographic), and its light (its centre's
-// camera coordinates over d_t, 1 if stars light it: Lighting.hpp)
+// camera coordinates over d_t, 1 if stars light it: Lighting.hpp). `shadows`: none, or
+// Shadow::DISC_TEXELS a disc (Shadow::Frame::append_disc()).
 constexpr uint32_t DATA_TEXELS = 4;
 
 struct Batch {
     sf::VertexArray quads{sf::PrimitiveType::Triangles};
     std::vector<uint32_t> indices;
     std::vector<sf::Glsl::Vec4> data;
+    std::vector<sf::Glsl::Vec4> shadows;
 
     void clear();
     uint32_t size() const;  // discs

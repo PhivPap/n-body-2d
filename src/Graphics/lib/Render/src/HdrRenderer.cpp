@@ -34,7 +34,8 @@ namespace {
 // quad (DISC: its body's vertex at the corners of its silhouette's bounds) takes the body's light,
 // in its own colour also when selected, and its sphere from `disc_data` (Disc::append(), and a
 // fourth texel: where its centre was last frame and is now, in window pixels); with SWEEP, the
-// quad goes round the capsule it swept since.
+// quad goes round the capsule it swept since, with its light on the whole, less the share that
+// shadows take of it (the disc's shadows, after its data: Shadow::Frame::append_disc()).
 constexpr std::string_view deposit_vertex_shader = R"glsl(
 uniform vec4 group_style[MAX_RENDER_GROUPS];  // rgb linear, unit luminance; a brightness, 0: hidden
 uniform int color_mode;                       // ColorMode: White, Groups, Speed, Doppler, Density
@@ -60,7 +61,8 @@ out float age;        // seconds
 out float occlusion;  // log2 of the squared distance ratio (orthographic: behind the front plane)
 #endif
 #ifdef DISC
-uniform sampler2D disc_data;                  // Disc::DATA_TEXELS + 1 texels a disc, a row each
+uniform sampler2D disc_data;                  // a row a disc: Disc::DATA_TEXELS texels, its sweep,
+                                              // and in a lit scene its shadows (DISC_SHADOWS on)
 uniform int light_count;                      // the stars lighting lit discs (Lighting.hpp)
 uniform vec4 lights[LIGHTS_MAX];              // their camera coordinates and radii over d_t
 flat out vec4 sphere;
@@ -180,6 +182,9 @@ void main() {
     sweep = texelFetch(disc_data, ivec2(4, disc), 0);
     if (lighting.w > 0.0) {  // its light on the whole
         factor *= lit_share(lighting.xyz, view.w > 0.0);
+        if (textureSize(disc_data, 0).x > DISC_SHADOWS) {
+            factor *= 1.0 - texelFetch(disc_data, ivec2(DISC_SHADOWS + 1, disc), 0).z;
+        }
     }
     vec2 reach = sweep.xy != sweep.zw ? vec2(depths.w + 1.5) : vec2(0.0);
     vec2 lo = min(sweep.xy, sweep.zw) - reach;
@@ -252,6 +257,11 @@ void main() {
 // selection colour. A disc's trail segment (SWEEP: the capsule it swept since the last frame, as
 // wide as it is on screen) carries that light too, all of it the selection's if it is selected,
 // as segments do, but where a nearer disc hides its centre's depth.
+// Shadows on a lit disc (Shadow.hpp, which this mirrors), from its texels after its data: each
+// star's light times the share of the star's disc that the casters between them leave in view
+// from the pixel's place on the sphere (star_visible()), and times what the disc's ring lets by
+// on its way to the star (ring_passes(): its shadow), then all of it times what the ring lets by
+// towards the eye (the disc seen through its ring).
 constexpr std::string_view disc_fragment_shader = R"glsl(
 in vec3 deposit;
 in float selected;
@@ -287,6 +297,86 @@ void main() {
     gl_FragColor = vec4(deposit * depths.z, selected) * w;
 }
 #else
+#ifndef DISC_DEPTH
+uniform sampler2D disc_data;  // see the vertex shader
+uniform sampler2D rings;      // the rings' covered shares, RING_BINS a row, a row a ring
+
+// The area that two circles of the radii a and b share, their centres d apart
+float overlap(float a, float b, float d) {
+    float small = min(a, b), big = max(a, b);
+    if (!(d < small + big)) {
+        return 0.0;
+    }
+    if (d <= big - small) {
+        return PI * small * small;
+    }
+    float c = clamp(((d - big) * (d + big) + small * small) / (2.0 * d * small), -1.0, 1.0);
+    float s = sqrt(1.0 - c * c);
+    float u = small * s / big, u_sq = u * u;
+    float segment = u < 0.3 ? u * u_sq * (2.0 / 3.0 + u_sq * (1.0 / 5.0 + u_sq * (3.0 / 28.0
+                                                                + u_sq * (5.0 / 72.0))))
+                            : asin(u) - u * sqrt(1.0 - u_sq);
+    return small * small * (acos(c) - s * c) + big * big * segment;
+}
+
+// The share of a star's disc that a sphere leaves in view from `q` from the sphere's centre:
+// `axis` from the star's centre to the sphere's, `far` apart. As Shadow::visible(): the radii on
+// the sky as sines, and the sine of how far the star's centre is outside the sphere's limb from
+// the triangle's sides, since arc sines and tangents are only good to 1e-4 here.
+float star_visible(vec3 q, vec3 axis, float far, float star_radius, float radius) {
+    float depth = dot(q, axis);
+    float across = length(q - depth * axis);
+    float to_sphere_sq = dot(q, q);
+    float to_star = sqrt(across * across + (depth + far) * (depth + far));
+    if (!(to_sphere_sq < to_star * to_star)) {
+        return 1.0;
+    }
+    if (to_sphere_sq <= radius * radius) {
+        return 0.0;
+    }
+    float root = sqrt(to_sphere_sq - radius * radius);
+    float along = to_sphere_sq + far * depth, aside = far * across;
+    float outside = (aside * root - along * radius) / (to_sphere_sq * to_star);
+    float star = min(star_radius / to_star, 1.0);
+    if (!(along * root + aside * radius > 0.0) || !(outside < star) || !(star > 0.0)) {
+        return 1.0;
+    }
+    float sphere = radius / sqrt(to_sphere_sq);
+    if (sphere >= star && !(outside > -star)) {  // all of it behind the sphere: exactly none
+        return 0.0;
+    }
+    return clamp(1.0 - overlap(star, sphere, sphere + outside) / (PI * star * star), 0.0, 1.0);
+}
+
+// The share of the light that passes a ring from `from` (from its host's centre) along the unit
+// `direction`, as far as `reach`. `ring`: its plane's normal and its row + 1; `span`: its inner
+// radius squared and its bins, of equal areas, per unit of length squared.
+float ring_passes(vec3 from, vec3 direction, float reach, vec4 ring, vec4 span) {
+    float along = dot(direction, ring.xyz);
+    float height = dot(from, ring.xyz);
+    if (!(height * along < 0.0)) {
+        return 1.0;
+    }
+    float way = -height / along;
+    if (!(way < reach)) {
+        return 1.0;
+    }
+    vec3 at = from + way * direction;
+    float u = (dot(at, at) - span.x) * span.y - 0.5;
+    if (!(u > -1.0) || !(u < float(RING_BINS))) {
+        return 1.0;
+    }
+    float bin = floor(u);
+    int k = int(bin), row = int(ring.w) - 1;
+    float low = k < 0 ? 0.0 : texelFetch(rings, ivec2(k, row), 0).r;
+    float high = k + 1 >= RING_BINS ? 0.0 : texelFetch(rings, ivec2(k + 1, row), 0).r;
+    float covered = low + (high - low) * (u - bin);
+    if (!(covered > 0.0)) {
+        return 1.0;
+    }
+    return pow(1.0 - covered, 1.0 / max(abs(along), RING_MU_MIN));
+}
+#endif
 
 void main() {
     vec3 ray = normalize(vec3((window_px - view.xy) / view.z, 1.0));
@@ -333,13 +423,39 @@ void main() {
                                                     0.0)))
                           - sphere.xyz);
         }
+        int row = int(disc_index);
+        vec4 ring = vec4(0.0), span = vec4(0.0), casters = vec4(0.0);
+        if (textureSize(disc_data, 0).x > DISC_SHADOWS) {
+            ring = texelFetch(disc_data, ivec2(DISC_SHADOWS, row), 0);
+            span = texelFetch(disc_data, ivec2(DISC_SHADOWS + 1, row), 0);
+            casters = texelFetch(disc_data, ivec2(DISC_SHADOWS + 2, row), 0);
+        }
+        vec3 place = depths.y * n;  // the pixel's on the sphere, from its centre, over d_t
         float shade = 0.0;
+        int caster = 0;
         for (int s = 0; s < light_count; s++) {
             vec3 to_light = lights[s].xyz - lighting.xyz;
             float r = length(to_light);
-            shade += 1.5 * max(dot(n, to_light / r), 0.0) * (lights[s].w / r) * (lights[s].w / r);
+            float light =
+                    1.5 * max(dot(n, to_light / r), 0.0) * (lights[s].w / r) * (lights[s].w / r);
+            for (int last = caster + int(casters[s]); caster < last; caster++) {
+                vec4 sphere_at = texelFetch(disc_data, ivec2(DISC_SHADOWS + 3 + 2 * caster, row), 0);
+                vec4 axis = texelFetch(disc_data, ivec2(DISC_SHADOWS + 4 + 2 * caster, row), 0);
+                light *= star_visible(place - sphere_at.xyz, axis.xyz, axis.w, lights[s].w,
+                        sphere_at.w);
+            }
+            if (ring.w > 0.0) {
+                light *= ring_passes(place, to_light / r, 1e30, ring, span);
+            }
+            shade += light;
         }
         w *= shade;
+        if (ring.w > 0.0) {
+            vec3 from_eye = lighting.xyz + place;  // perspective: the eye is the origin
+            float reach = view.w > 0.0 ? 1e30 : length(from_eye);
+            w *= ring_passes(place, view.w > 0.0 ? vec3(0.0, 0.0, -1.0) : -from_eye / reach, reach,
+                    ring, span);
+        }
     }
     gl_FragColor = vec4(deposit * depths.z * w,
             selected > 0.0 && edge < SELECT_RIM_PX ? shown : 0.0);
@@ -905,13 +1021,16 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define SELECT_RIM_PX {:.6f}\n"
                        "#define LIGHTS_MAX {}\n"
                        "#define UNMETERED_MAX {}\n"
+                       "#define DISC_SHADOWS {}\n"
+                       "#define RING_BINS {}\n"
+                       "#define RING_MU_MIN {:.9e}\n"
                        "#define PI 3.14159265\n",
                    defines, MAX_RENDER_GROUPS, MAX_RAMP_STOPS, std::size(DENSITY_STOPS),
                    EXPOSURE_BLOCK_PX, EXPOSURE_HISTOGRAM_BINS, EXPOSURE_BINS_PER_OCTAVE,
                    SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN, TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
                    CUE_SIZE_STEPS_PER_OCTAVE,
                    Cue::depth_log2_max(), DISC_SELECT_RIM_PX, Lighting::LIGHTS_MAX,
-                   Lighting::UNMETERED_MAX)
+                   Lighting::UNMETERED_MAX, Disc::DATA_TEXELS + 1, RING_BINS, RING_MU_MIN)
            + std::string(tone_functions) + std::string(body);
 }
 
@@ -1176,6 +1295,10 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
                  &velocity_sweep_shader, &disc_depth_shader}) {
         shader->setUniform("disc_data", disc_data);
     }
+    set_rings(std::vector<float>(4 * RING_BINS));
+    for (sf::Shader* shader : {&disc_shader, &velocity_disc_shader}) {
+        shader->setUniform("rings", ring_data);
+    }
     histogram_shader.setUniform("blocks", blocks.getTexture());
     white_shader.setUniform("histogram", histogram.getTexture());
     white_shader.setUniform("rescale", 1.f);
@@ -1380,7 +1503,8 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
 // The discs' data for their shaders, a row each: their Disc::Batch::data, and where their bodies
 // were last frame and are now, while trails run and draw segments (update_segments(), which comes
 // after: `previous` is still the last frame's), for their sweeps; else, as for a body that moved
-// less than a pixel or more than SEGMENT_MAX_PX, where they are twice: no sweep
+// less than a pixel or more than SEGMENT_MAX_PX, where they are twice: no sweep. Then their
+// shadows, if the batch has them (a lit scene's).
 void HdrRenderer::upload_discs(const sf::VertexArray& bodies, const Disc::Batch& discs,
         const Frame& frame) {
     using namespace Constants::Graphics;
@@ -1391,6 +1515,7 @@ void HdrRenderer::upload_discs(const sf::VertexArray& bodies, const Disc::Batch&
     const auto guarded = [](sf::Vector2f pos) {
         return std::abs(pos.x) <= SEGMENT_GUARD_PX && std::abs(pos.y) <= SEGMENT_GUARD_PX;
     };
+    const bool shadows = discs.shadows.size() == size_t{discs.size()} * Shadow::DISC_TEXELS;
     disc_texels.clear();
     for (uint32_t k = 0; k < discs.size(); k++) {
         const auto first = discs.data.begin() + k * Disc::DATA_TEXELS;
@@ -1403,8 +1528,21 @@ void HdrRenderer::upload_discs(const sf::VertexArray& bodies, const Disc::Batch&
             then = now;
         }
         disc_texels.emplace_back(then.x, then.y, now.x, now.y);
+        if (shadows) {
+            const auto shadow = discs.shadows.begin() + k * Shadow::DISC_TEXELS;
+            disc_texels.insert(disc_texels.end(), shadow, shadow + Shadow::DISC_TEXELS);
+        }
     }
-    write_float_texture(disc_data, {Disc::DATA_TEXELS + 1, discs.size()}, &disc_texels[0].x);
+    write_float_texture(disc_data,
+            {Disc::DATA_TEXELS + 1 + (shadows ? Shadow::DISC_TEXELS : 0), discs.size()},
+            &disc_texels[0].x);
+}
+
+void HdrRenderer::set_rings(std::span<const float> covered) {
+    using Constants::Graphics::RING_BINS;
+    write_float_texture(ring_data,
+            {RING_BINS, static_cast<unsigned int>(covered.size() / (4 * RING_BINS))},
+            covered.data());
 }
 
 // The stars that light the lit discs, on frames that have them: every setUniform() syncs with

@@ -217,6 +217,27 @@ constexpr float CUE_SIZE_STEPS_PER_OCTAVE = 2.f;
 // DISCS_MAX of them (the others stay points); a selected one shows a rim DISC_SELECT_RIM_PX wide
 constexpr uint32_t DISCS_MAX = 1024;
 constexpr float DISC_SELECT_RIM_PX = 2.f;
+// Shadows, where stars light the scene (Shadow.hpp). A body drawn as a point is in the shadow of
+// its host at most: the body with a radius, of the SHADOW_HOSTS_MAX heaviest, whose tides pull on
+// it hardest; hosts are found again for SHADOW_REFRESH_BODIES bodies a frame. A disc takes the
+// shadows of up to SHADOW_CASTERS_MAX bodies. A ring: at least RING_MEMBERS_MIN particles of a
+// group with a radius (a particle's cross-section) around one host, the RINGS_MAX largest,
+// measured in RING_BINS annuli, each covered by its particles' cross-sections by at most
+// RING_COVERED_MAX, and one of them by RING_COVERED_MIN at least (dust casts no shadow worth its
+// work); light crosses it at a cosine of at least RING_MU_MIN to its plane's normal. Its
+// particles' light goes by how obliquely each one is seen while the eye is within
+// RING_NEAR_RADII times the ring's outer radius of its host, and by how the ring is seen from
+// farther.
+constexpr uint32_t SHADOW_HOSTS_MAX = 256;
+constexpr uint32_t SHADOW_REFRESH_BODIES = 256;
+constexpr uint32_t SHADOW_CASTERS_MAX = 4;
+constexpr uint32_t RINGS_MAX = 8;
+constexpr uint32_t RING_BINS = 256;
+constexpr uint32_t RING_MEMBERS_MIN = 256;
+constexpr float RING_COVERED_MAX = 0.98f;
+constexpr float RING_COVERED_MIN = 1e-3f;
+constexpr double RING_MU_MIN = 1e-3;
+constexpr double RING_NEAR_RADII = 64.0;
 constexpr float AUTO_WHITE_QUANTILE = 0.999f;
 constexpr float LIT_WHITE_QUANTILE = 0.98f;
 constexpr float AUTO_WHITE_MIN = 1.f;
@@ -363,6 +384,11 @@ static_assert(CUE_MIN_DISTANCE_FRACTION >= CAMERA_NEAR_FRACTION && CUE_MIN_DISTA
 static_assert(CUE_SIZE_STEPS_PER_OCTAVE > 0);
 // The discs' data texture, a row each, fits the 1024 texels a side GL 3.0 guarantees
 static_assert(DISCS_MAX >= 1 && DISCS_MAX <= 1024 && DISC_SELECT_RIM_PX > 0);
+static_assert(SHADOW_HOSTS_MAX >= 1 && SHADOW_REFRESH_BODIES >= 1 && SHADOW_CASTERS_MAX >= 1);
+// A row of the rings' texture a ring, within GL 3.0's 1,024 texels
+static_assert(RINGS_MAX >= 1 && RING_BINS >= 2 && RING_BINS <= 1024 && RING_MEMBERS_MIN >= 1);
+static_assert(RING_COVERED_MIN > 0 && RING_COVERED_MIN < RING_COVERED_MAX && RING_COVERED_MAX < 1);
+static_assert(RING_MU_MIN > 0 && RING_MU_MIN < 1 && RING_NEAR_RADII >= 1);
 // Every point a shader draws fits the points' size range that llvmpipe has, 255 px
 static_assert(BODY_DIAMETER_PIXELS_RANGE.second + 3 <= 255);
 static_assert(HIGHLIGHT_DESATURATION > 0 && HIGHLIGHT_DESATURATION <= 1);

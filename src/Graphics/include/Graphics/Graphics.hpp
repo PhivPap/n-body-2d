@@ -31,6 +31,7 @@
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
+#include "Render/Shadow.hpp"
 #include "Render/WorldTrails.hpp"
 #include "Selector/Selector.hpp"
 #include "StopWatch/StopWatch.hpp"
@@ -163,6 +164,12 @@ private:
     std::vector<Lighting::Star> lights;
     std::vector<uint8_t> reflected_codes;
     bool sunlit = true;  // not in the config
+    // Shadows (Shadow.hpp), in a universe with a star: what may cast them, kept up a few bodies a
+    // frame, this frame's, and by sized body the share of its light that its host's shadow takes
+    // at its centre, which its trail segment loses
+    std::optional<Shadow::Scene> shadow_scene;
+    Shadow::Frame shadows;
+    std::vector<float> sized_lost;
     // This frame's bodies at their real size, the projection they are seen through, the depth codes
     // (Cue.hpp) and what the renderer draws of them
     std::vector<Disc::Disc> discs;
@@ -170,6 +177,7 @@ private:
     Cue::Depth depth_codes{};
     Disc::Batch disc_batch;
     std::vector<uint8_t> disc_lit;  // by disc: stars light it
+    std::vector<size_t> disc_sized;  // by disc: its sized body's rank
     // Per named body: hidden behind a disc, and how far right of its centre its own disc reaches
     std::vector<uint8_t> named_hidden;
     std::vector<float> named_disc_reach;
@@ -264,6 +272,7 @@ private:
     double exposure_gain() const;
     void add_sized_body(uint32_t index, double radius_m);
     void classify_light(std::span<const Config::IndexedBodyData> body_data);
+    void make_shadow_scene();
     bool lit() const;  // sunlit, with a star
     void update_reflected_light();
     void add_unmetered_stars(HdrRenderer::Frame& frame) const;

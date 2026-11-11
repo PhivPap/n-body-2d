@@ -7,6 +7,7 @@
 
 #include "Constants/Constants.hpp"
 #include "Render/Cue.hpp"
+#include "Render/Shadow.hpp"
 
 
 namespace Lighting {
@@ -57,26 +58,35 @@ double lambert_phase(double cos_alpha) {
 }
 
 double reflected(Vec position, std::span<const Star> stars, double albedo,
-        const Projection& projection) {
+        const Projection& projection, std::span<const double> visible) {
     const Eye eye = eye_of(projection);
     double light = 0.0;
-    for (const Star& star : stars) {
-        light += star_light(position, star, eye, [](double c) { return std::acos(c); });
+    for (size_t s = 0; s < stars.size(); s++) {
+        light += star_light(position, stars[s], eye, [](double c) { return std::acos(c); })
+                 * (s < visible.size() ? visible[s] : 1.0);
     }
     return albedo * light;
 }
 
 void reflected_codes(const sf::Vector3<double>* positions, uint32_t n, std::span<const Star> stars,
-        double albedo, const Projection& projection, uint8_t* codes) {
+        double albedo, const Projection& projection, uint8_t* codes,
+        const Shadow::Frame* shadows) {
     using Constants::Graphics::CUE_SIZE_STEPS_PER_OCTAVE;
     const Eye eye = eye_of(projection);
-    constexpr uint32_t CHUNK = 256;
-    double light[CHUNK];
+    double light[CHUNK], share[CHUNK];
     for (uint32_t first = 0; first < n; first += CHUNK) {
         const uint32_t count = std::min(CHUNK, n - first);
         const sf::Vector3<double>* p = positions + first;
         std::fill(light, light + count, 0.0);
-        for (const Star& star : stars) {
+        for (uint32_t s = 0; s < stars.size(); s++) {
+            const Star& star = stars[s];
+            if (shadows && s < shadows->star_count()
+                    && shadows->shares(first, count, s, p, share)) {
+                for (uint32_t i = 0; i < count; i++) {
+                    light[i] += star_light(p[i], star, eye, fast_acos) * share[i];
+                }
+                continue;
+            }
             for (uint32_t i = 0; i < count; i++) {
                 light[i] += star_light(p[i], star, eye, fast_acos);
             }

@@ -12,6 +12,7 @@
 #include "Render/Disc.hpp"
 #include "Render/Lighting.hpp"
 #include "Render/RenderGroups.hpp"
+#include "Render/Shadow.hpp"
 #include "SFML/Graphics.hpp"
 
 
@@ -91,6 +92,9 @@ public:
     void resize(sf::Vector2u size);
     void reset_trails();  // and the next frame draws no trail segments
     void set_groups(std::span<const RenderGroup> groups);  // the light shaders' style table
+    // The rings whose shadows the lit discs take (Disc::Batch::shadows): their covered shares, as
+    // Shadow::Scene::ring_texels() gives them
+    void set_rings(std::span<const float> covered);
     // `bodies`: points at window positions, encoded as BodyVertex describes (their depth codes this
     // frame's view's, at `frame.depth_cue`'s k: Cue.hpp), drawn as light over
     // `window` (the grid), which it covers as much as it is bright; with trails, the world trails'
@@ -125,6 +129,7 @@ private:
     // shader. Their data, a row each: Disc::Batch::data's and their sweeps (upload_discs()).
     sf::RenderTexture nearest_discs;
     sf::Texture disc_data;
+    sf::Texture ring_data;                      // the rings' covered shares, a row each
     std::vector<sf::Glsl::Vec4> disc_texels;
     sf::RenderTexture blocks;                   // the deposits' maximum luminance per block
     sf::RenderTexture histogram;                // of the blocks' maxima, in log2 bins

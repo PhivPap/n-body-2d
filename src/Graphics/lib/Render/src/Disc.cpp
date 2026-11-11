@@ -150,6 +150,7 @@ void Batch::clear() {
     quads.clear();
     indices.clear();
     data.clear();
+    shadows.clear();
 }
 
 uint32_t Batch::size() const {
@@ -187,8 +188,8 @@ void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projec
         const Vec u = c / d;
         batch.data.emplace_back(static_cast<float>(u.x), static_cast<float>(u.y),
                 static_cast<float>(u.z), static_cast<float>(std::asin(disc.radius_m / d)));
-        batch.data.emplace_back(static_cast<float>(d * depth.inverse_target), 0.f, inverse_area,
-                radius_px);
+        batch.data.emplace_back(static_cast<float>(d * depth.inverse_target),
+                static_cast<float>(disc.radius_m * depth.inverse_target), inverse_area, radius_px);
     }
     batch.data.emplace_back(static_cast<float>(projection.axis_px.x),
             static_cast<float>(projection.axis_px.y), static_cast<float>(projection.scale),

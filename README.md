@@ -89,10 +89,12 @@ order markers are drawn in (far to near), the keys' timestep and a scenario's li
 the renderer: its colours, tone curve, grid, depth
 and size cues (their codes, and a body's light wherever it is), bodies at
 their real size (when a body becomes a disc, its silhouette against points on its outline, where
-lines of sight meet it, what it hides, and markers behind it), and the trails it keeps in space
+lines of sight meet it, what it hides, and markers behind it), shadows (the share of a star in
+view behind a sphere against counted lines of sight, the hosts, a ring measured from its
+particles), and the trails it keeps in space
 when the camera moves, whether following or not, and its GPU passes (discs too: their size,
-light, depths, what they hide and their trails) and the grid as drawn, read back from the GPU
-(`renderer-gl`, skipped without a display).
+light, depths, what they hide, their trails and the shadows on them) and the grid as drawn, read
+back from the GPU (`renderer-gl`, skipped without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
 scenarios.
@@ -287,7 +289,20 @@ only light fainter than the grid's lines lets them show through.
   billionth of a star's, so a lit scene is exposed for what its stars light: the stars themselves
   aren't metered, and they overexpose and glow, as the Sun does in a photograph of the planets.
   Camera lets every body glow by its size, as in a scenario without a star (the galaxies, Saturn's
-  rings), where Sunlit changes nothing. There are no shadows, eclipses or atmospheres.
+  rings), where Sunlit changes nothing.
+- **Shadows**, in Sunlit. A body with a radius hides its star from what is behind it: wholly in
+  its umbra, and in its penumbra by the share of the star's disc that it covers, as in an eclipse.
+  A planet's shadow falls across its rings and its moons, which go dark behind it, and a moon's
+  on its planet (Io's black dot on Jupiter; the Moon's on the Earth, mostly penumbra). A body
+  drawn as a point takes the shadow of its own planet alone (the body whose tides pull on it
+  hardest); a body drawn as a disc takes those of up to four bodies, pixel by pixel. Rings cast
+  shadows too: the particles of a styled group with a `radius_m` (`render.groups`: the
+  cross-section each stands for) that go round one planet are measured as a ring, its plane and
+  how much of each of 256 annuli they cover. The ring dims its planet's disc where it comes
+  between the disc and the star (its shadow) or the eye, and its particles shadow and hide each
+  other as a slab's do, so that a dense ring lit or seen at a low angle isn't several times too
+  bright, and goes dark when the star is in its plane. Nothing is ray traced: there are no
+  atmospheres and no light from one body on another, and a ring's shadow doesn't fall on moons.
 - **Colour modes** (`V` cycles them):
   - *White*: every body alike.
   - *Groups*: each group of bodies in its own colour, from the config (see `render.groups`
@@ -507,7 +522,7 @@ doesn't know are ignored.
 | `named_bodies`          | `show_labels` and `scale_by_mass`: how named bodies are drawn at startup |
 | `trails_fade_time_s`    | Seconds a trail takes to fade (0 for no trails)            |
 | `trails_frame`          | `"World"`: trails fixed in space; `"Followed"`: moving with the followed selection (in any letter case; `Shift`+`F` switches) |
-| `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, `reference_radius_m` (above 0: the radius at which a body with a radius keeps its light, see Colours above), and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. A style may also give its bodies a `radius_m` (above 0) and an `albedo` (0 to 2), for those the `Bodies` section gives none: each is then as bright as a body of that radius (and, in Sunlit, of that albedo), as a ring particle that stands for its share of the area its ring covers. Populations not styled take an automatic palette, other bodies white. |
+| `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, `reference_radius_m` (above 0: the radius at which a body with a radius keeps its light, see Colours above), and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. A style may also give its bodies a `radius_m` (above 0) and an `albedo` (0 to 2), for those the `Bodies` section gives none: each is then as bright as a body of that radius (and, in Sunlit, of that albedo), as a ring particle that stands for its share of the area its ring covers; such particles round a planet also cast their ring's shadow (Shadows, above). Populations not styled take an automatic palette, other bodies white. |
 | `enabled`               | Open a window. `false` runs headless until `iterations` or Ctrl+C |
 
 **`Bodies`**

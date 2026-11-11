@@ -19,6 +19,7 @@
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/Lighting.hpp"
+#include "Render/Shadow.hpp"
 #include "Render/RenderGroups.hpp"
 #include "Render/ToneMath.hpp"
 #include "SFML/Window/Context.hpp"
@@ -919,6 +920,323 @@ void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(image.getPixel({40, 120}) == sf::Color::Black);
 }
 
+// Shadows on lit discs (Shadow.hpp), in both projections: a moon's on its planet pixel by pixel
+// against Shadow::Cone::visible(), with its umbra, its penumbra and the light beside them; a
+// ring's on its planet and the planet seen through it against Shadow::Ring::passes(), the ring
+// in another row of the rings' texture too; a disc that nothing shadows as without; a lit disc's
+// sweep less what shadows take of its light
+void test_shadows(HdrRenderer& renderer, sf::RenderTexture& window) {
+    using Kind = Projection::Kind;
+    using Vec = Projection::Vec;
+    using Constants::Graphics::RING_BINS;
+    renderer.set_groups(std::vector{group(sf::Color::White)});
+    static const sf::VertexArray no_lines;
+    HdrRenderer::Frame sunlit = frame(ColorMode::WHITE);
+    sunlit.locked_white = 1.f;
+    // The view's world is its camera's: a planet of 1 m 10 m down the axis, d_t; a star of 5 m
+    // 100 m to its right; a moon of 0.4 m between them, towards the eye, so that its shadow is on
+    // the lit half in view
+    sunlit.light_count = 1;
+    sunlit.lights[0] = {10.f, 0.f, 1.f, 0.5f};
+    const Vec planet(0.0, 0.0, 10.0);
+    const std::vector<Lighting::Star> stars{{.position = Vec(100.0, 0.0, 10.0), .radius_m = 5.0}};
+    const Vec moon = planet + Vec(2.4, 0.2, -0.5);
+    const double moon_radius = 0.4, inverse_target = 0.1;
+    const float light_max = 1.5f * 0.0025f;  // 1.5 (R / r)^2
+    const sf::IntRect box({114, 82}, {29, 29});
+    const std::vector<uint8_t> shown{1};
+
+    // The system's bodies: the star, the planet, the moon, then ring particles round the planet,
+    // covering half of a ring from 1.3 to 2.4 m in a tilted plane
+    std::vector<Vec> positions{stars[0].position, planet, moon};
+    std::vector<double> masses{2e30, 6e29, 7e22};  // the planet's pull the strongest round it
+    std::vector<uint8_t> groups{0, 0, 0};
+    const std::vector<Shadow::Caster> casters{
+            {.index = 0, .radius_m = 5.0, .mass = masses[0], .star = true},
+            {.index = 1, .radius_m = 1.0, .mass = masses[1], .star = false},
+            {.index = 2, .radius_m = moon_radius, .mass = masses[2], .star = false}};
+    Shadow::Scene moon_scene(casters, groups, {0.0});
+    moon_scene.measure(positions.data(), masses.data());
+    constexpr uint32_t PARTICLES = 20'000;
+    constexpr double INNER = 1.3, OUTER = 2.4;
+    const Vec normal = Vec(0.3, 1.0, 0.3).normalized();
+    const Vec u = normal.cross(Vec(0.0, 0.0, 1.0)).normalized(), v = normal.cross(u);
+    std::mt19937 random(8);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    std::vector<Vec> ring_positions{stars[0].position, planet};
+    for (uint32_t i = 0; i < PARTICLES; i++) {
+        const double r = std::sqrt(INNER * INNER + (OUTER * OUTER - INNER * INNER) * unit(random));
+        const double angle = 2.0 * std::numbers::pi * unit(random);
+        ring_positions.push_back(planet + r * (std::cos(angle) * u + std::sin(angle) * v));
+    }
+    std::vector<double> ring_masses(ring_positions.size(), 0.0);
+    ring_masses[0] = masses[0];
+    ring_masses[1] = masses[1];
+    std::vector<uint8_t> ring_groups(ring_positions.size(), 1);
+    ring_groups[0] = ring_groups[1] = 0;
+    const double particle = 0.5 * std::numbers::pi * (OUTER * OUTER - INNER * INNER) / PARTICLES;
+    Shadow::Scene ring_scene({casters[0], casters[1]}, ring_groups, {0.0, particle});
+    ring_scene.measure(ring_positions.data(), ring_masses.data());
+    CHECK(ring_scene.rings().size() == 1);
+    const Shadow::Ring ring = ring_scene.rings().at(0);
+    const std::vector<uint8_t> both_shown{1, 1};
+
+    for (const Kind kind : {Kind::PERSPECTIVE, Kind::ORTHOGRAPHIC}) {
+        const Projection projection = disc_projection(kind);
+        const Cue::Depth depth = kind == Kind::PERSPECTIVE ? Cue::depth(10.0, true)
+                                                           : Cue::orthographic_depth(10.0, 8.0);
+        // The pixels' normals on the sphere, as the lit disc's test has them
+        DiscScene glowing;
+        glowing.add(projection, depth, planet, 1.0);
+        renderer.draw(window, vertices(glowing.bodies), sunlit, no_lines, glowing.batch);
+        const std::vector<float> glow = renderer.read_image(box);
+        const auto normal_at = [&](int x, int y) {
+            const sf::Vector2<double> px(box.position.x + x + 0.5, box.position.y + y + 0.5);
+            Vec n;
+            if (kind == Kind::ORTHOGRAPHIC) {
+                const double qx = (px.x - 128.0) / 10.0, qy = (px.y - 96.0) / 10.0;
+                n = Vec(qx, qy, -std::sqrt(std::max(1.0 - qx * qx - qy * qy, 0.0)));
+            }
+            else {
+                const Vec ray = Vec((px.x - 128.0) / 100.0, (px.y - 96.0) / 100.0, 1.0)
+                                / std::hypot((px.x - 128.0) / 100.0, (px.y - 96.0) / 100.0, 1.0);
+                const std::optional<double> t = Disc::hit(glowing.discs[0], projection, px);
+                n = ray * (t ? *t : ray.dot(planet)) - planet;
+            }
+            return n / std::sqrt(n.dot(n));
+        };
+        const auto shade_at = [&](Vec n) {
+            const Vec to_light = stars[0].position - planet;
+            return 1.5 * std::max(n.dot(to_light) / to_light.length(), 0.0) * 0.0025;
+        };
+        const auto drawn = [&](const Shadow::Frame& shadows, uint32_t body, float lost = 0.f) {
+            DiscScene lit;
+            lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+            shadows.append_disc(lit.batch.shadows, body, planet, 1.0, projection, inverse_target,
+                    lost);
+            renderer.draw(window, vertices(lit.bodies), sunlit, no_lines, lit.batch);
+            return renderer.read_image(box);
+        };
+        DiscScene unshadowed;
+        unshadowed.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+        renderer.draw(window, vertices(unshadowed.bodies), sunlit, no_lines, unshadowed.batch);
+        const std::vector<float> plain = renderer.read_image(box);
+
+        // A body's shadow on the planet in a star's light, against Shadow::Cone::visible(): the
+        // largest difference over the light of a pixel facing the star, and the pixels the star
+        // lights that are in the umbra (dark), in the penumbra, and in full light (as without)
+        struct Eclipse {
+            float worst = 0.f;
+            int dark = 0, partly = 0, full = 0;
+        };
+        const auto eclipse = [&](const Lighting::Star& star, Vec caster, double caster_radius) {
+            HdrRenderer::Frame lit_by = sunlit;
+            const Vec at = star.position * inverse_target;
+            lit_by.lights[0] = {static_cast<float>(at.x), static_cast<float>(at.y),
+                    static_cast<float>(at.z), static_cast<float>(star.radius_m * inverse_target)};
+            const std::vector<Vec> its_positions{star.position, planet, caster};
+            Shadow::Scene scene({{.index = 0, .radius_m = star.radius_m, .mass = 2e30, .star = true},
+                                        {.index = 1, .radius_m = 1.0, .mass = 1e22, .star = false},
+                                        {.index = 2, .radius_m = caster_radius, .mass = 1e27,
+                                                .star = false}},
+                    groups, {0.0});
+            const std::vector<double> its_masses{2e30, 1e22, 1e27};
+            scene.measure(its_positions.data(), its_masses.data());
+            const std::vector<Lighting::Star> its_stars{star};
+            const Shadow::Frame shadows =
+                    scene.frame(its_positions.data(), its_stars, projection, shown);
+            std::vector<float> images[2];
+            for (const bool shadowed : {false, true}) {
+                DiscScene lit;
+                lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+                if (shadowed) {
+                    shadows.append_disc(lit.batch.shadows, 1, planet, 1.0, projection,
+                            inverse_target, 0.f);
+                }
+                renderer.draw(window, vertices(lit.bodies), lit_by, no_lines, lit.batch);
+                images[shadowed] = renderer.read_image(box);
+            }
+            const Shadow::Cone shadow = Shadow::cone(star, caster, caster_radius);
+            const Vec to_light = star.position - planet;
+            const double r = to_light.length();
+            const double light = 1.5 * (star.radius_m / r) * (star.radius_m / r);
+            Eclipse result;
+            for (int y = 0; y < box.size.y; y++) {
+                for (int x = 0; x < box.size.x; x++) {
+                    const Vec n = normal_at(x, y);
+                    const double visible = shadow.visible(planet + n);
+                    const size_t px = 4 * (y * box.size.x + x);
+                    const float eclipsed = images[1][px], lit = images[0][px];
+                    const auto expected = static_cast<float>(
+                            glow[px] * light * std::max(n.dot(to_light) / r, 0.0) * visible);
+                    result.worst = std::max(result.worst, std::abs(eclipsed - expected));
+                    if (lit > 0.f) {
+                        result.dark += visible == 0.0 && eclipsed == 0.f;
+                        result.full += visible == 1.0 && eclipsed == lit;
+                        result.partly += visible > 0.0 && visible < 1.0 && eclipsed > 0.f
+                                         && eclipsed < lit;
+                    }
+                }
+            }
+            result.worst /= static_cast<float>(light) * glow[4 * (14 * box.size.x + 14)];
+            return result;
+        };
+        // The moon's shadow
+        const Eclipse by_moon = eclipse(stars[0], moon, moon_radius);
+        CHECK(by_moon.worst < 2e-3f);
+        CHECK(by_moon.dark >= 2 && by_moon.partly >= 8 && by_moon.full > 60);
+        // At the scale of a moon at the edge of its planet's shadow: from it the planet 0.1 rad
+        // wide and the star a hundredth of that, 50,000 d_t away, the penumbra's band across its
+        // disc (the difference of the two angles from the drivers' arc functions, good to 1e-4,
+        // made rings of it)
+        const Vec giant = planet + Vec(430.0, -45.0, 0.0);
+        const Eclipse by_giant =
+                eclipse({.position = giant + Vec(5e5, 0.0, 0.0), .radius_m = 465.0}, giant, 45.0);
+        CHECK(by_giant.worst < 2e-3f);
+        CHECK(by_giant.dark > 20 && by_giant.partly > 20 && by_giant.full > 20);
+        {
+            // Two stars, one moon before the first and two before the second: each star's light
+            // less its own moons' shadows
+            const std::vector<Lighting::Star> two{stars[0],
+                    {.position = Vec(0.0, -100.0, 10.0), .radius_m = 5.0}};
+            const std::vector<Vec> its_positions{two[0].position, two[1].position, planet, moon,
+                    planet + Vec(0.3, -2.4, -0.6), planet + Vec(-0.9, -2.2, -0.4)};
+            const std::vector<double> radii{5.0, 5.0, 1.0, moon_radius, 0.4, 0.35};
+            const std::vector<double> its_masses{2e30, 2e30, 1e27, 1e22, 1e22, 1e22};
+            std::vector<Shadow::Caster> its_casters;
+            for (uint32_t i = 0; i < 6; i++) {
+                its_casters.push_back({.index = i, .radius_m = radii[i], .mass = its_masses[i],
+                        .star = i < 2});
+            }
+            const std::vector<uint8_t> its_groups(6, 0);
+            Shadow::Scene scene(its_casters, its_groups, {0.0});
+            scene.measure(its_positions.data(), its_masses.data());
+            HdrRenderer::Frame lit_by = sunlit;
+            lit_by.light_count = 2;
+            lit_by.lights[1] = {0.f, -10.f, 1.f, 0.5f};
+            DiscScene lit;
+            lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+            scene.frame(its_positions.data(), two, projection, shown)
+                    .append_disc(lit.batch.shadows, 2, planet, 1.0, projection, inverse_target, 0.f);
+            const sf::Glsl::Vec4 counts = lit.batch.shadows.at(2);
+            CHECK(counts.x == 1.f && counts.y == 2.f && counts.z == 0.f && counts.w == 0.f);
+            renderer.draw(window, vertices(lit.bodies), lit_by, no_lines, lit.batch);
+            const std::vector<float> image = renderer.read_image(box);
+            const Shadow::Cone cones[3] = {Shadow::cone(two[0], its_positions[3], radii[3]),
+                    Shadow::cone(two[1], its_positions[4], radii[4]),
+                    Shadow::cone(two[1], its_positions[5], radii[5])};
+            float two_worst = 0.f;
+            int shadowed[3] = {};
+            for (int y = 0; y < box.size.y; y++) {
+                for (int x = 0; x < box.size.x; x++) {
+                    const Vec n = normal_at(x, y);
+                    double light = 0.0;
+                    for (int star = 0; star < 2; star++) {
+                        const Vec to_light = (two[star].position - planet).normalized();
+                        double visible = cones[star].visible(planet + n);
+                        if (star == 1) {
+                            visible *= cones[2].visible(planet + n);
+                        }
+                        light += 1.5 * std::max(n.dot(to_light), 0.0) * 0.0025 * visible;
+                    }
+                    const size_t px = 4 * (y * box.size.x + x);
+                    two_worst = std::max(two_worst,
+                            std::abs(image[px] - static_cast<float>(glow[px] * light)));
+                    for (int c = 0; c < 3; c++) {
+                        shadowed[c] += glow[px] > 0.f && cones[c].visible(planet + n) < 0.5;
+                    }
+                }
+            }
+            CHECK(two_worst < 2e-3f * light_max * glow[4 * (14 * box.size.x + 14)]);
+            CHECK(shadowed[0] >= 4 && shadowed[1] >= 4 && shadowed[2] >= 4);
+        }
+
+        // Nothing in the way: the same picture as without shadows, to the bit
+        std::vector<Vec> apart = positions;
+        apart[2] = planet + Vec(0.0, 30.0, 0.0);
+        Shadow::Scene apart_scene(casters, groups, {0.0});
+        apart_scene.measure(apart.data(), masses.data());
+        CHECK(drawn(apart_scene.frame(apart.data(), stars, projection, shown), 1) == plain);
+
+        // The ring's shadow on the planet, and the planet through the ring; the ring in the
+        // texture's second row as in its first
+        const Shadow::Frame ring_frame =
+                ring_scene.frame(ring_positions.data(), stars, projection, both_shown);
+        const Vec to_light = (stars[0].position - planet).normalized();
+        for (const int row : {0, 1}) {
+            std::vector<float> texels(4 * RING_BINS * row, 0.7f);  // another ring's before it
+            const std::vector<float> its = ring_scene.ring_texels();
+            texels.insert(texels.end(), its.begin(), its.end());
+            renderer.set_rings(texels);
+            DiscScene lit;
+            lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+            ring_frame.append_disc(lit.batch.shadows, 1, planet, 1.0, projection, inverse_target,
+                    0.f);
+            CHECK(lit.batch.shadows.at(0).w == 1.f);
+            lit.batch.shadows[0].w = static_cast<float>(row + 1);
+            renderer.draw(window, vertices(lit.bodies), sunlit, no_lines, lit.batch);
+            const std::vector<float> ringed = renderer.read_image(box);
+            float ring_worst = 0.f;
+            int shadowed = 0, veiled = 0, clear = 0;
+            for (int y = 0; y < box.size.y; y++) {
+                for (int x = 0; x < box.size.x; x++) {
+                    const Vec n = normal_at(x, y);
+                    const Vec place = planet + n;
+                    const double lit_by = ring.passes(n, to_light, 1e30);
+                    const double seen =
+                            kind == Kind::ORTHOGRAPHIC
+                                    ? ring.passes(n, Vec(0.0, 0.0, -1.0), 1e30)
+                                    : ring.passes(n, -place / place.length(), place.length());
+                    const size_t at = 4 * (y * box.size.x + x);
+                    const auto expected =
+                            static_cast<float>(glow[at] * shade_at(n) * lit_by * seen);
+                    ring_worst = std::max(ring_worst, std::abs(ringed[at] - expected));
+                    if (plain[at] > 0.f) {
+                        shadowed += lit_by < 0.9 && ringed[at] < plain[at];
+                        veiled += seen < 0.9 && ringed[at] < plain[at];
+                        clear += lit_by == 1.0 && seen == 1.0 && ringed[at] == plain[at];
+                    }
+                }
+            }
+            // A pixel seen through the ring where its covered share changes by a tenth from one
+            // annulus to the next (its particles' counting noise) takes the float's error in where
+            // its line crosses the plane: 1.8% of that pixel's light on NVIDIA
+            CHECK(ring_worst < 4e-3f * light_max * glow[4 * (14 * box.size.x + 14)]);
+            CHECK(shadowed > 10 && veiled > 10 && clear > 10);
+        }
+        renderer.set_rings(std::vector<float>(4 * RING_BINS));
+    }
+
+    // A lit disc's sweep: its light on the whole, less the share that shadows take of it
+    const Projection perspective = disc_projection();
+    const Cue::Depth depth = Cue::depth(10.0, true);
+    HdrRenderer::Frame trails = sunlit;
+    trails.trails_fade_s = 1.0;
+    trails.frame_time_s = 0.0;
+    const Shadow::Frame bare = moon_scene.frame(positions.data(), stars, perspective, shown);
+    float swept[2] = {};
+    for (const int quarter : {0, 1}) {
+        DiscScene before, moved;
+        before.add(perspective, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+        moved.add(perspective, depth, {2.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
+        for (DiscScene* scene : {&before, &moved}) {
+            scene->batch.shadows.resize(Shadow::DISC_TEXELS);
+            scene->batch.shadows[1].z = 0.25f * quarter;
+        }
+        renderer.reset_trails();
+        renderer.draw(window, vertices(before.bodies), trails, no_lines, before.batch);
+        renderer.draw(window, vertices(moved.bodies), trails, no_lines, moved.batch);
+        swept[quarter] = pixel(renderer, 138, 87).x;
+    }
+    CHECK(swept[0] > 0.f && std::abs(swept[1] / swept[0] - 0.75f) < 1e-5f);
+    // append_disc() puts that share there
+    std::vector<sf::Glsl::Vec4> texels;
+    bare.append_disc(texels, 1, planet, 1.0, perspective, inverse_target, 0.25f);
+    CHECK(texels.size() == Shadow::DISC_TEXELS && texels[1].z == 0.25f);
+    renderer.reset_trails();
+}
+
+
 // Speed and Doppler colours match the CPU ramps; the density colormap spans inferno
 void test_color_modes(HdrRenderer& renderer, sf::RenderTexture& window) {
     using namespace Constants::Graphics;
@@ -1584,6 +1902,7 @@ int main() {
     test_world_trails(*renderer, window);
     test_cues(*renderer, window);
     test_discs(*renderer, window);
+    test_shadows(*renderer, window);
     test_color_modes(*renderer, window);
     test_bloom(*renderer, window);
     test_exposure(*renderer, window);

@@ -309,6 +309,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
     sized_looks.assign(sized_bodies.size(), Disc::Look::POINT);
     classify_light(body_data);
     update_groups();
+    make_shadow_scene();
     update_tracked_bodies();
 }
 
@@ -348,6 +349,29 @@ void Graphics::classify_light(std::span<const Config::IndexedBodyData> body_data
     const auto unlit = std::count_if(sized_light.begin(), sized_light.end(),
             [](Light light) { return light != Light::REFLECTS; });
     has_reflectors = bodies.n > static_cast<uint32_t>(unlit);
+}
+
+// What may cast shadows where stars light the scene (Shadow.hpp): the bodies with a radius, and
+// as rings the particles of the groups whose style gives them one, each a sphere's cross-section
+void Graphics::make_shadow_scene() {
+    sized_lost.assign(sized_bodies.size(), 0.f);
+    if (star_ranks.empty()) {
+        return;
+    }
+    std::vector<Shadow::Caster> casters;
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        const Cue::SizedBody& body = sized_bodies[k];
+        casters.push_back({.index = body.index, .radius_m = body.radius_m,
+                .mass = bodies.mass(body.index), .star = sized_light[k] == Light::GLOWS});
+    }
+    std::vector<double> cross_sections;
+    for (const RenderGroup& group : render_groups.groups()) {
+        const double radius_m = group.radius_m.value_or(0.0);
+        cross_sections.push_back(std::numbers::pi * radius_m * radius_m);
+    }
+    shadow_scene.emplace(std::move(casters), render_groups.of_body(), std::move(cross_sections));
+    shadow_scene->measure(bodies.pos_data(), bodies.mass_data());
+    renderer.set_rings(shadow_scene->ring_texels());
 }
 
 bool Graphics::lit() const {
@@ -548,6 +572,7 @@ void Graphics::update_discs() {
     const sf::Vector2<double> window_size = camera.window_size();
     discs.clear();
     disc_lit.clear();
+    disc_sized.clear();
     for (size_t k = 0; k < sized_bodies.size(); k++) {
         const Cue::SizedBody& body = sized_bodies[k];
         const Projection::Vec centre = disc_projection.to_camera(body_positions_cache[body.index]);
@@ -562,6 +587,7 @@ void Graphics::update_discs() {
         else if (auto disc = Disc::make(view, body.index, centre, body.radius_m, window_size)) {
             discs.push_back(*disc);
             disc_lit.push_back(lit() && sized_light[k] == Light::REFLECTS);
+            disc_sized.push_back(k);
         }
     }
     if (camera.view().kind == Projection::Kind::PERSPECTIVE) {
@@ -645,8 +671,11 @@ std::optional<uint32_t> Graphics::transform_bodies() {
 }
 
 // Sunlit, every body's size code from its reflected light (Lighting.hpp) in one pass, which the
-// sized bodies' then replace: the stars and their positions this frame
-void Graphics::update_reflected_light() {
+// sized bodies' then replace: the stars and their positions this frame, and what shadows the
+// bodies (Shadow.hpp: the scene kept up, the rings uploaded again once measured anew). Out of line:
+// inlined with the shadows into transform_bodies(), it made the projection's loops 5% slower
+// (galaxy-collision, no star: 0.99 -> 1.03 ms at 1M bodies) by where they then lay.
+[[gnu::noinline]] void Graphics::update_reflected_light() {
     lights.clear();
     if (!lit()) {
         return;
@@ -655,9 +684,14 @@ void Graphics::update_reflected_light() {
         const Cue::SizedBody& star = sized_bodies[star_ranks[s]];
         lights.push_back({.position = body_positions_cache[star.index], .radius_m = star.radius_m});
     }
+    if (shadow_scene->refresh(body_positions_cache.data(), bodies.mass_data())) {
+        renderer.set_rings(shadow_scene->ring_texels());
+    }
+    shadows = shadow_scene->frame(body_positions_cache.data(), lights, disc_projection,
+            render_groups.visibility());
     reflected_codes.resize(bodies.n);
     Lighting::reflected_codes(body_positions_cache.data(), bodies.n, lights,
-            Lighting::DEFAULT_ALBEDO, disc_projection, reflected_codes.data());
+            Lighting::DEFAULT_ALBEDO, disc_projection, reflected_codes.data(), &shadows);
     for (uint32_t i = 0; i < bodies.n; i++) {
         BodyVertex::set_size(body_vertex_array[i], reflected_codes[i]);
     }
@@ -666,7 +700,8 @@ void Graphics::update_reflected_light() {
 // The sized bodies' codes, after transform_bodies() gave every body its own: depths at least their
 // radii away from the eye, flagged where drawn as discs or not at all (BodyVertex::DISC, which
 // leaves their points dark); their light (the size factor's, a lit body's reflected light as a
-// point, its albedo as a disc, which the renderer shades), which the world trails take too
+// point, less what its host's shadow takes, its albedo as a disc, which the renderer shades and
+// shadows), which the world trails take too
 void Graphics::update_sized_vertices() {
     const bool lighting = lit();
     for (size_t k = 0; k < sized_bodies.size(); k++) {
@@ -682,8 +717,15 @@ void Graphics::update_sized_vertices() {
         uint8_t size = body.size_code;
         body.light_log2 = 0.f;
         if (lighting && sized_light[k] == Light::REFLECTS) {
-            const double light =
+            std::array<double, Lighting::LIGHTS_MAX> seen;
+            for (uint32_t s = 0; s < lights.size(); s++) {
+                seen[s] = shadows.visible(body.index, s, position);
+            }
+            const double unshadowed =
                     Lighting::reflected(position, lights, sized_albedo[k], disc_projection);
+            const double light = Lighting::reflected(position, lights, sized_albedo[k],
+                    disc_projection, std::span(seen).first(lights.size()));
+            sized_lost[k] = unshadowed > 0.0 ? static_cast<float>(1.0 - light / unshadowed) : 0.f;
             body.light_log2 = light > 0.0 ? static_cast<float>(std::log2(light))
                                           : -std::numeric_limits<float>::infinity();
             size = sized_looks[k] == Disc::Look::POINT
@@ -841,10 +883,20 @@ void Graphics::draw_bodies() {
             sf::Vector2f(camera.window_size()),
             body_diameter_pixels / 2.f + 2.f, color_mode,
             depth_codes, sized_bodies);
+    // The discs, and in a lit scene the shadows on the lit ones, over d_t as the lights are
+    const double inverse_target = 1.0 / light_distance();
     disc_batch.clear();
     for (size_t k = 0; k < discs.size(); k++) {
         Disc::append(disc_batch, discs[k], body_vertex_array[discs[k].index], disc_projection,
                 depth_codes, camera.window_size(), disc_lit[k]);
+        if (disc_lit[k]) {
+            shadows.append_disc(disc_batch.shadows, discs[k].index,
+                    body_positions_cache[discs[k].index], discs[k].radius_m, disc_projection,
+                    inverse_target, sized_lost[disc_sized[k]]);
+        }
+        else if (lit()) {
+            disc_batch.shadows.resize(disc_batch.shadows.size() + Shadow::DISC_TEXELS);
+        }
     }
     const bool perspective = disc_projection.kind == Projection::Kind::PERSPECTIVE;
     const double gain = exposure_gain();
@@ -859,7 +911,6 @@ void Graphics::draw_bodies() {
             .depth_cue = perspective ? Constants::Graphics::CUE_DEPTH_EXPONENT : 0.f,
             .exposure_gain = gain};
     // The stars, as lit discs take them: camera coordinates and radii over d_t
-    const double inverse_target = 1.0 / light_distance();
     for (const Lighting::Star& star : lights) {
         const Projection::Vec c = disc_projection.to_camera(star.position) * inverse_target;
         frame.lights[frame.light_count++] = sf::Glsl::Vec4(static_cast<float>(c.x),
