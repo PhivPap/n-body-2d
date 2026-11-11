@@ -58,8 +58,9 @@ How the configs are chosen (this mirrors the simulator, see src/Simulation/):
     style may give its group's particles a radius and an albedo too: solar-system-full's ring
     particles each stand for their share of the area their ring covers (the ring's area times
     1 - exp(-optical depth)), so that the rings are as bright against their planets as the real
-    ones; its starting exposure (`exposure_ev`) is two stops under the automatic one, which its
-    main belt would otherwise fill to white.
+    ones, and in the stars' light the renderer measures them as rings that shadow their planets
+    and each other; its starting exposure (`exposure_ev`) is two stops under the automatic one,
+    which its main belt would otherwise fill to white.
   * The simulator integrates with a fixed global timestep, so a scenario can only contain orbits
     whose periods are within a few orders of magnitude of each other (a moon around a planet inside
     a galaxy would need ~1e10 steps per galactic orbit). Scenarios are designed around that: the
@@ -3119,8 +3120,10 @@ def solar_system_full(rng, scale):
             "solar-system-belts (the main belt with its Kirkwood gaps and the Hildas, Jupiter's "
             "Trojans and the Kuiper belt). A ring particle stands for its share of the area its "
             "ring covers, so the rings are as bright against their planets as the real ones: "
-            "Saturn's outshine its disc, Uranus' are thin dark threads, and Jupiter's and "
+            "Saturn's about as bright as its disc, Uranus' thin dark threads, and Jupiter's and "
             "Neptune's, which are dust, a millionth and a thousandth as bright as their planets. "
+            "In the Sun's light the planets' shadows fall across their rings and moons, and "
+            "Saturn's rings' on Saturn. "
             f"The small bodies are together as bright as {SMALL_BODY_LIGHT:,} bodies 200 km "
             "across. The timestep resolves the inner edge of Jupiter's halo and of Saturn's D "
             "ring, orbits of 4.3 and 4.9 hours: a few hours pass in a second, so this is a "
@@ -3151,7 +3154,10 @@ def solar_system_full(rng, scale):
                     f"{key('mainbelt')} and {key('kuiper')} hide the main belt and the Kuiper "
                     "belt (the legend's keys); zoom out for the Kuiper belt at 30-50 AU."],
             styles=PLANET_STYLES | {
-                    "saturn-ring": style("#e8dcc0", albedo=0.5,
+                    # Ice, as Saturn's inner moons (ALBEDOS: Mimas 0.96, Tethys 1.23, Rhea 0.95):
+                    # the B ring, whose particles shadow and hide each other, then comes out
+                    # about as bright as Saturn's disc
+                    "saturn-ring": style("#e8dcc0", albedo=1.0,
                             radius=ring_radius(saturn_covered, n_saturn - n_saturn // 60)),
                     "uranus-ring": style("#aab4b8", albedo=0.05, radius=ring_radius(
                             covered_area(PLANET_RINGS["Uranus"]).sum(), n_uranus)),
