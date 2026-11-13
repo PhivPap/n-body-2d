@@ -8,6 +8,31 @@
 
 using Vec = Projection::Vec;
 
+namespace {
+// The share of GO_TO_TIME that has elapsed, at most 1
+double go_to_share(double elapsed_s) {
+    return std::min(elapsed_s / std::chrono::duration<double>(Constants::Graphics::GO_TO_TIME)
+                                        .count(),
+            1.0);
+}
+
+// At rest at both ends
+double smoothstep(double t) {
+    return t * t * (3.0 - 2.0 * t);
+}
+
+// The unit vector the share `s` of the way round the great circle from `a` to `b`, both unit: `a`
+// until the end between opposite ones, which no way round is the shorter of
+Vec slerp(Vec a, Vec b, double s) {
+    const double sine = a.cross(b).length();
+    if (!(sine > 1e-12)) {
+        return s < 1.0 && a.dot(b) < 0.0 ? a : b;
+    }
+    const double angle = std::atan2(sine, a.dot(b));
+    return (std::sin((1.0 - s) * angle) * a + std::sin(s * angle) * b) / sine;
+}
+}  // namespace
+
 
 void Flight::set_key(Key key, bool held) {
     this->held[static_cast<size_t>(key)] = held;
@@ -19,6 +44,7 @@ void Flight::release_keys() {
 
 void Flight::stop() {
     velocity = {};
+    roll_rate = 0.0;
 }
 
 bool Flight::is_held(Key key) const {
@@ -31,7 +57,7 @@ double Flight::speed() const {
 }
 
 // With the keys' velocity w and the time constant tau, v(t) = w + (v0 - w) e^(-t / tau), which
-// moves the camera by w dt + (v0 - w) tau (1 - e^(-dt / tau)) in dt
+// moves the camera by w dt + (v0 - w) tau (1 - e^(-dt / tau)) in dt; the roll's rate likewise
 bool Flight::advance(Camera& camera, double dt_s) {
     using namespace Constants::Graphics;
     const auto axis = [this](Key plus, Key minus) {
@@ -40,40 +66,63 @@ bool Flight::advance(Camera& camera, double dt_s) {
     const Vec wanted = speed()
                        * Vec(axis(Key::RIGHT, Key::LEFT), axis(Key::DOWN, Key::UP),
                                axis(Key::FORWARD, Key::BACK));
-    if (wanted == Vec() && velocity == Vec()) {
+    const double wanted_roll = FLIGHT_ROLL_RATE * axis(Key::ROLL_LEFT, Key::ROLL_RIGHT);
+    if (wanted == Vec() && velocity == Vec() && wanted_roll == 0.0 && roll_rate == 0.0) {
         return false;
     }
     const double tau = std::chrono::duration<double>(FLIGHT_EASE_TIME).count();
     const double decay = std::exp(-dt_s / tau);
     const Vec moved = dt_s * wanted + tau * (1.0 - decay) * (velocity - wanted);
+    const double rolled = dt_s * wanted_roll + tau * (1.0 - decay) * (roll_rate - wanted_roll);
     velocity = wanted + decay * (velocity - wanted);
+    roll_rate = wanted_roll + decay * (roll_rate - wanted_roll);
     const double stop_speed = FLIGHT_STOP_FRACTION * FLIGHT_SPEED;
     if (wanted == Vec() && velocity.lengthSquared() < stop_speed * stop_speed) {
         velocity = {};
     }
-    if (moved == Vec()) {
-        return false;
+    if (wanted_roll == 0.0 && std::abs(roll_rate) < FLIGHT_STOP_FRACTION * FLIGHT_ROLL_RATE) {
+        roll_rate = 0.0;
     }
-    camera.translate(camera.view().distance_m * moved);
-    return true;
+    if (moved != Vec()) {
+        camera.translate(camera.view().distance_m * moved);
+    }
+    if (rolled != 0.0) {
+        camera.roll(rolled);
+    }
+    return moved != Vec() || rolled != 0.0;
 }
 
 GoTo::GoTo(const Camera& camera, Vec point, double distance_m)
         : start_offset(camera.target_offset(point)), start_distance_m(camera.view().distance_m),
           end_distance_m(distance_m) {}
 
-// Smoothstep: at rest at both ends
 bool GoTo::advance(Camera& camera, Vec point, double dt_s) {
     elapsed_s += dt_s;
-    const double t =
-            std::min(elapsed_s / std::chrono::duration<double>(Constants::Graphics::GO_TO_TIME)
-                                         .count(),
-                    1.0);
-    const double s = t * t * (3.0 - 2.0 * t);
+    const double t = go_to_share(elapsed_s);
+    const double s = smoothstep(t);
     camera.centre_on(point);
     camera.move_target((1.0 - s) * start_offset);
     camera.set_distance(t < 1.0
                                 ? start_distance_m * std::pow(end_distance_m / start_distance_m, s)
                                 : end_distance_m);
     return t < 1.0;
+}
+
+Track::Track(const Camera& camera)
+        : start_forward(camera.projection().forward), start_distance_m(camera.view().distance_m) {}
+
+void Track::advance(Camera& camera, Vec point, double dt_s, bool to_point) {
+    elapsed_s += dt_s;
+    const double t = go_to_share(elapsed_s);
+    const double s = smoothstep(t);
+    const Vec to = -camera.eye_offset(point);
+    const double length_m = to.length();
+    if (!(length_m > 0.0)) {
+        return;
+    }
+    const Vec wanted = to / length_m;
+    camera.aim(t < 1.0 ? slerp(start_forward, wanted, s) : wanted,
+            !to_point ? camera.view().distance_m
+            : t < 1.0 ? start_distance_m * std::pow(length_m / start_distance_m, s)
+                      : length_m);
 }

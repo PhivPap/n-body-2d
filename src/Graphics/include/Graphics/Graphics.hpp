@@ -65,7 +65,7 @@ public:
     void zoom_view(double delta, sf::Vector2i position);
     // The view follows the cursor until it is released: it turns around the camera's target, pans
     // it or looks around
-    void grab_view(ViewDrag drag);
+    void grab_view(ViewDrag kind);
     void release_view();
     void toggle_projection();
     void reset_view();
@@ -82,8 +82,11 @@ public:
     void toggle_grid();
     void toggle_selection_show();
     void toggle_selection_show_center_of_mass();
-    void toggle_follow_selected();
-    // Trails fixed in space, or moving with the followed selection
+    // The camera moves with the bodies selected now (their centre of mass), or looks at them,
+    // from now on, whatever is selected later; with them still selected, or nothing, it stops
+    void toggle_follow();
+    void toggle_track();
+    // Trails fixed in space, or moving with the followed bodies
     void toggle_trails_frame();
     void toggle_selection_orbit();
     void toggle_named_orbits();
@@ -101,11 +104,13 @@ public:
     void toggle_group(uint32_t row);
     void solo_group(uint32_t row);
     void show_all_groups();
-    // Both go to the selection's centre of mass over GO_TO_TIME, following it meanwhile; framing
-    // it also sets the distance to show the selection (Camera::framing_distance())
+    // Both go to the selection's centre of mass over GO_TO_TIME, following it meanwhile, and from
+    // then on if the camera followed other bodies; framing it also sets the distance to show the
+    // selection (Camera::framing_distance())
     void center_on_selection_center_of_mass();
     void frame_selection();
-    // Free flight: the flight keys move the camera while it is on (Flight)
+    // Free flight: the flight keys move and roll the camera while it is on (Flight); pressed
+    // while it is off, they say how to turn it on
     void toggle_flight();
     bool is_flying() const;
     void set_flight_key(Flight::Key key, bool held);
@@ -137,7 +142,6 @@ private:
     bool show_grid = graphics_cfg.show_grid;
     bool selection_show = graphics_cfg.selection_show;
     bool selection_show_center_of_mass = graphics_cfg.selection_show_center_of_mass;
-    bool follow_selected = graphics_cfg.follow_selected;
     bool selection_show_orbit = graphics_cfg.selection_show_orbit;
     bool show_labels = graphics_cfg.named_bodies_show_labels;
     bool show_named_orbits = false;  // not in the config
@@ -205,6 +209,15 @@ private:
     Flight flight;
     // To the selection, while it goes: any other camera input stops it where it is
     std::optional<GoTo> go_to{};
+    // What the camera follows (it moves with them) and what it tracks (it looks at them): the
+    // bodies that were selected when each was set, whatever is selected since, and their centre of
+    // mass as of the last frame
+    struct Anchor {
+        std::vector<uint32_t> bodies;
+        Orbit::Target at;
+    };
+    std::optional<Anchor> followed{}, tracked{};
+    std::optional<Track> track{};  // the view's turn onto the tracked bodies, while there are any
     Selector selector;
     IdGroups id_groups = group_ids(bodies, Constants::Graphics::NAMED_GROUP_MAX_SIZE,
             Constants::Graphics::NAMED_SEQUENCE_MAX_SIZE);
@@ -305,7 +318,12 @@ private:
     void draw_named_orbits();
     void draw_selection_orbit();
     void draw_named_bodies();
-    void update_selection_tracking();
+    Anchor selected_anchor() const;
+    std::string anchor_name(const Anchor& anchor) const;
+    bool is_selection(const std::optional<Anchor>& anchor) const;
+    void stop_tracking(std::string_view why);
+    void go_to_selection(double distance_m);
+    void update_camera_anchors();
     void update_selection_orbit();
     void update_inspector_panel();
     void update_legend_panel();

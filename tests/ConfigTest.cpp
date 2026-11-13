@@ -54,7 +54,7 @@ json valid_config() {
             "show_inspector_panel": true,
             "show_legend_panel": true,
             "panel_update_hz": 1,
-            "selection": {"show": true, "show_center_of_mass": true, "follow": false,
+            "selection": {"show": true, "show_center_of_mass": true,
                     "show_orbit": true},
             "named_bodies": {"show_labels": true, "scale_by_mass": false},
             "trails_fade_time_s": 3,
@@ -447,7 +447,6 @@ void test_invalid(const fs::path& dir) {
     fmt::println("Invalid configs, the errors below are expected:");
     CHECK_THROWS(parse(dir, without("/IO/echo_config")));
     CHECK_THROWS(parse(dir, without("/Simulation/timestep")));
-    CHECK_THROWS(parse(dir, without("/Graphics/selection/follow")));
     CHECK_THROWS(parse(dir, without("/Graphics/show_inspector_panel")));
     CHECK_THROWS(parse(dir, without("/Graphics/selection/show_orbit")));
     CHECK_THROWS(parse(dir, without("/Graphics/named_bodies/show_labels")));

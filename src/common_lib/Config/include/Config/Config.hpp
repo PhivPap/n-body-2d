@@ -147,13 +147,12 @@ public:
         bool show_legend_panel;
         bool selection_show;
         bool selection_show_center_of_mass;
-        bool follow_selected;
         bool selection_show_orbit;
         bool named_bodies_show_labels;
         bool named_bodies_scale_by_mass;
         std::chrono::duration<double> trails_fade;
         std::string trails_frame_str;
-        // Trails fixed in space, or moving with the followed selection
+        // Trails fixed in space, or moving with the bodies the camera follows
         enum class TrailsFrame : uint8_t { WORLD, FOLLOWED } trails_frame{};
         std::string color_mode_str;
         // In the order V cycles through them, which the renderer's shaders also use

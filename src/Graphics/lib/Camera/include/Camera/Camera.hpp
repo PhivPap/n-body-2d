@@ -8,7 +8,8 @@
 // (from +x towards +y) and the elevation `pitch` (within [-90, 90] degrees), with a vertical field
 // of view. The eye is at target + distance (cos pitch cos yaw, cos pitch sin yaw, sin pitch).
 // Window right is (-sin yaw, cos yaw, 0), from the yaw alone, so that the poles aren't singular,
-// and window down is forward x right. Orthographic projection has the same pose and the scale
+// and window down is forward x right, both turned about the view's axis by the `roll`, which is
+// 0 until the camera is rolled (in flight). Orthographic projection has the same pose and the scale
 // that perspective has at the target, so that switching between them keeps it. In double
 // precision throughout, and the target's moves add up exactly: the rounding of its sums is kept
 // apart, and where world coordinates can't place the eye precisely, the projection places it
@@ -23,6 +24,9 @@ public:
         double yaw_rad;
         double pitch_rad;
         double fov_rad;  // vertical
+        // About the view's axis, counter-clockwise as seen from behind the camera, so that the
+        // picture turns clockwise
+        double roll_rad = 0.0;
     };
 
     // `initial`: what reset() returns to
@@ -35,18 +39,24 @@ public:
     // target where world coordinates can't place the eye (CAMERA_ROUNDING_MAX_PX), and in
     // perspective the near plane is CAMERA_NEAR_FRACTION of the distance away
     Projection projection() const;
-    // The target's offset from `point`, to the precision of their difference
+    // The target's offset from `point`, and the eye's, to the precision of their difference
     Projection::Vec target_offset(Projection::Vec point) const;
+    Projection::Vec eye_offset(Projection::Vec point) const;
     // The distance at which a sphere of `radius_m` around the target spans FRAME_FILL of the
     // window's smaller side (its outline in perspective), within CAMERA_DISTANCE_RANGE
     double framing_distance(double radius_m) const;
 
     // Turns the camera around the target by a drag of the cursor (px), CAMERA_TURN_RAD_PER_PX a
-    // pixel: what is in front of the target follows it, and the pitch stops at the poles
+    // pixel: what is in front of the target follows it, and the pitch stops at the poles. A rolled
+    // camera turns the way the drag goes on screen.
     void orbit(sf::Vector2<double> drag_px);
     // Turns the camera around its eye as orbit() turns it around the target: the view turns the
     // same way, and the target moves so that the eye stays put
     void look(sf::Vector2<double> drag_px);
+    // Turns the camera about its eye to look along the unit vector `forward`, its target
+    // `distance_m` away (within CAMERA_DISTANCE_RANGE): the eye stays, exactly, and so does the
+    // roll; looking straight up or down keeps the yaw
+    void aim(Projection::Vec forward, double distance_m);
     // Moves the target in the view plane by a drag of the cursor (px): what is under the cursor at
     // the target's depth follows it
     void pan(sf::Vector2<double> drag_px);
@@ -67,7 +77,10 @@ public:
     // distance went through its whole range and back. False, and the camera stays, if the
     // distance would leave CAMERA_DISTANCE_RANGE.
     bool scale_distance(double factor);
-    void top_view();  // looking down the z axis (pitch 90 degrees), keeping the yaw
+    // Rolls the camera about its view's axis by an angle, counter-clockwise as seen from behind
+    // it: the target, the eye and what is at the window's centre stay
+    void roll(double angle_rad);
+    void top_view();  // looking down the z axis (pitch 90 degrees), keeping the yaw, unrolled
     void reset();
     void set_projection(Projection::Kind kind);
     void resize(sf::Vector2<double> window_size);

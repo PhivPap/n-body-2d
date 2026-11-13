@@ -16,27 +16,28 @@ struct Command {
     bool mouse = false;
 };
 
-constexpr Command COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"}, {"G", "Grid"},
-        {"S", "Selection highlight"}, {"D", "Selection centre of mass"},
-        {"F / Shift + F", "Follow / trails' frame"},
-        {"C / Shift + C", "Centre / frame the selection"}, {"Tab", "Flight"},
-        {"P / R / T", "Projection / reset / top view"}, {"O / A", "Selection / named orbits"},
+constexpr Command COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"},
+        {"Tab", "Flight (W A S D Q E R F)"}, {"C / Z", "Centre / frame the selection"},
+        {"Y / T", "Follow / track the selection"}, {"K", "Trails in space / followed"},
+        {"P / U / Backspace", "Projection / top / reset view"}, {"G", "Grid"},
+        {"H / J", "Selection highlight / CoM"}, {"O / N", "Selection / named orbits"},
         {"L / M", "Labels / mass sizes"}, {"F1 – F6", "Panels"},
         {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size (Ctrl: stretch)"},
         {"Ctrl + Left / Right", "Trails − / +"}, {"Scroll", "Zoom", true},
         {"Left-drag", "Turn", true}, {"Shift / middle-drag", "Pan", true},
         {"Right-click (drag)", "Select body (bodies)", true}};
 
-// In flight, as many rows: W, A, S, D, Q and E fly, Shift speeds up and left-drag looks around
+// In flight, as many rows: the flight keys, Shift speeds up and left-drag looks around. The other
+// keys do what they do out of flight; the rows that make room are the panels' and the trails'.
 constexpr Command FLIGHT_COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"},
-        {"Tab", "Leave flight"}, {"W / S", "Forward / back (Shift: faster)"},
-        {"A / D / Q / E", "Left / right / down / up"}, {"G", "Grid"},
-        {"F / Shift + F", "Follow / trails' frame"},
-        {"C / Shift + C", "Centre / frame the selection"},
-        {"P / R / T", "Projection / reset / top view"}, {"O", "Selection orbit"},
-        {"L / M", "Labels / mass sizes"}, {"F1 – F6", "Panels"},
-        {"Left / Right", "Timestep − / +"}, {"Up / Down", "Body size (Ctrl: stretch)"},
-        {"Ctrl + Left / Right", "Trails − / +"}, {"Scroll", "Speed", true},
+        {"Tab", "Leave flight"}, {"W / S / A / D", "Forward / back / left / right"},
+        {"Q / E / R / F", "Down / up / roll left / right"},
+        {"C / Z", "Centre / frame the selection"}, {"Y / T", "Follow / track the selection"},
+        {"K", "Trails in space / followed"},
+        {"P / U / Backspace", "Projection / top / reset view"}, {"G", "Grid"},
+        {"H / J", "Selection highlight / CoM"}, {"O / N", "Selection / named orbits"},
+        {"L / M", "Labels / mass sizes"}, {"Left / Right", "Timestep − / +"},
+        {"Up / Down", "Body size (Ctrl: stretch)"}, {"Scroll", "Speed (Shift: faster)", true},
         {"Left-drag", "Look around", true}, {"Middle-drag", "Pan", true},
         {"Right-click (drag)", "Select body (bodies)", true}};
 static_assert(std::size(FLIGHT_COMMANDS) == std::size(COMMANDS));

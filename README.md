@@ -16,17 +16,19 @@ bodies, and speed time up or slow it down.
   softening, and can check it by running the simulator.
 - **An orbit camera**, in perspective or orthographic projection: drag to turn it around the
   point it looks at, pan that point, and zoom towards the cursor; glide to the selection or frame
-  it, or fly freely with the keyboard. It stays exact at any zoom: a followed planet stays on the
-  window's centre pixel down to a nanometre away. A grid marks the scenario's reference plane.
+  it, or fly freely with the keyboard. It can follow bodies and track others, whatever is
+  selected: ride with the Earth and keep the Moon in view. It stays exact at any zoom: a followed
+  planet stays on the window's centre pixel down to a nanometre away. A grid marks the scenario's
+  reference plane.
 - **Long-exposure rendering:** bodies add up as light in floating-point buffers, tone mapped
   with an automatic exposure, so a galaxy's dense core and its faint tidal tails show together.
   Light falls with the square of the distance from the eye, as a camera sees it (zooming changes
   only what you come nearer to), big bodies are brighter, and bodies with a known radius are
   drawn at their real size, as opaque discs, once near enough. Colour bodies by group, speed,
   line-of-sight velocity or density, hide groups from the legend,
-  and watch continuous fading trails, fixed in space or moving with the followed selection,
+  and watch continuous fading trails, fixed in space or moving with the followed bodies,
   which named bodies keep when the camera moves.
-- Box or click selection with a centre-of-mass marker, and a follow mode.
+- Box or click selection with a centre-of-mass marker.
 - Named bodies (planets, moons, stars, black holes) are labelled and drawn by mass. Hover any body
   for its name, mass and orbit; the inspector panel shows the selection, and a single body's
   orbital elements, with its orbit's inclination and node, and its predicted orbit in 3D.
@@ -82,11 +84,14 @@ and the Earth's pole precesses under the Sun's and the Moon's pulls on its bulge
 the orbits' and the spins' angular momenta adding up to the same. They also check the viewer's
 projections, its camera (turning, panning, and zooming that keeps the point under the cursor in
 place, following a planet without drifting and staying exact a hair's breadth from it, flying,
-looking around and gliding to the selection), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
+looking around, rolling, gliding to the selection and turning onto a tracked body from an eye
+that stays), orbital elements (in 3D, and against the
+elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
 and their dashes, which stay as many as the screen holds at any zoom and know their depths, named
 bodies, labels and the
-order markers are drawn in (far to near), the keys' timestep and a scenario's limit to it, and
+order markers are drawn in (far to near), the keys' timestep and a scenario's limit to it, the
+keys themselves (flight's do nothing else, and every action has its key), and
 the renderer: its colours, tone curve, grid, depth
 and size cues (their codes, and a body's light wherever it is), bodies at
 their real size (when a body becomes a disc, its silhouette against points on its outline, where
@@ -136,9 +141,9 @@ config).
 
 The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
 moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
-look at a planet's moons, right-drag a box around the planet and press Shift+C to frame it, then
-F to follow it; zoom in further with the mouse wheel. The trails show the paths through space, and
-Shift+F the moons' loops around the planet.
+look at a planet's moons, right-drag a box around the planet and press Z to frame it, then
+Y to follow it; zoom in further with the mouse wheel. The trails show the paths through space, and
+K the moons' loops around the planet.
 
 - The simulation starts right away. Close the window (or press Ctrl+C in the terminal) to stop.
 - With `Graphics.enabled` set to `false` in the config it runs without a window, logging its
@@ -171,42 +176,45 @@ Shift+F the moons' loops around the planet.
 | Mouse wheel         | Zoom: move the camera towards or away from the cursor      |
 | Left-drag           | Turn the camera around the point it looks at               |
 | Shift + left-drag, middle-drag | Pan: move that point with the cursor            |
-| Tab                 | Free flight on or off (below)                              |
 | Right-click         | Select the body under the cursor, or clear the selection   |
 | Right-drag          | Select the bodies in a box                                 |
-| P                   | Perspective or orthographic projection                     |
-| R                   | Reset the view to the config's                             |
-| T                   | Look straight down the z axis                              |
-| S                   | Show or hide the selection                                 |
-| D                   | Show or hide the selection's centre of mass                |
-| F                   | Follow the selection                                       |
-| Shift + F           | Trails fixed in space, or moving with the followed selection |
+| Tab                 | Free flight on or off (below)                              |
 | C                   | Centre the view on the selection, gliding there            |
-| Shift + C           | Frame the selection: glide to it and zoom to fit it        |
+| Z                   | Frame the selection: glide to it and zoom to fit it        |
+| Y                   | Follow the selection: the camera moves with it from now on (again: stop) |
+| T                   | Track the selection: the camera looks at it from now on (again: stop) |
+| K                   | Trails fixed in space, or moving with the followed bodies  |
+| P                   | Perspective or orthographic projection                     |
+| U                   | Look straight down the z axis                              |
+| Backspace           | Reset the view to the config's                             |
+| G                   | Show or hide the grid in the x-y plane                     |
+| H                   | Show or hide the selection's highlight                     |
+| J                   | Show or hide the selection's centre of mass                |
 | O                   | Show or hide the selection's predicted orbit               |
-| A                   | Show or hide the predicted orbits of all named bodies      |
+| N                   | Show or hide the predicted orbits of all named bodies      |
 | L                   | Show or hide the names of named bodies                     |
 | M                   | Draw named bodies by mass, or all the same size            |
-| G                   | Show or hide the grid in the x-y plane                     |
 | V                   | Next colour mode: White, Groups, Speed, Doppler, Density   |
 | [ / ]               | Darker / brighter, by half a stop (EV)                     |
-| E                   | Lock the exposure, or let it adapt again                   |
+| X                   | Lock the exposure, or let it adapt again                   |
 | B                   | Bloom on or off                                            |
 | I                   | Sunlit or Camera light (below)                             |
 | 1 - 9               | Hide or show a group of the legend                         |
-| Shift + 1 - 9       | Show only that group of the legend                         |
+| Ctrl + 1 - 9        | Show only that group of the legend                         |
 | 0                   | Show every group                                           |
 | F1 / F2 / F3 / F4 / F5 / F6 | Show or hide the commands, config, stats, message, inspector and legend panels |
 
 **Free flight** (`Tab`, again to leave) moves the camera itself, the point it looks at and the eye
-together, as in a flight simulator. While it is on, the commands panel lists its keys, and these
-keys fly instead of doing their usual jobs:
+together, as in a flight simulator. Its keys are its own: they do nothing else, in flight or out of
+it (out of it they only say how to fly), and no other key takes Shift, so that every other key does
+the same whether you fly or not, fast or not. While it is on, the commands panel lists them:
 
 | Input (in flight)   | Action                                                     |
 | ------------------- | ---------------------------------------------------------- |
 | W / S               | Forward / back                                             |
 | A / D               | Left / right                                               |
 | Q / E               | Down / up, along the window                                |
+| R / F               | Roll counter-clockwise / clockwise, about the line of sight |
 | Shift (held)        | Five times as fast                                         |
 | Left-drag           | Look around: turn the view around the eye                  |
 | Mouse wheel         | Faster / slower, by a quarter a step (the view stays)      |
@@ -221,15 +229,34 @@ crosses the whole scene in a moment, what is that near isn't drawn. Leaving flig
 distance, so the view turns and zooms around the point that far ahead. The flight eases in and out
 over a fraction of a second. Looking
 around turns the view the way turning it does, but around the eye, which stays put. Flying moves
-along the camera's own axes, so it goes where the camera looks.
+along the camera's own axes, so it goes where the camera looks. Rolling turns the camera about
+its line of sight, a radian a second: `R` tilts it to the left, so the picture turns clockwise.
+The roll stays when you leave flight, and drags then turn and pan along the tilted window; the
+top view (`U`) and the reset (`Backspace`) level it again.
 
 **Going to the selection.** `C` glides the view onto the selection's centre of mass over half a
-second, following it if it moves meanwhile; `Shift`+`C` also zooms so that the selection's
+second, following it if it moves meanwhile; `Z` also zooms so that the selection's
 bounding sphere fills most of the window (a single body with a radius in the `Bodies` section,
 like the Solar System's planets, fills it; one without keeps the distance). Any other camera
-input stops the glide where it is. Following (`F`) keeps the view exactly where it is relative to
-the selection, at any zoom. The trails stay fixed in space meanwhile, unless `Shift`+`F` makes
-them move with the selection (see Trails below).
+input stops the glide where it is.
+
+**Following and tracking.** `Y` makes the camera follow what is selected at that moment: it moves
+with those bodies' centre of mass from then on, keeping the view exactly where it is relative to
+them at any zoom, whatever you select afterwards. `T` makes it track what is selected: the camera
+turns about its eye to keep those bodies at the window's centre, gliding onto them over half a
+second. The two are independent, so the camera can ride with one body and watch another: select
+the Earth, press `C` and zoom in, then `Y`; right-click the Moon and press `T`, and the Moon stays
+in the middle of the view as it goes round, seen from the Earth. The config panel shows what is
+followed and what is tracked, by the heaviest body's name ("Jupiter +4" for Jupiter and four
+moons). `Y` or `T` again, with the same bodies still selected or with nothing selected, stops;
+with other bodies selected it moves on to those. While tracking, the point the camera turns
+around is the tracked bodies' centre: turning swings the eye around them and the wheel moves it
+towards them or away (in flight the distance, and with it the speed, stays yours, and looking
+around takes the view off them, which ends the tracking). Going to the selection (`C`, `Z`) takes
+the camera to it for good: a camera that followed other bodies follows the selection from then
+on, and one that tracked other bodies stops tracking them. Resetting the view (`Backspace`) ends
+both. The trails stay fixed in space while the camera follows, unless `K` makes them move with
+the followed bodies (see Trails below).
 
 ## Colours, exposure and trails
 
@@ -257,7 +284,7 @@ only light fainter than the grid's lines lets them show through. A body drawn at
   changes no body's light, however far the camera's distance goes from what is in view (in
   flight, it is whatever the speed is set to). `[` and `]` make the image darker or brighter by
   half a stop (EV), and
-  `E` locks the current white point, so the brightness stops adapting, for example while two
+  `X` locks the current white point, so the brightness stops adapting, for example while two
   galaxies merge; zooming then changes only what you come nearer to or move away from.
 - **Stretch** (`Ctrl`+`Up`/`Down`) lifts faint light, twice as much a step up to x256, while the
   brightest light stays white: single bodies in dense scenes and faint groups become visible,
@@ -282,7 +309,8 @@ only light fainter than the grid's lines lets them show through. A body drawn at
   distance, as a real one is (Phobos as bright as Mars behind it): Saturn's disc is about as
   bright as its rings, and the near side of the rings crosses it while the far side passes behind.
   A disc that sets the white point keeps its colour rather than turning white. With the eye inside
-  a body, it isn't drawn. A named body without a radius in the `Bodies` section gets one from its
+  a body, nothing of it is drawn: no disc, and no marker or label at its centre either. A named
+  body without a radius in the `Bodies` section gets one from its
   mass (Chen and Kipping's 2017 mass-radius relation for planets and stars), and one heavier than
   300 suns is a black hole: its horizon's radius, and no light, a black disc against what is
   behind it (Sgr A\*, the binary black hole's pair). The particles of a big population (a
@@ -322,12 +350,12 @@ only light fainter than the grid's lines lets them show through. A body drawn at
     stays grey seen face-on.
   - *Density*: the brightness through the inferno colormap, from dark purple to yellow-white.
 
-  Velocities are relative to the followed selection (`F`), or to the whole system's centre of
+  Velocities are relative to the followed bodies (`Y`), or to the whole system's centre of
   mass, and the colours span the speeds of the bodies on screen.
 - **Selected bodies** are shown in red at full brightness in every mode, so that they stand out
   even among thousands of others; a selected disc keeps its colour inside a red rim.
 - **The legend** (`F6`, bottom left) lists the populations, the groups of bodies that aren't
-  named, largest first: their colour, size and key. `1`-`9` hide or show one, `Shift`+`1`-`9`
+  named, largest first: their colour, size and key. `1`-`9` hide or show one, `Ctrl`+`1`-`9`
   shows only that one, and `0` shows them all. Hidden bodies can't be hovered or selected. In
   `galaxy-collision`, `3` and `4` hide the faint violet haze of the dark-matter halos.
 - **Trails** are a phosphor: each pixel keeps the brightest light it saw lately, and every trail
@@ -338,13 +366,15 @@ only light fainter than the grid's lines lets them show through. A body drawn at
   Trails freeze while the simulation is paused, but start anew when what they show changes
   (selecting, the body size, the colours, a group shown or hidden, the light), so that the change
   shows at once. When the camera moves (turning, panning, zooming,
-  flying, following, `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a
+  flying, following, tracking, `P`, `U`, `Backspace`, `C`, resizing), the trails of the named
+  bodies and of a
   selection of up to 1,024 bodies, or of every body of a universe of up to 2,048, stay, drawn from
   where the bodies were in space, while every other body's trail starts anew.
   Trails are fixed in space (`trails_frame` `"World"`): following a body, its trail shows its
-  path through space behind it. `Shift`+`F` makes them move with the followed selection instead
-  (`"Followed"`): they then show motion relative to it, such as a moon's loops around its planet,
-  and following keeps every body's trail. Switching while following starts every trail anew.
+  path through space behind it. `K` makes them move with the followed bodies instead
+  (`"Followed"`): they then show motion relative to them, such as a moon's loops around its
+  planet, and following keeps every body's trail. Switching while following starts every trail
+  anew.
 - **Bloom** (`B`) adds a soft glow around light the white point overexposes, as a camera does,
   such as galaxy cores, dense clusters and the stars of a lit scene, from at most 16 times the
   white point a place; a surface at the white point keeps its shading, and a body glows the same
@@ -408,7 +438,7 @@ The 1024 heaviest named bodies are kept.
 - The predicted orbit is the conic of those elements, with its periapsis and apoapsis, drawn in 3D
   as the view shows it: from above, an inclined orbit is foreshortened, and it passes behind the
   bodies drawn at their real size and in front of them, as it does in space. Bodies selected together
-  have none, since they may be far apart. `A` shows every named body's orbit in light gray (off at
+  have none, since they may be far apart. `N` shows every named body's orbit in light gray (off at
   startup). Dashes keep their places along an orbit, counted from its periapsis, so a followed body
   moves past them, as it does past the grid. Where an orbit is seen squeezed on screen, far beyond
   the point the camera looks at or foreshortened, every second, fourth or further dash is drawn,
@@ -526,14 +556,14 @@ doesn't know are ignored.
 | `resolution`            | Window size in pixels, e.g. `[1600, 900]`                  |
 | `fps`                   | Frame-rate limit                                           |
 | `vsync`                 | Vertical sync                                              |
-| `camera`                | The view at startup, which `R` returns to: `projection` (`"Perspective"` or `"Orthographic"`, in any letter case), `target_m` (the point it looks at, `[x, y, z]`), `distance_m` (from that point), `yaw_deg` (the camera's azimuth around it, from +x towards +y, -360 to 360), `pitch_deg` (its elevation above it, -90 to 90: 90 looks straight down, with x to the right and y up if `yaw_deg` is -90) and `fov_deg` (the vertical field of view, 1 to 120). Orthographic shows everything at the scale perspective has at the target. |
+| `camera`                | The view at startup, which `Backspace` returns to: `projection` (`"Perspective"` or `"Orthographic"`, in any letter case), `target_m` (the point it looks at, `[x, y, z]`), `distance_m` (from that point), `yaw_deg` (the camera's azimuth around it, from +x towards +y, -360 to 360), `pitch_deg` (its elevation above it, -90 to 90: 90 looks straight down, with x to the right and y up if `yaw_deg` is -90) and `fov_deg` (the vertical field of view, 1 to 120). Orthographic shows everything at the scale perspective has at the target. |
 | `show_grid`             | Show the grid at startup                                   |
 | `show_commands_panel`, `show_config_panel`, `show_stats_panel`, `show_action_log_panel`, `show_inspector_panel`, `show_legend_panel` | Panels shown at startup |
 | `panel_update_hz`       | How often the panels refresh                               |
-| `selection`             | `show`, `show_center_of_mass`, `follow` and `show_orbit`: the selection settings at startup |
+| `selection`             | `show`, `show_center_of_mass` and `show_orbit`: the selection settings at startup (a `follow` that older configs have is ignored: nothing is selected at startup, and the camera follows what is selected when `Y` is pressed) |
 | `named_bodies`          | `show_labels` and `scale_by_mass`: how named bodies are drawn at startup |
 | `trails_fade_time_s`    | Seconds a trail takes to fade (0 for no trails)            |
-| `trails_frame`          | `"World"`: trails fixed in space; `"Followed"`: moving with the followed selection (in any letter case; `Shift`+`F` switches) |
+| `trails_frame`          | `"World"`: trails fixed in space; `"Followed"`: moving with the bodies the camera follows (in any letter case; `K` switches) |
 | `render`                | How bodies are drawn at startup: `color_mode` (`"White"`, `"Groups"`, `"Speed"`, `"Doppler"` or `"Density"`, in any letter case), `exposure_ev` (-10 to 10), `bloom`, `reference_radius_m` (above 0: the radius at which a body with a radius keeps its light, see Colours above), and `groups`, which styles bodies by exact id or id group (an exact id first): `{"Sun": {"color": "#ffd27f", "brightness": 1.0}}`, `color` in sRGB and `brightness` from 0 to 16 (0 hides them), `{}` for none. A style may also give its bodies a `radius_m` (above 0) and an `albedo` (0 to 2), for those the `Bodies` section gives none: each is then as bright as a body of that radius (and, in Sunlit, of that albedo), as a ring particle that stands for its share of the area its ring covers; such particles round a planet also cast their ring's shadow (Shadows, above). Populations not styled take an automatic palette, other bodies white. |
 | `enabled`               | Open a window. `false` runs headless until `iterations` or Ctrl+C |
 

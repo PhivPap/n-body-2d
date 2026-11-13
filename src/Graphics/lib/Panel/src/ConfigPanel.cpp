@@ -49,15 +49,16 @@ void ConfigPanel::draw_contents() {
         Ui::row("Distance", Log::Distance::from(d.camera_distance_m).to_string());
     }
     Ui::row("Field of view", fmt::format("{:g}°", d.fov_deg));
+    Ui::row("Follow", d.follow.empty() ? "-" : d.follow);
+    Ui::row("Track", d.track.empty() ? "-" : d.track);
     Ui::row("Window", fmt::format("{} × {} px", d.window_px.x, d.window_px.y));
-    Ui::flag_row("Vsync", d.vsync);
-    Ui::row("Max FPS", fmt::format("{}", d.max_fps));
+    // One row: the left column has room for no more at 1600x900
+    Ui::row("Max FPS", fmt::format("{}{}", d.max_fps, d.vsync ? ", vsync" : ""));
     Ui::flag_row("Grid", d.grid,
             d.grid_spacing_m ? Log::Distance::from(*d.grid_spacing_m).to_string() : "");
     Ui::gap_row();
     Ui::flag_row("Selection", d.selection_show);
     Ui::flag_row("Centre of mass", d.selection_show_center_of_mass);
-    Ui::flag_row("Follow", d.selection_follow_center_of_mass);
     Ui::flag_row("Orbit", d.selection_show_orbit);
     Ui::gap_row();
     Ui::flag_row("Labels", d.show_labels);

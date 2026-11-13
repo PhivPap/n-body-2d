@@ -262,7 +262,6 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
         data.max_fps = graphics_cfg.fps;
         data.selection_show = selection_show;
         data.selection_show_center_of_mass = selection_show_center_of_mass;
-        data.selection_follow_center_of_mass = follow_selected;
         data.selection_show_orbit = selection_show_orbit;
         data.show_labels = show_labels;
         data.show_named_orbits = show_named_orbits;
@@ -834,10 +833,9 @@ void Graphics::update_hover(std::optional<uint32_t> heaviest_near_cursor) {
     }
 }
 
-// What Speed and Doppler colours are relative to: what the view follows
+// What Speed and Doppler colours are relative to: what the camera follows
 sf::Vector3<double> Graphics::reference_velocity() const {
-    return follow_selected && cached_selection_stats ? cached_selection_stats->weighted_velocity
-                                                     : barycentre_velocity;
+    return followed ? followed->at.vel : barycentre_velocity;
 }
 
 // The colours' velocity scale, of the drawn bodies on screen, followed in log space. Too few of
@@ -1105,45 +1103,79 @@ void Graphics::draw_named_bodies() {
     }
 }
 
-// The selection's stats, every frame for the view to follow them or go to them, which the
-// inspector shows at the panel refresh rate
-void Graphics::update_selection_tracking() {
-    if (!selector.has_selection()) {
-        cached_selection_stats = std::nullopt;
+// The bodies selected now as what the camera may follow or track from now on
+Graphics::Anchor Graphics::selected_anchor() const {
+    return {.bodies = selector.selected(),
+            .at = Orbit::barycentre(selector.selected(), bodies.mass_data(),
+                    body_positions_cache.data(), bodies.vel_data())};
+}
+
+// Its heaviest body's id, and how many more bodies it has: "Jupiter +4"
+std::string Graphics::anchor_name(const Anchor& anchor) const {
+    return anchor.bodies.size() == 1
+                   ? bodies.id(anchor.at.heaviest)
+                   : fmt::format("{} +{}", bodies.id(anchor.at.heaviest), anchor.bodies.size() - 1);
+}
+
+// The camera's place this frame, by what it follows, goes to and tracks, and the selection's
+// stats, which the inspector shows at the panel refresh rate.
+// Following: the camera moves by as much as the followed bodies' centre of mass did since the last
+// frame. Its moves add up exactly (Camera::move_target()), so that it keeps its offset from the
+// centre of mass. With the trails fixed in space, they start anew every frame the camera moves,
+// and the world trails show the tracked bodies' paths through space; in the followed bodies'
+// frame, the trails move with them (the phosphor's stay on screen) and show motion relative to
+// them. A go-to places the camera relative to the selection's centre of mass itself, every frame.
+// Tracking: the camera then turns about its eye onto the tracked bodies' centre of mass (Track):
+// its target goes onto it too, but in flight, where its distance is the speed. A go-to is to the
+// tracked bodies themselves (go_to_selection()), which it brings the target onto.
+void Graphics::update_camera_anchors() {
+    using Vec = sf::Vector3<double>;
+    cached_selection_stats = selector.has_selection() ? std::optional(selector.compute_stats())
+                                                      : std::nullopt;
+    if (!cached_selection_stats) {
         go_to.reset();
-        return;
     }
-
-    const auto new_selection_stats = selector.compute_stats();
-
-    // The camera's target moves with the centre of mass. The camera's moves add up exactly
-    // (Camera::move_target()), so that it keeps its offset from the centre of mass. With the
-    // trails fixed in space, they start anew every frame the camera moves, and the world trails
-    // show the tracked bodies' paths through space; in the followed selection's frame, the
-    // trails move with it (the phosphor's stay on screen) and show motion relative to it. A go-to
-    // places the camera relative to the centre of mass itself, every frame.
-    if (cached_selection_stats) {
-        const sf::Vector3<double> moved =
-                new_selection_stats.center_of_mass - cached_selection_stats->center_of_mass;
-        const bool in_space = trails_frame == Config::Graphics::TrailsFrame::WORLD;
-        if (follow_selected && !in_space) {
+    const bool in_space = trails_frame == Config::Graphics::TrailsFrame::WORLD;
+    if (followed) {
+        const Orbit::Target now = Orbit::barycentre(followed->bodies, bodies.mass_data(),
+                body_positions_cache.data(), bodies.vel_data());
+        const Vec moved = now.pos - followed->at.pos;
+        followed->at = now;
+        if (!in_space) {
             world_trails.shift(moved);
         }
-        if (go_to) {
-            if (!go_to->advance(camera, new_selection_stats.center_of_mass, frame_time_s)) {
-                go_to.reset();
-            }
-            reset_trails();
-        }
-        else if (follow_selected) {
+        if (!go_to) {
             camera.move_target(moved);
-            if (in_space && moved != sf::Vector3<double>()) {
+            if (in_space && moved != Vec()) {
                 reset_trails();
             }
         }
     }
-
-    cached_selection_stats = new_selection_stats;
+    const bool going = go_to.has_value();
+    if (going) {
+        if (!go_to->advance(camera, cached_selection_stats->center_of_mass, frame_time_s)) {
+            go_to.reset();
+        }
+        reset_trails();
+    }
+    if (tracked) {
+        tracked->at = Orbit::barycentre(tracked->bodies, bodies.mass_data(),
+                body_positions_cache.data(), bodies.vel_data());
+        if (going) {
+            // The go-to places the camera this frame: the tracking takes over from the view
+            // it leaves, not from where the camera looked when the tracking started
+            track.emplace(camera);
+        }
+        else {
+            const Camera::View before = camera.view();
+            track->advance(camera, tracked->at.pos, frame_time_s, !flying);
+            const Camera::View& now = camera.view();
+            if (now.target != before.target || now.distance_m != before.distance_m
+                    || now.yaw_rad != before.yaw_rad || now.pitch_rad != before.pitch_rad) {
+                reset_trails();
+            }
+        }
+    }
 }
 
 // Only a single body's orbit: bodies selected together may be far apart
@@ -1378,6 +1410,8 @@ void Graphics::update_camera_panel() {
                                                GridMath::full_level(*grid_scale)))
                                      : std::nullopt;
     data.window_px = sf::Vector2<uint32_t>(camera.window_size());
+    data.follow = followed ? anchor_name(*followed) : "";
+    data.track = tracked ? anchor_name(*tracked) : "";
 }
 
 // Trails start anew after the camera changes, but for following the selection in its frame: they
@@ -1437,14 +1471,17 @@ void Graphics::zoom_view(double delta, sf::Vector2i position) {
 }
 
 // The cursor shows what the drag does: four arrows while turning or looking around, a cross while
-// panning
-void Graphics::grab_view(ViewDrag drag) {
+// panning. Looking around in flight takes the view off what it tracked.
+void Graphics::grab_view(ViewDrag kind) {
     cancel_select();
     go_to.reset();
+    if (kind == ViewDrag::LOOK) {
+        stop_tracking("looking around");
+    }
     static const std::optional turn_cursor =
             sf::Cursor::createFromSystem(sf::Cursor::Type::SizeAll);
     static const std::optional pan_cursor = sf::Cursor::createFromSystem(sf::Cursor::Type::Cross);
-    const bool turning = drag != ViewDrag::PAN;
+    const bool turning = kind != ViewDrag::PAN;
     const std::optional<sf::Cursor>& cursor = turning ? turn_cursor : pan_cursor;
     if (cursor) {
         window.setMouseCursor(*cursor);
@@ -1452,7 +1489,7 @@ void Graphics::grab_view(ViewDrag drag) {
     else {
         Log::warning("Failed to create {} cursor", turning ? "size-all" : "cross");
     }
-    view_drag = drag;
+    view_drag = kind;
     opt_view_grabbed_pos = sf::Mouse::getPosition(window);
 }
 
@@ -1478,11 +1515,18 @@ void Graphics::toggle_projection() {
     action_log.log(fmt::format("Projection: {}", projection_name(camera.view().kind)));
 }
 
-// The config's view
+// The config's view, which follows and tracks nothing
 void Graphics::reset_view() {
     go_to.reset();
+    const bool was_followed = followed.has_value();
+    followed.reset();
+    tracked.reset();
+    track.reset();
     camera.reset();
     update_camera_panel();
+    if (was_followed && trails_frame == Config::Graphics::TrailsFrame::FOLLOWED) {
+        world_trails.clear();  // they were in the followed bodies' frame
+    }
     reset_trails();
     action_log.log("View reset");
 }
@@ -1611,23 +1655,72 @@ void Graphics::toggle_selection_show_center_of_mass() {
     action_log.log(fmt::format("CoM marker: {}", selection_show_center_of_mass ? "Enabled" : "Disabled"));
 }
 
-void Graphics::toggle_follow_selected() {
-    follow_selected = !follow_selected;
-    config_panel.data().selection_follow_center_of_mass = follow_selected;
-    action_log.log(fmt::format("Selection follow: {}", follow_selected ? "Enabled" : "Disabled"));
+// Whether an anchor is of the bodies selected now
+bool Graphics::is_selection(const std::optional<Anchor>& anchor) const {
+    return anchor && anchor->bodies == selector.selected();
 }
 
-// While the view follows the selection, the trails drawn in one frame are wrong in the other:
-// they all start anew
+// What the camera follows from now on: the bodies selected now, whatever is selected later, or
+// nothing, with them still selected or with no selection. In the followed bodies' frame the
+// trails then move another way, or stop moving: they start anew.
+void Graphics::toggle_follow() {
+    if (!followed && !selector.has_selection()) {
+        action_log.log("Follow: nothing is selected");
+        return;
+    }
+    if (followed && (!selector.has_selection() || is_selection(followed))) {
+        followed.reset();
+        action_log.log("Follow: off");
+    }
+    else {
+        followed = selected_anchor();
+        action_log.log(fmt::format("Following {}", anchor_name(*followed)));
+    }
+    if (trails_frame == Config::Graphics::TrailsFrame::FOLLOWED) {
+        world_trails.clear();
+        reset_trails();
+    }
+    update_camera_panel();
+}
+
+// What the camera looks at from now on, likewise: the view turns onto it over GO_TO_TIME
+void Graphics::toggle_track() {
+    if (!tracked && !selector.has_selection()) {
+        action_log.log("Track: nothing is selected");
+        return;
+    }
+    if (tracked && (!selector.has_selection() || is_selection(tracked))) {
+        stop_tracking("");
+    }
+    else {
+        tracked = selected_anchor();
+        track.emplace(camera);
+        action_log.log(fmt::format("Tracking {}", anchor_name(*tracked)));
+    }
+    update_camera_panel();
+}
+
+// The view no longer turns with what it tracked: `why`, if another input took it off
+void Graphics::stop_tracking(std::string_view why) {
+    if (tracked) {
+        tracked.reset();
+        track.reset();
+        action_log.log(why.empty() ? "Track: off" : fmt::format("Track: off ({})", why));
+        update_camera_panel();
+    }
+}
+
+// While the camera follows bodies, the trails drawn in one frame are wrong in the other: they all
+// start anew
 void Graphics::toggle_trails_frame() {
     using TrailsFrame = Config::Graphics::TrailsFrame;
     trails_frame = trails_frame == TrailsFrame::WORLD ? TrailsFrame::FOLLOWED : TrailsFrame::WORLD;
-    if (follow_selected && selector.has_selection()) {
+    if (followed) {
         world_trails.clear();
         reset_trails();
     }
     action_log.log(fmt::format("Trails: {}",
-            trails_frame == TrailsFrame::WORLD ? "fixed in space" : "with the followed selection"));
+            trails_frame == TrailsFrame::WORLD ? "fixed in space" : "with the followed bodies"));
 }
 
 void Graphics::toggle_selection_orbit() {
@@ -1754,10 +1847,28 @@ void Graphics::show_all_groups() {
     }
 }
 
+// A go-to takes the camera to the selection for good: if it follows other bodies, it follows the
+// selection from now on, and if it tracks other bodies, it stops, since the selection is what it
+// is to look at. A flight's coasting would stop it at once.
+void Graphics::go_to_selection(double distance_m) {
+    go_to.emplace(camera, cached_selection_stats->center_of_mass, distance_m);
+    flight.stop();
+    if (followed && !is_selection(followed)) {
+        followed = selected_anchor();
+        action_log.log(fmt::format("Following {}", anchor_name(*followed)));
+        if (trails_frame == Config::Graphics::TrailsFrame::FOLLOWED) {
+            world_trails.clear();
+        }
+    }
+    if (tracked && !is_selection(tracked)) {
+        stop_tracking("going to the selection");
+    }
+    update_camera_panel();
+}
+
 void Graphics::center_on_selection_center_of_mass() {
     if (cached_selection_stats) {
-        go_to.emplace(camera, cached_selection_stats->center_of_mass, camera.view().distance_m);
-        flight.stop();  // its coasting would stop the go-to
+        go_to_selection(camera.view().distance_m);
         action_log.log("Centering on selection CoM");
     }
 }
@@ -1776,9 +1887,7 @@ void Graphics::frame_selection() {
                 std::sqrt((body_positions_cache[index] - centre).lengthSquared())
                         + (body_radius != body_radii.end() ? body_radius->second : 0.0));
     }
-    go_to.emplace(camera, centre,
-            radius_m > 0.0 ? camera.framing_distance(radius_m) : camera.view().distance_m);
-    flight.stop();
+    go_to_selection(radius_m > 0.0 ? camera.framing_distance(radius_m) : camera.view().distance_m);
     action_log.log("Framing the selection");
 }
 
@@ -1794,7 +1903,12 @@ bool Graphics::is_flying() const {
     return flying;
 }
 
+// The flight keys do nothing else: pressed outside flight, they say how to fly (once a press:
+// a held key repeats)
 void Graphics::set_flight_key(Flight::Key key, bool held) {
+    if (held && !flying && key != Flight::Key::FAST && !flight.is_held(key)) {
+        action_log.log("W A S D Q E R F fly in flight mode: Tab");
+    }
     flight.set_key(key, held);
     if (key == Flight::Key::FAST) {
         update_camera_panel();
@@ -1884,7 +1998,7 @@ void Graphics::draw_frame() {
                 bodies.n * sizeof(sf::Vector3<double>));
     }
     snapshot_velocities();
-    update_selection_tracking();
+    update_camera_anchors();
     update_discs();
     const std::optional<uint32_t> heaviest_near_cursor = transform_bodies();
     update_named_discs();

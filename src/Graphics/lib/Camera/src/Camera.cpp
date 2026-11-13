@@ -52,7 +52,12 @@ Vec Camera::eye_direction() const {
 // about it, keep_eye()) still places the eye: the offset cancels the target exactly there.
 Projection Camera::projection() const {
     const Vec forward = -eye_direction();
-    const Vec right(-std::sin(current.yaw_rad), std::cos(current.yaw_rad), 0.0);
+    // Unrolled, window right is level; rolled counter-clockwise, it turns towards window up
+    const Vec level(-std::sin(current.yaw_rad), std::cos(current.yaw_rad), 0.0);
+    const Vec right = current.roll_rad == 0.0 ? level
+                                              : std::cos(current.roll_rad) * level
+                                                        - std::sin(current.roll_rad)
+                                                                  * forward.cross(level);
     const double focal = focal_px();
     const bool perspective = current.kind == Projection::Kind::PERSPECTIVE;
     const Vec offset = -current.distance_m * forward;
@@ -76,6 +81,10 @@ Vec Camera::target_offset(Vec point) const {
     return (current.target - point) + target_error;
 }
 
+Vec Camera::eye_offset(Vec point) const {
+    return target_offset(point) + current.distance_m * eye_direction();
+}
+
 // A sphere of radius R at the distance d from the eye shows its outline at R / sqrt(d^2 - R^2)
 // times the focal length from the centre in perspective, and at R / d times it in orthographic
 double Camera::framing_distance(double radius_m) const {
@@ -88,13 +97,16 @@ double Camera::framing_distance(double radius_m) const {
 }
 
 // Right moves the eye towards window left around the target, so that what is in front of it
-// follows the cursor, and down raises it: the view turns right and down
+// follows the cursor, and down raises it: the view turns right and down. The drag is along the
+// window's axes, which a roll turns from the level ones that the yaw and the pitch turn about.
 void Camera::turn(sf::Vector2<double> drag_px) {
     using Constants::Graphics::CAMERA_TURN_RAD_PER_PX;
     constexpr double PI = std::numbers::pi;
-    current.yaw_rad =
-            std::remainder(current.yaw_rad - CAMERA_TURN_RAD_PER_PX * drag_px.x, 2.0 * PI);
-    current.pitch_rad = std::clamp(current.pitch_rad + CAMERA_TURN_RAD_PER_PX * drag_px.y,
+    const double cos_roll = std::cos(current.roll_rad), sin_roll = std::sin(current.roll_rad);
+    const sf::Vector2<double> level(cos_roll * drag_px.x + sin_roll * drag_px.y,
+            cos_roll * drag_px.y - sin_roll * drag_px.x);
+    current.yaw_rad = std::remainder(current.yaw_rad - CAMERA_TURN_RAD_PER_PX * level.x, 2.0 * PI);
+    current.pitch_rad = std::clamp(current.pitch_rad + CAMERA_TURN_RAD_PER_PX * level.y,
             -PI / 2.0, PI / 2.0);
 }
 
@@ -116,6 +128,19 @@ void Camera::look(sf::Vector2<double> drag_px) {
     const Vec before = eye_direction();
     turn(drag_px);
     keep_eye(before, current.distance_m);
+}
+
+// The eye is at the azimuth and the elevation of the opposite direction from the target
+void Camera::aim(Vec forward, double distance_m) {
+    const Vec before = eye_direction();
+    const double before_m = current.distance_m;
+    const double level = std::hypot(forward.x, forward.y);
+    current.pitch_rad = std::atan2(-forward.z, level);
+    if (level > 0.0) {
+        current.yaw_rad = std::atan2(-forward.y, -forward.x);
+    }
+    set_distance(distance_m);
+    keep_eye(before, before_m);
 }
 
 void Camera::pan(sf::Vector2<double> drag_px) {
@@ -190,8 +215,13 @@ bool Camera::scale_distance(double factor) {
     return true;
 }
 
+void Camera::roll(double angle_rad) {
+    current.roll_rad = std::remainder(current.roll_rad + angle_rad, 2.0 * std::numbers::pi);
+}
+
 void Camera::top_view() {
     current.pitch_rad = std::numbers::pi / 2.0;
+    current.roll_rad = 0.0;
 }
 
 void Camera::reset() {

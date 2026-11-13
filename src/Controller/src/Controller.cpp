@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "Constants/Constants.hpp"
+#include "Controller/Keys.hpp"
 #include "Controller/Timestep.hpp"
 #include "Logger/Logger.hpp"
 #include "Logger/Time.hpp"
@@ -16,33 +17,6 @@
 // thread, which it may run on
 static_assert(std::atomic<bool>::is_always_lock_free);
 std::atomic<bool> Controller::sigint_flag = false;
-
-namespace {
-// The keys free flight takes over: W, S, A, D, Q and E, and Shift, whose state is kept whether it
-// is on or not
-std::optional<Flight::Key> flight_key(sf::Keyboard::Scancode code) {
-    using Scan = sf::Keyboard::Scan;
-    switch (code) {
-    case Scan::W:
-        return Flight::Key::FORWARD;
-    case Scan::S:
-        return Flight::Key::BACK;
-    case Scan::A:
-        return Flight::Key::LEFT;
-    case Scan::D:
-        return Flight::Key::RIGHT;
-    case Scan::Q:
-        return Flight::Key::DOWN;
-    case Scan::E:
-        return Flight::Key::UP;
-    case Scan::LShift:
-    case Scan::RShift:
-        return Flight::Key::FAST;
-    default:
-        return std::nullopt;
-    }
-}
-}  // namespace
 
 Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, Ui::Context& ui,
         Hub::ScenarioHub& hub, const std::filesystem::path& config_path,
@@ -61,7 +35,8 @@ Controller::Controller(const Config& cfg, Simulation& sim, Graphics& graphics, U
 // that grabs the view drags it until it is released: the other one changes nothing meanwhile, and
 // a right press cancels it. Flight keys are held from their press to their release (or until the
 // window loses the focus), which reaches the view while the hub is open too: polling the keyboard
-// would miss what the window doesn't see.
+// would miss what the window doesn't see. They are flight's alone, in flight or not; the other
+// keys do the same in both, and their variants take Ctrl (Keys.hpp).
 void Controller::handle_events(sf::RenderWindow& window) {
     while (const std::optional event = window.pollEvent()) {
         ui.process_event(*event);
@@ -125,31 +100,32 @@ void Controller::handle_events(sf::RenderWindow& window) {
             if (key_released->scancode == sf::Keyboard::Scan::Tab) {
                 tab_held = false;
             }
-            else if (const auto key = flight_key(key_released->scancode)) {
+            else if (const auto key = Keys::flight_key(key_released->scancode)) {
                 graphics.set_flight_key(*key, false);
             }
         }
         else if (const auto* key_pressed = event->getIf<sf::Event::KeyPressed>()) {
-            if (key_pressed->scancode == sf::Keyboard::Scan::Escape) {
+            using Action = Keys::Action;
+            const Keys::Press press = Keys::press(key_pressed->scancode, key_pressed->control);
+            if (press.action == Action::HUB) {
                 hub.is_open() ? hub.close() : hub.open(config_path);
                 continue;
             }
             if (hub.is_open()) {
                 continue;  // typed into the hub
             }
-            if (const auto key = flight_key(key_pressed->scancode);
-                    key && (*key == Flight::Key::FAST || graphics.is_flying())) {
+            if (const auto key = Keys::flight_key(key_pressed->scancode)) {
                 graphics.set_flight_key(*key, true);
                 continue;
             }
-            switch (key_pressed->scancode) {
-            case sf::Keyboard::Scan::Tab:
+            switch (press.action) {
+            case Action::FLIGHT:
                 if (!tab_held) {
                     graphics.toggle_flight();
                 }
                 tab_held = true;
                 break;
-            case sf::Keyboard::Scan::Space:
+            case Action::PAUSE:
                 if (sim.get_state() == Simulation::State::PAUSED) {
                     sim.run();
                     graphics.notify_resumed();
@@ -159,111 +135,123 @@ void Controller::handle_events(sf::RenderWindow& window) {
                     graphics.notify_paused();
                 }
                 break;
-            case sf::Keyboard::Scan::G:
+            case Action::GRID:
                 graphics.toggle_grid();
                 break;
-            case sf::Keyboard::Scan::S:
+            case Action::SELECTION_HIGHLIGHT:
                 graphics.toggle_selection_show();
                 break;
-            case sf::Keyboard::Scan::D:
+            case Action::SELECTION_CENTER_OF_MASS:
                 graphics.toggle_selection_show_center_of_mass();
                 break;
-            case sf::Keyboard::Scan::F:
-                key_pressed->shift ? graphics.toggle_trails_frame()
-                                   : graphics.toggle_follow_selected();
+            case Action::FOLLOW:
+                graphics.toggle_follow();
                 break;
-            case sf::Keyboard::Scan::C:
-                key_pressed->shift ? graphics.frame_selection()
-                                   : graphics.center_on_selection_center_of_mass();
+            case Action::TRACK:
+                graphics.toggle_track();
                 break;
-            case sf::Keyboard::Scan::P:
+            case Action::TRAILS_FRAME:
+                graphics.toggle_trails_frame();
+                break;
+            case Action::CENTER:
+                graphics.center_on_selection_center_of_mass();
+                break;
+            case Action::FRAME:
+                graphics.frame_selection();
+                break;
+            case Action::PROJECTION:
                 graphics.toggle_projection();
                 break;
-            case sf::Keyboard::Scan::R:
-                graphics.reset_view();
-                break;
-            case sf::Keyboard::Scan::T:
+            case Action::TOP_VIEW:
                 graphics.top_view();
                 break;
-            case sf::Keyboard::Scan::O:
+            case Action::RESET_VIEW:
+                graphics.reset_view();
+                break;
+            case Action::SELECTION_ORBIT:
                 graphics.toggle_selection_orbit();
                 break;
-            case sf::Keyboard::Scan::A:
+            case Action::NAMED_ORBITS:
                 graphics.toggle_named_orbits();
                 break;
-            case sf::Keyboard::Scan::L:
+            case Action::LABELS:
                 graphics.toggle_labels();
                 break;
-            case sf::Keyboard::Scan::M:
+            case Action::MASS_SIZES:
                 graphics.toggle_mass_scaled_markers();
                 break;
-            case sf::Keyboard::Scan::V:
+            case Action::COLOR_MODE:
                 graphics.cycle_color_mode();
                 break;
-            case sf::Keyboard::Scan::E:
+            case Action::EXPOSURE_LOCK:
                 graphics.toggle_exposure_lock();
                 break;
-            case sf::Keyboard::Scan::LBracket:
+            case Action::EXPOSURE_DOWN:
                 graphics.exposure_decrease();
                 break;
-            case sf::Keyboard::Scan::RBracket:
+            case Action::EXPOSURE_UP:
                 graphics.exposure_increase();
                 break;
-            case sf::Keyboard::Scan::B:
+            case Action::BLOOM:
                 graphics.toggle_bloom();
                 break;
-            case sf::Keyboard::Scan::I:
+            case Action::LIGHT:
                 graphics.toggle_lighting();
                 break;
-            case sf::Keyboard::Scan::Num1:
-            case sf::Keyboard::Scan::Num2:
-            case sf::Keyboard::Scan::Num3:
-            case sf::Keyboard::Scan::Num4:
-            case sf::Keyboard::Scan::Num5:
-            case sf::Keyboard::Scan::Num6:
-            case sf::Keyboard::Scan::Num7:
-            case sf::Keyboard::Scan::Num8:
-            case sf::Keyboard::Scan::Num9: {
-                // Legend rows: Num1 to Num9 are in sequence
-                const auto row = static_cast<uint32_t>(key_pressed->scancode)
-                                 - static_cast<uint32_t>(sf::Keyboard::Scan::Num1);
-                key_pressed->shift ? graphics.solo_group(row) : graphics.toggle_group(row);
+            case Action::TOGGLE_GROUP:
+                graphics.toggle_group(press.row);
                 break;
-            }
-            case sf::Keyboard::Scan::Num0:
+            case Action::SOLO_GROUP:
+                graphics.solo_group(press.row);
+                break;
+            case Action::ALL_GROUPS:
                 graphics.show_all_groups();
                 break;
-            case sf::Keyboard::Scan::Left:
-                key_pressed->control ? graphics.trails_length_decrease() : timestep_decrease();
+            case Action::TIMESTEP_DOWN:
+                timestep_decrease();
                 break;
-            case sf::Keyboard::Scan::Right:
-                key_pressed->control ? graphics.trails_length_increase() : timestep_increase();
+            case Action::TIMESTEP_UP:
+                timestep_increase();
                 break;
-            case sf::Keyboard::Scan::Up:
-                key_pressed->control ? graphics.stretch_increase() : graphics.body_size_increase();
+            case Action::TRAILS_SHORTER:
+                graphics.trails_length_decrease();
                 break;
-            case sf::Keyboard::Scan::Down:
-                key_pressed->control ? graphics.stretch_decrease() : graphics.body_size_decrease();
+            case Action::TRAILS_LONGER:
+                graphics.trails_length_increase();
                 break;
-            case sf::Keyboard::Scan::F1:
+            case Action::BODY_SIZE_UP:
+                graphics.body_size_increase();
+                break;
+            case Action::BODY_SIZE_DOWN:
+                graphics.body_size_decrease();
+                break;
+            case Action::STRETCH_UP:
+                graphics.stretch_increase();
+                break;
+            case Action::STRETCH_DOWN:
+                graphics.stretch_decrease();
+                break;
+            case Action::COMMANDS_PANEL:
                 graphics.toggle_commands_panel();
                 break;
-            case sf::Keyboard::Scan::F2:
+            case Action::CONFIG_PANEL:
                 graphics.toggle_config_panel();
                 break;
-            case sf::Keyboard::Scan::F3:
+            case Action::STATS_PANEL:
                 graphics.toggle_stats_panel();
                 break;
-            case sf::Keyboard::Scan::F4:
+            case Action::ACTION_LOG_PANEL:
                 graphics.toggle_action_log_panel();
                 break;
-            case sf::Keyboard::Scan::F5:
+            case Action::INSPECTOR_PANEL:
                 graphics.toggle_inspector_panel();
                 break;
-            case sf::Keyboard::Scan::F6:
+            case Action::LEGEND_PANEL:
                 graphics.toggle_legend_panel();
                 break;
-            default:
+            case Action::NONE:
+            case Action::HUB:
+            case Action::COUNT:
                 break;
             }
         }

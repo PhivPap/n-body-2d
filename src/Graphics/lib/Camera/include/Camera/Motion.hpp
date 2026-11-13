@@ -15,18 +15,23 @@
 // camera's distance sets the speed, at whatever it is while flying (Camera::scale_distance()
 // changes it without moving the eye). The velocity is kept along the camera's axes, so that it
 // turns with the view, and eases towards the keys' exponentially, with the time constant
-// FLIGHT_EASE_TIME, integrated exactly over each frame.
+// FLIGHT_EASE_TIME, integrated exactly over each frame. The roll keys turn the camera about its
+// view's axis at FLIGHT_ROLL_RATE, eased alike, whatever the fast key.
 class Flight {
 public:
-    enum class Key : uint8_t { FORWARD, BACK, LEFT, RIGHT, DOWN, UP, FAST, COUNT };
+    enum class Key : uint8_t {
+        FORWARD, BACK, LEFT, RIGHT, DOWN, UP, ROLL_LEFT, ROLL_RIGHT, FAST, COUNT
+    };
 
     void set_key(Key key, bool held);
+    bool is_held(Key key) const;
     // Every key released, the fast one too
     void release_keys();
     // Stopped at once: keys still held ease in again from rest
     void stop();
-    // Moves `camera` by the flight of the `dt_s` seconds since the last frame; whether it moved.
-    // Once every key is released, it stops below FLIGHT_STOP_FRACTION of its speed.
+    // Moves and rolls `camera` by the flight of the `dt_s` seconds since the last frame; whether
+    // it did. Once every key is released, it stops below FLIGHT_STOP_FRACTION of its speed, and
+    // of its roll rate.
     bool advance(Camera& camera, double dt_s);
     // What held keys move the camera at, in its distances a second: with the fast key, if held
     double speed() const;
@@ -34,8 +39,7 @@ public:
 private:
     std::array<bool, static_cast<size_t>(Key::COUNT)> held{};
     Projection::Vec velocity{};  // along window right, down and forward, in distances a second
-
-    bool is_held(Key key) const;
+    double roll_rate = 0.0;      // counter-clockwise, radians a second
 };
 
 // Going to a point that may move meanwhile, as the selection does: in GO_TO_TIME, eased in and
@@ -51,5 +55,23 @@ public:
 private:
     Projection::Vec start_offset;
     double start_distance_m, end_distance_m;
+    double elapsed_s = 0.0;
+};
+
+// Looking at a point that may move, as a tracked body does, from wherever the eye is, which may
+// move too: the view turns about the eye from where it looked when the tracking started onto the
+// point, in GO_TO_TIME, eased in and out, and stays on it
+class Track {
+public:
+    explicit Track(const Camera& camera);
+    // Aims `camera` `dt_s` seconds after the last frame. `to_point`: its target goes onto the
+    // point too, the distance from what it was to the point's by equal factors, so that the
+    // camera turns around the point and zooms in on it; else the distance stays as it is (in
+    // flight, where it sets the speed). With the eye at the point, the camera stays as it is.
+    void advance(Camera& camera, Projection::Vec point, double dt_s, bool to_point);
+
+private:
+    Projection::Vec start_forward;
+    double start_distance_m;
     double elapsed_s = 0.0;
 };

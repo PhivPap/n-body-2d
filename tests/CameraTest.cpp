@@ -277,18 +277,21 @@ void test_reset_top_view_and_resize() {
     camera.set_projection(Kind::ORTHOGRAPHIC);
     camera.move_target({1e9, 2e9, 3e9});
 
+    camera.roll(0.4);
     camera.top_view();
     const Camera::View& top = camera.view();
-    CHECK(top.pitch_rad == PI / 2.0 && top.kind == Kind::ORTHOGRAPHIC);
+    CHECK(top.pitch_rad == PI / 2.0 && top.kind == Kind::ORTHOGRAPHIC && top.roll_rad == 0.0);
     CHECK_NEAR(top.yaw_rad, 120.0 * DEG - 120.0 * Constants::Graphics::CAMERA_TURN_RAD_PER_PX,
             1e-15);
     CHECK_VEC(camera.projection().forward, Vec(0.0, 0.0, -1.0), 1e-15);
 
+    camera.roll(-1.2);
     camera.reset();
     const Camera::View& reset = camera.view();
     CHECK(reset.kind == start.kind && reset.target == start.target);
     CHECK(reset.distance_m == start.distance_m && reset.yaw_rad == start.yaw_rad);
     CHECK(reset.pitch_rad == start.pitch_rad && reset.fov_rad == start.fov_rad);
+    CHECK(reset.roll_rad == 0.0);
 
     const Vec eye = camera.projection().eye_position();
     camera.move_target({5e8, -5e8, 2e8});
@@ -689,6 +692,317 @@ void test_flight() {
     }
 }
 
+// A rolled camera: its window axes turn about the view's axis, counter-clockwise as seen from
+// behind it, so that the picture turns clockwise, while the eye, the target and what is at the
+// window's centre stay; an unrolled one is as before, to the bit; the roll wraps; a drag turns
+// the view the way it goes on screen; panning and dollying keep what is under the cursor
+void test_roll() {
+    using Constants::Graphics::CAMERA_TURN_RAD_PER_PX;
+    for (const Kind kind : KINDS) {
+        const Vec target(1.5e11, -4e10, 2e9);
+        const Camera level(view(kind, target, 3e9, 30.0, 40.0), WINDOW);
+        const Projection flat = level.projection();
+        Camera camera = level;
+        camera.roll(0.0);
+        CHECK(camera.projection() == flat);
+        camera.roll(0.5);
+        CHECK(camera.view().roll_rad == 0.5);
+        const Projection rolled = camera.projection();
+        CHECK(rolled.forward == flat.forward && rolled.eye == flat.eye);
+        CHECK(rolled.origin == flat.origin && rolled.scale == flat.scale);
+        CHECK(camera.view().target == target);
+        CHECK_VEC(rolled.right, std::cos(0.5) * flat.right - std::sin(0.5) * flat.down, 1e-15);
+        CHECK_VEC(rolled.down, std::cos(0.5) * flat.down + std::sin(0.5) * flat.right, 1e-15);
+        CHECK_VEC(rolled.right.cross(rolled.down), rolled.forward, 1e-15);
+        // What was right of the target is now below right: the picture turned clockwise by as much
+        CHECK_VEC(window_of(camera, target), WINDOW / 2.0, 1e-6);
+        const sf::Vector2<double> beside =
+                window_of(camera, target + 1e8 * flat.right) - WINDOW / 2.0;
+        CHECK_NEAR(std::atan2(beside.y, beside.x), 0.5, 1e-12);
+        CHECK_NEAR(beside.length(), 1e8 * camera.target_scale(), 1e-9);
+        // A turn more is the same roll
+        Camera wrapped = camera;
+        wrapped.roll(2.0 * PI);
+        CHECK_NEAR(wrapped.view().roll_rad, 0.5, 1e-15);
+        wrapped.roll(3.0);
+        CHECK_NEAR(wrapped.view().roll_rad, 3.5 - 2.0 * PI, 1e-15);
+
+        // Dragged along the window's axes, what is in front of the target follows the cursor,
+        // whatever the roll: a point between the eye and the target moves the way of the drag
+        for (const double roll : {0.0, 0.5, PI / 2.0, -2.0}) {
+            for (const sf::Vector2<double> drag : {sf::Vector2<double>(8.0, 0.0),
+                         sf::Vector2<double>(0.0, 8.0), sf::Vector2<double>(-5.0, 6.0)}) {
+                Camera turning = level;
+                turning.roll(roll);
+                const Vec ahead = target - 1e9 * turning.projection().forward;
+                const sf::Vector2<double> before = window_of(turning, ahead);
+                turning.orbit(drag);
+                const sf::Vector2<double> moved = window_of(turning, ahead) - before;
+                CHECK(moved.dot(drag) / (moved.length() * drag.length()) > 0.99);
+                CHECK_NEAR(turning.view().roll_rad, std::remainder(roll, 2.0 * PI), 1e-15);
+                // As an unrolled camera turns for the drag along its own axes, which shows the
+                // point move as far, along them
+                Camera unrolled = level;
+                const sf::Vector2<double> level_before = window_of(unrolled, ahead);
+                unrolled.orbit({std::cos(roll) * drag.x + std::sin(roll) * drag.y,
+                        std::cos(roll) * drag.y - std::sin(roll) * drag.x});
+                CHECK_NEAR(turning.view().yaw_rad, unrolled.view().yaw_rad, 1e-15);
+                CHECK_NEAR(turning.view().pitch_rad, unrolled.view().pitch_rad, 1e-15);
+                const sf::Vector2<double> along = window_of(unrolled, ahead) - level_before;
+                CHECK_VEC(moved,
+                        sf::Vector2<double>(std::cos(roll) * along.x - std::sin(roll) * along.y,
+                                std::cos(roll) * along.y + std::sin(roll) * along.x),
+                        1e-9);
+                // Looking around likewise, about the eye
+                Camera looking = level;
+                looking.roll(roll);
+                const Vec eye = looking.eye_offset(target);
+                looking.look(drag);
+                CHECK(looking.view().yaw_rad == turning.view().yaw_rad);
+                CHECK_VEC(looking.eye_offset(target), eye, 1e-6);
+            }
+        }
+
+        // Panning and dollying keep the point under the cursor at the target's depth
+        const sf::Vector2<double> cursor(1100.0, 300.0);
+        Camera panned = camera;
+        const Vec grabbed = under(panned, cursor);
+        panned.pan({40.0, -25.0});
+        CHECK_VEC(window_of(panned, grabbed), cursor + sf::Vector2<double>(40.0, -25.0), 1e-6);
+        Camera dollied = camera;
+        const Vec pointed = under(dollied, cursor);
+        CHECK(dollied.dolly(5.0, cursor));
+        CHECK_VEC(window_of(dollied, pointed), cursor, 1e-6);
+        CHECK(dollied.view().roll_rad == 0.5);
+    }
+}
+
+// Aiming turns the camera about its eye, which stays exactly where it is, to look along a
+// direction at a distance: the yaw and the pitch are the direction's, the roll stays, straight up
+// and down keep the yaw, and the distance stays in its range
+void test_aim() {
+    using Constants::Graphics::CAMERA_DISTANCE_RANGE;
+    for (Camera camera : assorted_cameras()) {
+        camera.roll(0.7);
+        const Vec target = camera.view().target;
+        const double distance = camera.view().distance_m;
+        // The eye's offset from a point: the target's and the way to the eye
+        const Vec eye = camera.eye_offset(target);
+        CHECK_VEC(eye, -distance * camera.projection().forward, 1e-9 * distance);
+        CHECK_VEC(camera.eye_offset({1e11, 2e10, -3e9}),
+                camera.target_offset({1e11, 2e10, -3e9}) + eye, 1e-9 * distance);
+        for (const Vec direction : {Vec(1.0, 0.0, 0.0), Vec(-0.3, 0.8, 0.52), Vec(0.2, -0.1, -0.97),
+                     Vec(-1.0, -2.0, 0.5)}) {
+            const Vec forward = direction / direction.length();
+            Camera aimed = camera;
+            aimed.aim(forward, 2.5 * distance);
+            CHECK_VEC(aimed.projection().forward, forward, 1e-15);
+            CHECK(aimed.view().distance_m == 2.5 * distance);
+            CHECK(aimed.view().roll_rad == camera.view().roll_rad);
+            // The eye, to a part in 1e15 of the distances involved
+            CHECK_VEC(aimed.eye_offset(target), eye, 1e-14 * distance);
+            // The target is the distance ahead of the eye
+            CHECK_VEC(aimed.target_offset(target), eye + 2.5 * distance * forward,
+                    1e-14 * distance);
+        }
+        // Straight up and down: the yaw stays, as looking down the pole keeps it
+        for (const double up : {1.0, -1.0}) {
+            Camera vertical = camera;
+            vertical.aim({0.0, 0.0, up}, distance);
+            CHECK(vertical.view().yaw_rad == camera.view().yaw_rad);
+            CHECK(vertical.view().pitch_rad == -up * PI / 2.0);
+            CHECK_VEC(vertical.projection().forward, Vec(0.0, 0.0, up), 1e-15);
+            CHECK_VEC(vertical.eye_offset(target), eye, 1e-14 * distance);
+        }
+        Camera far = camera;
+        far.aim({0.0, 1.0, 0.0}, 1e60);
+        CHECK(far.view().distance_m == CAMERA_DISTANCE_RANGE.second);
+        far.aim({0.0, 1.0, 0.0}, 0.0);
+        CHECK(far.view().distance_m == CAMERA_DISTANCE_RANGE.first);
+    }
+    // Many aims back and forth leave the eye where it was: a body tracked for an hour of frames
+    const Vec target(1.4e11, -2e10, 3e9);
+    Camera tracking(view(Kind::PERSPECTIVE, target, 4e8, 20.0, 5.0), WINDOW);
+    const Vec eye = tracking.eye_offset(target);
+    for (int frame = 0; frame < 400'000; frame++) {
+        const double angle = 1e-5 * frame;
+        tracking.aim({std::cos(angle), std::sin(angle), 0.3 * std::sin(7.0 * angle)},
+                4e8 * (1.0 + 0.5 * std::sin(3.0 * angle)));
+    }
+    CHECK_VEC(tracking.eye_offset(target), eye, 1e-6);
+}
+
+// The flight's roll: the roll keys turn the camera about its view's axis, counter-clockwise for
+// the left one, eased in and out like its velocity, at FLIGHT_ROLL_RATE whatever the fast key;
+// the eye and the target stay; both keys cancel; the same at 50 and 500 frames a second
+void test_flight_roll() {
+    using namespace Constants::Graphics;
+    using Key = Flight::Key;
+    const double tau = std::chrono::duration<double>(FLIGHT_EASE_TIME).count();
+    const auto fly = [](Camera& camera, Flight& flight, double seconds, double fps) {
+        const auto frames = static_cast<int>(std::lround(seconds * fps));
+        for (int frame = 0; frame < frames; frame++) {
+            flight.advance(camera, 1.0 / fps);
+        }
+    };
+    const auto rolled = [](const Camera& camera, double from) {
+        return std::remainder(camera.view().roll_rad - from, 2.0 * PI);
+    };
+    const Camera start(view(Kind::PERSPECTIVE, {1.5e11, 0.0, 0.0}, 2e9, -60.0, 20.0), WINDOW);
+    Camera camera = start;
+    Flight flight;
+    flight.set_key(Key::ROLL_LEFT, true);
+    CHECK(flight.is_held(Key::ROLL_LEFT) && !flight.is_held(Key::ROLL_RIGHT));
+    CHECK(flight.advance(camera, 0.01));
+    fly(camera, flight, 0.04, 100.0);
+    CHECK_NEAR(camera.view().roll_rad,
+            FLIGHT_ROLL_RATE * (0.05 - tau * (1.0 - std::exp(-0.05 / tau))), 1e-12);
+    fly(camera, flight, 1.95, 100.0);
+    double from = camera.view().roll_rad;
+    fly(camera, flight, 0.5, 100.0);
+    CHECK_NEAR(rolled(camera, from), 0.5 * FLIGHT_ROLL_RATE, 1e-6);
+    // The fast key doesn't speed it up, and the camera doesn't move
+    flight.set_key(Key::FAST, true);
+    from = camera.view().roll_rad;
+    fly(camera, flight, 0.5, 100.0);
+    CHECK_NEAR(rolled(camera, from), 0.5 * FLIGHT_ROLL_RATE, 1e-6);
+    CHECK(camera.view().target == start.view().target);
+    CHECK(camera.view().yaw_rad == start.view().yaw_rad);
+    CHECK(camera.view().pitch_rad == start.view().pitch_rad);
+    // The other way, and both at once: at rest once eased
+    flight.set_key(Key::ROLL_LEFT, false);
+    flight.set_key(Key::ROLL_RIGHT, true);
+    fly(camera, flight, 2.0, 100.0);
+    from = camera.view().roll_rad;
+    fly(camera, flight, 0.5, 100.0);
+    CHECK_NEAR(rolled(camera, from), -0.5 * FLIGHT_ROLL_RATE, 1e-6);
+    flight.set_key(Key::ROLL_LEFT, true);
+    fly(camera, flight, 2.0, 100.0);
+    from = camera.view().roll_rad;
+    fly(camera, flight, 0.5, 100.0);
+    CHECK_NEAR(rolled(camera, from), 0.0, 1e-6);
+    // Released, it eases out by its rate times the time constant, then stops
+    flight.set_key(Key::ROLL_LEFT, false);
+    fly(camera, flight, 2.0, 100.0);
+    flight.release_keys();
+    from = camera.view().roll_rad;
+    fly(camera, flight, 20.0 * tau, 100.0);
+    CHECK_NEAR(rolled(camera, from), -FLIGHT_ROLL_RATE * tau, 1e-3 * FLIGHT_ROLL_RATE * tau);
+    CHECK(!flight.advance(camera, 0.01));
+    // Stopped at once
+    flight.set_key(Key::ROLL_RIGHT, true);
+    fly(camera, flight, 0.5, 100.0);
+    flight.set_key(Key::ROLL_RIGHT, false);
+    flight.stop();
+    CHECK(!flight.advance(camera, 0.01));
+    // Frame rates: rolling while flying forward, then coasting
+    std::vector<double> rolls;
+    std::vector<Vec> ends;
+    for (const double fps : {50.0, 500.0}) {
+        Camera flown = start;
+        Flight keys;
+        keys.set_key(Key::ROLL_LEFT, true);
+        keys.set_key(Key::FORWARD, true);
+        fly(flown, keys, 0.5, fps);
+        keys.release_keys();
+        fly(flown, keys, 0.3, fps);
+        rolls.push_back(flown.view().roll_rad);
+        ends.push_back(flown.target_offset(start.view().target));
+    }
+    CHECK_NEAR(rolls[0], rolls[1], 1e-12);
+    CHECK_VEC(ends[0], ends[1], 1e-9 * 2e9);
+    CHECK(rolls[0] > 0.3);
+}
+
+// Tracking a point that moves, from an eye that stays: the view turns about the eye from where
+// it looked onto the point in GO_TO_TIME, eased in and out along the great circle between them,
+// then looks at it exactly every frame; the target goes onto the point too, the distance by
+// equal factors, or the distance stays (in flight); the roll stays; a point straight behind is
+// looked at once the time is up, and one at the eye changes nothing
+void test_track() {
+    using namespace Constants::Graphics;
+    const double duration = std::chrono::duration<double>(GO_TO_TIME).count();
+    const auto angle_between = [](Vec a, Vec b) {
+        return std::atan2(a.cross(b).length(), a.dot(b));
+    };
+    for (const Kind kind : KINDS) {
+        for (const bool to_point : {true, false}) {
+            const Vec target(1e11, -2e11, 3e9);
+            Camera camera(view(kind, target, 4e10, 30.0, 10.0), WINDOW);
+            camera.roll(0.3);
+            const Vec eye = camera.eye_offset(target);
+            const Vec start_forward = camera.projection().forward;
+            Vec point = target + Vec(3e10, 9e10, -2e10);
+            const Vec velocity(-4e10, 1e10, 3e10);  // a second
+            Track track(camera);
+            const auto wanted = [&] {
+                const Vec to = -camera.eye_offset(point);
+                return to / to.length();
+            };
+            // A frame in: eased from rest, a share 3 t^2 - 2 t^3 of the way round
+            point += 0.01 * velocity;
+            track.advance(camera, point, 0.01, to_point);
+            const double t = 0.01 / duration;
+            CHECK_NEAR(angle_between(start_forward, camera.projection().forward),
+                    (3.0 - 2.0 * t) * t * t * angle_between(start_forward, wanted()), 1e-12);
+            // Halfway through, halfway round, between where it looked and where the point is now
+            for (int frame = 1; frame < 25; frame++) {
+                point += 0.01 * velocity;
+                track.advance(camera, point, 0.01, to_point);
+            }
+            const Vec halfway = camera.projection().forward;
+            CHECK_NEAR(angle_between(start_forward, halfway),
+                    0.5 * angle_between(start_forward, wanted()), 1e-9);
+            CHECK_NEAR(angle_between(halfway, wanted()),
+                    0.5 * angle_between(start_forward, wanted()), 1e-9);
+            if (to_point) {  // the distance halfway there, by factors
+                CHECK_NEAR(camera.view().distance_m,
+                        std::sqrt(4e10 * camera.eye_offset(point).length()), 1e-3);
+            }
+            // The time up: on the point, and on it every frame from then on
+            for (int frame = 25; frame < 80; frame++) {
+                point += 0.01 * velocity;
+                track.advance(camera, point, 0.01, to_point);
+                if (frame >= 50) {
+                    const Vec looked = wanted();
+                    CHECK_VEC(camera.projection().forward, looked, 1e-15);
+                    const double length = camera.eye_offset(point).length();
+                    CHECK_NEAR(camera.view().distance_m, to_point ? length : 4e10,
+                            1e-14 * length);
+                    if (to_point) {  // the point at the target, as far as its angles can say
+                        CHECK(camera.target_offset(point).length() < 1e-14 * length);
+                    }
+                }
+            }
+            // The eye stayed, and the roll
+            CHECK_VEC(camera.eye_offset(target), eye, 1e-4);
+            CHECK(camera.view().roll_rad == 0.3);
+            // An eye that moves is tracked from where it is
+            camera.translate({2e9, -1e9, 5e8});
+            track.advance(camera, point, 0.01, to_point);
+            CHECK_VEC(camera.projection().forward, wanted(), 1e-15);
+        }
+    }
+    // Straight behind: no way round is the shorter, so the view stays, then looks at it
+    const Vec target(1e9, 2e9, 3e9);
+    Camera camera(view(Kind::PERSPECTIVE, target, 1e8, 0.0, 0.0), WINDOW);
+    const Vec forward = camera.projection().forward;
+    const Vec behind = target - 2e8 * forward + -1e8 * forward;
+    Track track(camera);
+    track.advance(camera, behind, 0.5 * duration, true);
+    CHECK_VEC(camera.projection().forward, forward, 1e-15);
+    track.advance(camera, behind, 0.6 * duration, true);
+    CHECK_VEC(camera.projection().forward, -forward, 1e-15);
+    CHECK_NEAR(camera.view().distance_m, 2e8, 1e-6);
+    // At the eye: nowhere to look
+    Camera centred(view(Kind::PERSPECTIVE, {}, 1e8, 0.0, 0.0), WINDOW);
+    CHECK(centred.eye_offset({1e8, 0.0, 0.0}) == Vec());
+    Track on_eye(centred);
+    on_eye.advance(centred, {1e8, 0.0, 0.0}, 1.0, true);
+    CHECK(centred.view().yaw_rad == 0.0 && centred.view().pitch_rad == 0.0);
+    CHECK(centred.view().distance_m == 1e8 && centred.view().target == Vec());
+}
+
 // Going to a point that moves meanwhile: eased from where the target was relative to it onto it,
 // the distance by equal factors, at rest at both ends, and there exactly after GO_TO_TIME
 void test_go_to() {
@@ -865,6 +1179,10 @@ int main() {
     test_scale_distance();
     test_framing();
     test_flight();
+    test_roll();
+    test_aim();
+    test_flight_roll();
+    test_track();
     test_go_to();
     return Check::result();
 }

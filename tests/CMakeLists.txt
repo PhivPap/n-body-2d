@@ -48,7 +48,7 @@ add_executable(test-hub ${CMAKE_CURRENT_LIST_DIR}/HubTest.cpp)
 target_link_libraries(test-hub PRIVATE lib-hub lib-logger)
 add_test(NAME hub COMMAND test-hub)
 
-# test-controller: the keys' timestep and a scenario's limit to it
+# test-controller: the keys' timestep and a scenario's limit to it, and what the keys do
 add_executable(test-controller ${CMAKE_CURRENT_LIST_DIR}/ControllerTest.cpp)
 target_link_libraries(test-controller PRIVATE lib-controller lib-constants)
 add_test(NAME controller COMMAND test-controller)

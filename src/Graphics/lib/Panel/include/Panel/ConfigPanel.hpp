@@ -31,9 +31,10 @@ struct ConfigDisplayedData {
     // in it
     std::optional<double> grid_spacing_m;
     uint32_t max_fps;
+    std::string follow;  // what the camera follows and what it tracks: "" for nothing
+    std::string track;
     bool selection_show;
     bool selection_show_center_of_mass;
-    bool selection_follow_center_of_mass;
     bool selection_show_orbit;
     bool show_labels;
     bool show_named_orbits;

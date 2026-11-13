@@ -2259,13 +2259,14 @@ def solar_system(rng, scale):
             "checked against JPL.", View(0.8 * a_jup, elevation=30),
             show_period=orbital_period(G * M_SUN, a_jup), show_seconds=30, pairs=pairs,
             trails=3, check_time=2 * orbital_period(G * M_SUN, a_jup),
-            tips=["Right-drag around a planet to select it with its moons, press F to follow it "
-                    "and C to centre it, then zoom in with the mouse wheel; Shift+F shows the "
+            tips=["Right-drag around a planet to select it with its moons, press Y to follow it "
+                    "and C to centre it, then zoom in with the mouse wheel; K shows the "
                     "moons' loops around it.",
                     "Slow time down (Left arrow) to watch the moons; the speed-up limit "
-                    "(timestep_max_s) is set by Phobos.",
-                    "Press A for every orbit and zoom out for Pluto's and Halley's steep ones; "
-                    "left-drag turns the view, T looks down on the ecliptic."],
+                    "(timestep_max_s) is set by Phobos. Following the Earth from close by, "
+                    "right-click the Moon and press T: the view stays on it as it goes round.",
+                    "Press N for every orbit and zoom out for Pluto's and Halley's steep ones; "
+                    "left-drag turns the view, U looks down on the ecliptic."],
             styles=PLANET_STYLES, body_data=solar_system_data(J2000_EPOCH),
             reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
             realism_options=SOLAR_SYSTEM_OPTIONS, realism_intervals=SOLAR_SYSTEM_INTERVALS,
@@ -2380,8 +2381,8 @@ def solar_system_1976(rng, scale):
                     "The scenario generator's --verify compares the end with JPL Horizons' "
                     "states of 2026-10-23, and the moons after a year with those of 1977; "
                     "output.bodies.json has the poles that precessed.",
-                    "Right-drag around a planet to select it with its moons, F to follow it, C to "
-                    "centre it, then zoom in; Shift+F shows the moons' loops around it."],
+                    "Right-drag around a planet to select it with its moons, Y to follow it, C to "
+                    "centre it, then zoom in; K shows the moons' loops around it."],
             styles=PLANET_STYLES, body_data=solar_system_data(EPOCH_1976),
             reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
             realism=SOLAR_SYSTEM_1976_REALISM,
@@ -2800,7 +2801,7 @@ def saturn_rings(rng, scale, realism=()):
                     "with Prometheus and Pandora.",
                     "Janus and Epimetheus share an orbit and swap places every ~4 years.",
                     "Turn the rings edge-on (left-drag) and they all but vanish: the real ones "
-                    "are about ten metres thick. T looks straight down on them."],
+                    "are about ten metres thick. U looks straight down on them."],
             styles={"ring": style("#e8dcc0"), "Saturn": style("#ead39a"),
                     "Titan": style("#e8a85c")},
             # A ring particle is a body of 150 km, which makes Saturn's disc a little dimmer than
@@ -3156,7 +3157,7 @@ def solar_system_full(rng, scale):
                             "Saturn", floor=0.001 * DEG),
                     bound_fraction_check("main-belt asteroids and Hildas",
                             ids_with_prefix("mainbelt-"), "Sun", required=0.98)),
-            tips=["Right-click Saturn, press Shift+C to frame it and F to follow it: its rings, "
+            tips=["Right-click Saturn, press Z to frame it and Y to follow it: its rings, "
                     "and the moons out to Titan. Uranus' rings stand almost upright, round its "
                     "equator.",
                     "Tab flies: the wheel sets the speed, which slows down enough to fly through "
@@ -3295,7 +3296,7 @@ def protoplanetary_disk(rng, scale):
             check_time=orbital_period(G * 1.12 * M_SUN, 40 * AU),
             check=combined(thickness_check("disk particles", ids_with_prefix("disk-"), "Star"),
                     spiral_check),
-            tips=["Turn the disk edge-on (left-drag) to see how thin it is, and T to look down on "
+            tips=["Turn the disk edge-on (left-drag) to see how thin it is, and U to look down on "
                     "the spirals."],
             styles={"disk": style("#ffb878"), "Star": style("#ffe0a0")},
             # A solar-mass star a million years old is about twice the Sun's size (pre-main-
@@ -3592,7 +3593,7 @@ def galaxy_whirlpool(rng, scale):
             "million years. The tidal kick raises the two-armed grand-design spiral and the "
             "bridge to the companion that make M51, the Whirlpool, famous (Toomre & Toomre 1972).",
             View(45 * KPC, elevation=55), 20, ["Closest approach happens about 250 million years "
-            "in; the arms are strongest some 200 million years later.", "Press T to look down on "
+            "in; the arms are strongest some 200 million years later.", "Press U to look down on "
             "the disk: the companion appears at the end of an arm, as in photographs of M51.",
             f"The faint violet haze is the galaxy's dark-matter halo: press "
             f"{legend_key(bodies, 'M51a-h')} to hide it (F6 shows the legend)."],
@@ -4008,11 +4009,10 @@ def make_config(name, sc, p, csv_path):
             "show_inspector_panel": True,
             "show_legend_panel": True,
             "panel_update_hz": 1,
-            "selection": {"show": True, "show_center_of_mass": True, "follow": False,
-                    "show_orbit": True},
+            "selection": {"show": True, "show_center_of_mass": True, "show_orbit": True},
             "named_bodies": {"show_labels": True, "scale_by_mass": True},
             "trails_fade_time_s": sc.trails,
-            "trails_frame": "World",  # fixed in space, or "Followed": with the followed selection
+            "trails_frame": "World",  # fixed in space, or "Followed": with the followed bodies
             "render": {"color_mode": sc.color_mode, "exposure_ev": sc.exposure_ev,
                     "bloom": True, "reference_radius_m": sc.reference_radius,
                     "groups": sc.styles},

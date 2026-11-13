@@ -107,7 +107,7 @@ void LegendPanel::draw_contents() {
         Ui::row("Exposure", d.locked_white ? fmt::format("Locked at {}/px {:+.1f} EV",
                                                      white_text(*d.locked_white), d.exposure_ev)
                                            : fmt::format("Auto {:+.1f} EV", d.exposure_ev));
-        Ui::hint_right("E [ ]");
+        Ui::hint_right("X [ ]");
         // One row: one more and galaxy-collision's legend, with a gradient, doesn't fit under the
         // stats at 1600x900
         Ui::row("Stretch / light", fmt::format("{} / {}", d.stretch, d.light));
@@ -117,6 +117,6 @@ void LegendPanel::draw_contents() {
         Ui::end_rows();
     }
     if (!d.rows.empty()) {
-        Ui::text("1–9 toggle · Shift solo · 0 all", Ui::fonts().text, DIM_TEXT);
+        Ui::text("1–9 toggle · Ctrl solo · 0 all", Ui::fonts().text, DIM_TEXT);
     }
 }

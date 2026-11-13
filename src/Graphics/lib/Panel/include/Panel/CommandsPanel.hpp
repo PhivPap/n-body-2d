@@ -3,7 +3,7 @@
 #include "Panel.hpp"
 
 
-// The keys and what they do: in flight, the flight keys instead of those they take over
+// The keys and what they do: in flight, with the flight keys
 class CommandsPanel : public Panel {
 public:
     CommandsPanel(float width);
