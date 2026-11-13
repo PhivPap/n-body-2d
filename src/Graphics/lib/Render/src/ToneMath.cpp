@@ -73,6 +73,11 @@ TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selecti
     return old_level > 0.f ? aged : TrailPixel{};
 }
 
+float block_light(float window, float around) {
+    const float alone = (std::clamp(window / std::max(around, 1e-37f), 1.f, 4.f) - 1.f) / 3.f;
+    return window * (1.f + 3.f * alone * alone);
+}
+
 float histogram_log2_min(float white) {
     using namespace Constants::Graphics;
     return std::floor(std::log2(white))

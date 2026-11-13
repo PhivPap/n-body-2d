@@ -681,7 +681,19 @@ void main() {
     }
 }
 )glsl";
-// The image's maximum luminance in each BLOCK x BLOCK block
+// The image's brightest light in each BLOCK x BLOCK block: of the windows of 2x2 pixels that start
+// in it, the one of the highest mean luminance (a bilinear tap between its pixels: the image is
+// filtered smoothly for this pass), counted as what one pixel would hold of it: its mean, up to 4
+// times that for a body alone, whose splat's 2x2 pixels hold all of its light wherever it is on
+// them. How much alone, by how many times the mean of the 4x4 pixels around it the window's is,
+// from 1 (a smooth field, whose pixels hold what the window's do) to 4, squared: a window by a
+// dense field's straight edge (a quarter of the pixels around it empty) counts 3.7% more than the
+// field, in proportion it would count a third more. A body's light is then measured the same
+// wherever it sits on the pixels (ToneMath::block_light()): as each block's brightest pixel, a
+// body between four pixels counted a quarter of one on a pixel, and the white point of a scene of
+// few bodies went up and down as its brightest one moved.
+// With DISCS (the nearest discs' coverage), a window that touches a disc counts as its mean: a
+// disc is a surface, also at its limb, where little is around it.
 constexpr std::string_view reduce_fragment_shader = R"glsl(
 uniform sampler2D image;
 uniform ivec2 image_size;
@@ -689,28 +701,58 @@ uniform ivec2 image_size;
 uniform int unmetered_count;               // the stars of a scene lit by them (Lighting.hpp)
 uniform vec3 unmetered[UNMETERED_MAX];     // circles in the image's pixels, y up: centre, radius
 #endif
+#ifdef DISCS
+uniform sampler2D nearest;                 // the nearest disc: coverage in g
+#endif
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+// The mean luminance of the 2x2 pixels around a pixel corner (a tap at level 0: derivatives are
+// undefined in the loop's divergent flow)
+float window(vec2 corner) {
+    return dot(textureLod(image, corner / vec2(image_size), 0.0).rgb, LUMA);
+}
 
 void main() {
     ivec2 base = ivec2(gl_FragCoord.xy) * BLOCK;
     float m = 0.0;
+    vec2 brightest = vec2(1.0);
     for (int j = 0; j < BLOCK; j++) {
         for (int i = 0; i < BLOCK; i++) {
-            ivec2 p = base + ivec2(i, j);
-            if (p.x < image_size.x && p.y < image_size.y) {
+            ivec2 p = base + ivec2(i, j);  // the window's first pixel
+            if (p.x < image_size.x - 1 && p.y < image_size.y - 1) {
+                vec2 corner = vec2(p) + 1.0;
 #ifdef UNMETERED
                 bool star = false;
                 for (int k = 0; k < unmetered_count; k++) {
-                    star = star || distance(vec2(p) + 0.5, unmetered[k].xy) < unmetered[k].z;
+                    star = star || distance(corner, unmetered[k].xy) < unmetered[k].z;
                 }
                 if (star) {
                     continue;
                 }
 #endif
-                m = max(m, dot(texelFetch(image, p, 0).rgb, LUMA));
+                float mean = window(corner);
+                if (mean > m) {
+                    m = mean;
+                    brightest = corner;
+                }
             }
         }
     }
+    float around = 0.25 * (window(brightest + vec2(-1.0, -1.0))
+                                  + window(brightest + vec2(1.0, -1.0))
+                                  + window(brightest + vec2(-1.0, 1.0))
+                                  + window(brightest + vec2(1.0, 1.0)));
+    float alone = (clamp(m / max(around, 1e-37), 1.0, 4.0) - 1.0) / 3.0;
+#ifdef DISCS
+    ivec2 first = ivec2(brightest) - 1;
+    vec4 cover = vec4(texelFetch(nearest, first, 0).g,
+            texelFetch(nearest, first + ivec2(1, 0), 0).g,
+            texelFetch(nearest, first + ivec2(0, 1), 0).g, texelFetch(nearest, first + 1, 0).g);
+    if (max(max(cover.x, cover.y), max(cover.z, cover.w)) > 0.0) {
+        alone = 0.0;
+    }
+#endif
+    m *= 1.0 + 3.0 * alone * alone;
     gl_FragColor = vec4(m, 0.0, 0.0, 0.0);
 }
 )glsl";
@@ -727,7 +769,7 @@ float histogram_log2_min() {
     return last.r > 0.0 ? last.g + shift : start_log2;
 }
 )glsl";
-// One point per block, added into the bin of its maximum's log2, of HISTOGRAM_BINS from
+// One point per block, added into the bin of its light's log2, of HISTOGRAM_BINS from
 // 2^histogram_log2_min(): light beyond them counts in the first or the last, which the white point
 // then moves towards
 constexpr std::string_view histogram_vertex_shader = R"glsl(
@@ -914,7 +956,13 @@ void main() {
 
 // Bloom, into the first, half-size level: the image's 4x4 box average around each of its pixels,
 // 4 bilinear taps at the centres of its quarters (the image is filtered smoothly for this pass),
-// weighted by a soft threshold relative to the shown white point
+// weighted by a soft threshold relative to the shown white point. The weight is that of the
+// brightest of the nine boxes around, its own and its neighbours': a body's splat (2x2 pixels at
+// the body size of 1 px) is whole in one of the boxes near those that hold some of it, wherever it
+// is on the pixels, so every box takes the share of its light that the whole body's calls for, and
+// its glow is the same wherever it is. Each box by its own light, a body far above the cap filled
+// four boxes or nine by where it sat, and glowed 9/4 as much in the one place as in the other: it
+// pulsed as it moved.
 constexpr std::string_view bloom_prefilter_fragment_shader = R"glsl(
 uniform sampler2D image;
 uniform vec2 image_texel;  // in texture coordinates
@@ -927,15 +975,41 @@ uniform float cap;        // the most light it takes, over the white point
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 
 void main() {
-    // Half-size pixel x's first quarter is centred at 2x, between image pixels 2x - 1 and 2x
-    vec2 uv = floor(gl_FragCoord.xy) * 2.0 * image_texel;
-    vec3 c = (texture2D(image, uv).rgb + texture2D(image, uv + vec2(2.0, 0.0) * image_texel).rgb
-                     + texture2D(image, uv + vec2(0.0, 2.0) * image_texel).rgb
-                     + texture2D(image, uv + 2.0 * image_texel).rgb)
-             * 0.25;
+    // Half-size pixel x's first quarter is centred at 2x, between image pixels 2x - 1 and 2x: the
+    // quarters of the nine boxes are centred at 2x - 2 to 2x + 4
+    // (Taps at level 0: a texture without mipmaps, and derivatives undefined past the return)
+    vec2 uv = (floor(gl_FragCoord.xy) * 2.0 - 2.0) * image_texel;
+    vec3 own[4];
+    for (int k = 0; k < 4; k++) {
+        own[k] = textureLod(image, uv + vec2(2.0 + 2.0 * float(k % 2), 2.0 + 2.0 * float(k / 2))
+                                               * image_texel,
+                0.0).rgb;
+    }
+    vec3 c = (own[0] + own[1] + own[2] + own[3]) * 0.25;
+    if (!(dot(c, LUMA) > 0.0)) {  // nothing to glow, whatever the weight: most of a dark view
+        gl_FragColor = vec4(0.0);
+        return;
+    }
+    float light[16];
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 4; i++) {
+            bool inside = i >= 1 && i <= 2 && j >= 1 && j <= 2;
+            light[4 * j + i] = dot(inside ? own[2 * (j - 1) + i - 1]
+                                          : textureLod(image, uv + 2.0 * vec2(i, j) * image_texel,
+                                                    0.0).rgb,
+                    LUMA);
+        }
+    }
+    float brightest = 0.0;
+    for (int j = 0; j < 3; j++) {
+        for (int i = 0; i < 3; i++) {
+            brightest = max(brightest, light[4 * j + i] + light[4 * j + i + 1]
+                                               + light[4 * j + i + 4] + light[4 * j + i + 5]);
+        }
+    }
     float white = (locked_white > 0.0 ? locked_white
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
-    float I = dot(c, LUMA) / max(white, 1e-30);  // over the white point
+    float I = 0.25 * brightest / max(white, 1e-30);  // over the white point
     float k = clamp((I - threshold) / knee, 0.0, 1.0);
     // At most `cap` times the white point, hue kept: a star 1e9 times it, unmetered in a lit
     // scene, had flooded every level, a square of white across its planets
@@ -1195,6 +1269,19 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
         }
         return true;
     };
+    // The blocks' light: plain, but for a lit scene's stars (UNMETERED), with discs (DISCS), and
+    // both
+    const auto load_reduce = [this] {
+        for (size_t k = 0; k < reduce_shaders.size(); k++) {
+            const std::string defines = std::string(k % 2 ? "#define UNMETERED\n" : "")
+                                        + (k >= 2 ? "#define DISCS\n" : "");
+            if (!reduce_shaders[k].loadFromMemory(shader_source(reduce_fragment_shader, defines),
+                        sf::Shader::Type::Fragment)) {
+                return false;
+            }
+        }
+        return true;
+    };
     const std::string_view world = "#define WORLD\n";
     const std::string disc_vertex = shader_source(deposit_vertex_shader, "#define DISC\n");
     if (!load_light({&deposit_shader, &velocity_deposit_shader, &occluded_deposit_shader,
@@ -1221,11 +1308,7 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
                     shader_source(disc_fragment_shader, "#define DISC_DEPTH\n"))
             || !trail_shader.loadFromMemory(shader_source(trail_fragment_shader),
                     sf::Shader::Type::Fragment)
-            || !reduce_shader.loadFromMemory(shader_source(reduce_fragment_shader),
-                    sf::Shader::Type::Fragment)
-            || !unmetered_reduce_shader.loadFromMemory(
-                    shader_source(reduce_fragment_shader, "#define UNMETERED\n"),
-                    sf::Shader::Type::Fragment)
+            || !load_reduce()
             || !histogram_shader.loadFromMemory(
                     shader_source(std::string(histogram_window)
                                   + std::string(histogram_vertex_shader)),
@@ -1298,6 +1381,9 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     set_rings(std::vector<float>(4 * RING_BINS));
     for (sf::Shader* shader : {&disc_shader, &velocity_disc_shader}) {
         shader->setUniform("rings", ring_data);
+    }
+    for (sf::Shader* shader : {&reduce_shaders[2], &reduce_shaders[3]}) {
+        shader->setUniform("nearest", nearest_discs.getTexture());
     }
     histogram_shader.setUniform("blocks", blocks.getTexture());
     white_shader.setUniform("histogram", histogram.getTexture());
@@ -1427,12 +1513,15 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
     deposit_states.shader = &point_shader;
     deposits.draw(bodies, deposit_states);
     deposits.display();
-    // This frame's light, trails aside, sets the exposure and glows
+    // This frame's light, trails aside, sets the exposure and glows: both sample it smoothly,
+    // the other passes 1:1
+    deposits.setSmooth(true);
     measure_exposure(frame, occluded);
     const float locked_white = frame.locked_white.value_or(0.f);
     if (frame.bloom) {
         draw_bloom(locked_white, ev_scale);
     }
+    deposits.setSmooth(false);
 
     image = &deposits;
     update_segments(bodies, frame);
@@ -1658,23 +1747,22 @@ void HdrRenderer::draw_trails(const Frame& frame, float ev_scale) {
     image = &next;
 }
 
-// The auto white point of this frame's light, all on the GPU: block maxima, their histogram, then
-// the white point, followed from the previous one, which is kept in absolute terms (rescaled by
-// the gain's change: zooming alone doesn't move it). The histogram's bins are centred on the
-// previous white point, so they hold it wherever the light goes, and what is beyond them counts
-// at their ends: light that changed by more than half their range moves the white point there,
-// and the next frame's bins with it. It is AUTO_WHITE_MIN in absolute terms at least, so that a
-// faint body alone isn't stretched to white, but with discs, or in a scene lit by stars
-// (Frame::reflected), nothing floors it: a disc near the eye spreads its light thinly over the
-// window, reflected light is ~1e-9 of a star's, and the exposure follows them down. The stars of
-// a lit scene aren't metered (the unmetered circles): they overexpose, as the sun does in a
-// photograph of what it lights, and so may the brightest of what they light, the blocks above
-// LIT_WHITE_QUANTILE: a planet reflects a million times a small body's light, and metered to
-// AUTO_WHITE_QUANTILE, a handful of planets in view left the belts and rings around them black.
-// Where the white point jumps to the measured one, it is measured
-// EXPOSURE_SNAP_PASSES times, each centred on the last, so that it is there in one frame from
-// anywhere. Uniforms are set only when they change: every setUniform() syncs with NVIDIA's
-// threaded driver.
+// The auto white point of this frame's light, all on the GPU: the blocks' brightest light (the
+// reduce shader), their histogram, then the white point, followed from the previous one, which is
+// kept in absolute terms (rescaled by the gain's change: zooming alone doesn't move it). The
+// histogram's bins are centred on the previous white point, so they hold it wherever the light
+// goes, and what is beyond them counts at their ends: light that changed by more than half their
+// range moves the white point there, and the next frame's bins with it. It is AUTO_WHITE_MIN in
+// absolute terms at least, so that a faint body alone isn't stretched to white, but with discs, or
+// in a scene lit by stars (Frame::reflected), nothing floors it: a disc near the eye spreads its
+// light thinly over the window, reflected light is ~1e-9 of a star's, and the exposure follows them
+// down. The stars of a lit scene aren't metered (the unmetered circles): they overexpose, as the
+// sun does in a photograph of what it lights, and so may the brightest of what they light, the
+// blocks above LIT_WHITE_QUANTILE: a planet reflects a million times a small body's light, and
+// metered to AUTO_WHITE_QUANTILE, a handful of planets in view left the belts and rings around them
+// black. Where the white point jumps to the measured one, it is measured EXPOSURE_SNAP_PASSES
+// times, each centred on the last, so that it is there in one frame from anywhere. Uniforms are set
+// only when they change: every setUniform() syncs with NVIDIA's threaded driver.
 void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     using namespace Constants::Graphics;
     const float white_floor = static_cast<float>(
@@ -1703,7 +1791,7 @@ void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
         }
         exposure_gain = frame.exposure_gain;
     }
-    sf::Shader& reduce = frame.unmetered_count > 0 ? unmetered_reduce_shader : reduce_shader;
+    sf::Shader& reduce = reduce_shaders[(frame.unmetered_count > 0 ? 1 : 0) + (discs ? 2 : 0)];
     reduce.setUniform("image", deposits.getTexture());
     reduce.setUniform("image_size", sf::Glsl::Ivec2(sf::Vector2i(deposits.getSize())));
     if (frame.unmetered_count > 0) {  // in the image's pixels, y up
@@ -1770,9 +1858,7 @@ void HdrRenderer::draw_bloom(float locked_white, float ev_scale) {
     bloom_prefilter_shader.setUniform("exposure", exposure[exposure_index].getTexture());
     bloom_prefilter_shader.setUniform("locked_white", locked_white);
     bloom_prefilter_shader.setUniform("ev_scale", ev_scale);
-    deposits.setSmooth(true);  // the other passes sample it 1:1
     pass(bloom_levels[0], bloom_prefilter_shader, sf::BlendNone);
-    deposits.setSmooth(false);
     for (size_t k = 1; k < bloom_levels.size(); k++) {
         set_sizes(bloom_down_shader, bloom_levels[k - 1], bloom_levels[k]);
         pass(bloom_levels[k], bloom_down_shader, sf::BlendNone);

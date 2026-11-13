@@ -241,13 +241,14 @@ planets lit by their star, keeps a camera's range), so a galaxy's dense core sho
 next to its faint tidal tails. Light covers the grid:
 only light fainter than the grid's lines lets them show through.
 
-- **Exposure** is automatic: the white point follows the brightest pixels on screen (the 99.9th
-  percentile of the brightest pixel in each 8×8 block, trails aside), smoothly over 0.4 s, down
-  to the light of a single body a pixel, or with discs on screen as far down as a disc's surface
-  goes (a planet filling the window from near its surface). In a scene lit by its stars it is
-  the 98th percentile: the stars, and the brightest fiftieth of what they light, may overexpose,
-  so that a few planets, which reflect a million times the light of the small bodies around them,
-  don't leave belts, rings and disks black. Zooming alone doesn't move it, as it
+- **Exposure** is automatic: the white point follows the brightest light on screen (the 99.9th
+  percentile of the brightest light in each 8×8 block, trails aside, a body's whole light
+  wherever it is on the pixels), smoothly over 0.4 s, down to the light of a single body a pixel,
+  or with discs on screen as far down as a disc's surface goes (a planet filling the window from
+  near its surface). In a scene lit by its stars it is the 98th percentile: the stars, and the
+  brightest fiftieth of what they light, may overexpose, so that a few planets, which reflect a
+  million times the light of the small bodies around them, don't leave belts, rings and disks
+  black. Zooming alone doesn't move it, as it
   changes no body's light, however far the camera's distance goes from what is in view (in
   flight, it is whatever the speed is set to). `[` and `]` make the image darker or brighter by
   half a stop (EV), and
@@ -339,7 +340,8 @@ only light fainter than the grid's lines lets them show through.
   and following keeps every body's trail. Switching while following starts every trail anew.
 - **Bloom** (`B`) adds a soft glow around light the white point overexposes, as a camera does,
   such as galaxy cores, dense clusters and the stars of a lit scene, from at most 16 times the
-  white point a place; a surface at the white point keeps its shading.
+  white point a place; a surface at the white point keeps its shading, and a body glows the same
+  wherever it is on the pixels, so that moving bright bodies don't flicker.
 - **The grid** (`G`) is the x-y plane, the scenario's reference plane, wherever it is in view:
   from above or below, turning, flying far from the origin or zoomed in on a planet high above
   it. Its lines are at the multiples of

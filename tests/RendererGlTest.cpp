@@ -1,7 +1,9 @@
 #include <GL/gl.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <numbers>
 #include <optional>
 #include <random>
@@ -1337,6 +1339,26 @@ void test_bloom(HdrRenderer& renderer, sf::RenderTexture& window) {
     shot({{.pos = {128.5f, 96.5f}, .size = Cue::size_code(20.f)}}, bright_frame);
     const std::vector<float> star = renderer.read_bloom(half);
     CHECK(at(capped, 5, 3) > 0.f && std::abs(at(star, 5, 3) / at(capped, 5, 3) - 1.f) < 1e-4f);
+    // A body glows the same wherever it is on the pixels: just over the threshold (its 4x4 box
+    // twice the white point), and 2^12 and 2^20 times a body's light, far above the cap, where
+    // each box weighted by its own light took the cap in four boxes or in nine
+    for (const float size : {6.f, 12.f, 20.f}) {
+        float lowest = std::numeric_limits<float>::infinity(), highest = 0.f;
+        for (const sf::Vector2f offset : {sf::Vector2f(0.f, 0.f), sf::Vector2f(0.25f, 0.6f),
+                     sf::Vector2f(0.5f, 0.5f), sf::Vector2f(1.f, 0.3f), sf::Vector2f(1.37f, 1.81f),
+                     sf::Vector2f(2.f, 1.f)}) {
+            shot({{.pos = sf::Vector2f(128.5f, 96.5f) + offset, .size = Cue::size_code(size)}},
+                    bright_frame);
+            const std::vector<float> moved = renderer.read_bloom(half);
+            float sum = 0.f;
+            for (size_t k = 0; k < moved.size(); k += 4) {
+                sum += Colors::luminance({moved[k], moved[k + 1], moved[k + 2]});
+            }
+            lowest = std::min(lowest, sum);
+            highest = std::max(highest, sum);
+        }
+        CHECK(lowest > 0.f && highest / lowest < 1.002f);
+    }
     // Light under the threshold: no glow at all
     const std::vector<Body> dim = stack(100, 50, 2);
     shot(dim, bright_frame);
@@ -1473,6 +1495,45 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices(fewer), far_in);
     CHECK(octaves(renderer.read_white_point(), 4.f * std::exp2(-30.f))
             <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+
+    // A body's light is measured the same wherever it is on the pixels, also across a block's
+    // edge (pixel 56): all of it, where its brightest pixel holds a quarter to all of it
+    HdrRenderer::Frame alone = frame();
+    alone.reflected = true;  // nothing floors the white point
+    float lowest = std::numeric_limits<float>::infinity(), highest = 0.f;
+    for (const sf::Vector2f offset : {sf::Vector2f(0.f, 0.f), sf::Vector2f(0.5f, 0.f),
+                 sf::Vector2f(0.5f, 0.5f), sf::Vector2f(0.3f, 0.8f), sf::Vector2f(5.4f, 0.5f),
+                 sf::Vector2f(5.5f, 5.5f)}) {
+        renderer.resize(SIZE);
+        renderer.draw(window, vertices({{.pos = sf::Vector2f(50.5f, 50.5f) + offset}}), alone);
+        lowest = std::min(lowest, renderer.read_white_point());
+        highest = std::max(highest, renderer.read_white_point());
+    }
+    CHECK(highest / lowest < 1.02f && octaves(highest, 1.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // A smooth field counts what its pixels hold: 3 bodies on every pixel, not the 12 of their
+    // 2x2 windows
+    std::vector<Body> smooth;
+    for (uint32_t y = 0; y < SIZE.y; y++) {
+        for (uint32_t x = 0; x < SIZE.x; x++) {
+            const auto stacked = stack(x, y, 3);
+            smooth.insert(smooth.end(), stacked.begin(), stacked.end());
+        }
+    }
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(smooth), frame());
+    CHECK(octaves(renderer.read_white_point(), 3.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // Between the two, by how alone the brightest window is: a row of bodies of 64 times a body's
+    // light across the window, one a pixel, whose windows hold two each and twice the mean of the
+    // pixels around them, counts 4/3 of a window's mean (ToneMath::block_light()), not twice it
+    std::vector<Body> row;
+    for (uint32_t x = 0; x < SIZE.x; x++) {
+        row.push_back({.pos = {x + 0.5f, 50.5f}, .size = Cue::size_code(6.f)});
+    }
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(row), frame());
+    CHECK(ToneMath::block_light(32.f, 16.f) < 43.f
+            && octaves(renderer.read_white_point(), ToneMath::block_light(32.f, 16.f))
+                       <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
 
     // A lit scene's white point lets the brightest fiftieth of its blocks overexpose: with 3
     // blocks of 2^10 bodies among 200 of 4, it is the 4 bodies', where a scene of glowing bodies,

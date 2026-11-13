@@ -131,8 +131,8 @@ private:
     sf::Texture disc_data;
     sf::Texture ring_data;                      // the rings' covered shares, a row each
     std::vector<sf::Glsl::Vec4> disc_texels;
-    sf::RenderTexture blocks;                   // the deposits' maximum luminance per block
-    sf::RenderTexture histogram;                // of the blocks' maxima, in log2 bins
+    sf::RenderTexture blocks;                   // the deposits' brightest light per block
+    sf::RenderTexture histogram;                // of the blocks' light, in log2 bins
     std::array<sf::RenderTexture, 2> exposure;  // 1x1, ping-pong: the auto white point
     // Bloom: the light above the threshold, at 1/2 to 1/2^BLOOM_LEVELS of the size, then each
     // level with the blurred smaller ones added
@@ -173,8 +173,9 @@ private:
     sf::Shader velocity_sweep_shader;
     sf::Shader disc_depth_shader;
     sf::Shader trail_shader;
-    sf::Shader reduce_shader;
-    sf::Shader unmetered_reduce_shader;  // but for the stars of a lit scene
+    // The exposure: the blocks' light, but for the stars of a lit scene, with discs, and both;
+    // its histogram and the white point
+    std::array<sf::Shader, 4> reduce_shaders;
     sf::Shader histogram_shader;
     sf::Shader white_shader;
     // The tonemap: plain, with world trails, with discs (DISCS), and with both

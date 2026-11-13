@@ -1542,6 +1542,25 @@ void test_white_from_histogram() {
     CHECK(*white(histogram) < 1.f);
 }
 
+// What the white point is measured from: a block's brightest window as one pixel would hold it
+void test_white_point_light() {
+    using namespace Constants::Graphics;
+    // A smooth field counts what its window holds, whatever brighter lies around it; a body
+    // alone, all of its light: four times its window's mean
+    CHECK(ToneMath::block_light(3.f, 3.f) == 3.f && ToneMath::block_light(3.f, 50.f) == 3.f);
+    CHECK(ToneMath::block_light(0.25f, 0.0625f) == 1.f
+            && ToneMath::block_light(0.25f, 0.01f) == 1.f
+            && ToneMath::block_light(1e-30f, 2.5e-31f) == 4e-30f);
+    CHECK(ToneMath::block_light(0.f, 0.f) == 0.f);
+    // Between, by the square of how alone it is: a field's straight edge (a row of the 4x4 pixels
+    // around it empty: 4/3 of their mean) 3.7% more than its window holds, a row of bodies (twice
+    // the mean around) a third more, where in proportion they would count a third and twice more
+    CHECK_NEAR(ToneMath::block_light(1.f, 0.75f), 1.0 + 3.0 / 81.0, 1e-6);
+    CHECK_NEAR(ToneMath::block_light(1.f, 0.5f), 4.0 / 3.0, 1e-6);
+    CHECK_NEAR(ToneMath::block_light(1.f, 0.4f), 1.75, 1e-6);
+
+}
+
 void test_quantile_and_smoothing() {
     std::vector<float> values(100);
     std::iota(values.begin(), values.end(), 1.f);
@@ -2507,6 +2526,7 @@ int main() {
     test_tone_curve();
     test_trails();
     test_white_from_histogram();
+    test_white_point_light();
     test_quantile_and_smoothing();
     return Check::result();
 }

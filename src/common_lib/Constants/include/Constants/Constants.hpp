@@ -182,8 +182,9 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // pixel (in absolute terms: Cue.hpp), at most TONE_SOFTENING_SHARE of the white point, so that it
 // is logarithmic over 6 stops at least in scenes of faint light (reflected light is ~1e-9 of a
 // star's; the scenarios' starting views that had 6 stops or more keep their looks), and the auto
-// white point is the AUTO_WHITE_QUANTILE of the brightest pixels of the
-// non-empty EXPOSURE_BLOCK_PX square blocks, at least AUTO_WHITE_MIN bodies per pixel (in absolute
+// white point is the AUTO_WHITE_QUANTILE of the brightest light of the non-empty
+// EXPOSURE_BLOCK_PX square blocks (their brightest 2x2 pixels, as one pixel would hold them: a
+// body's light wherever it is on the pixels), at least AUTO_WHITE_MIN bodies per pixel (in absolute
 // terms; AUTO_WHITE_SMALLEST where nothing floors it: with discs or reflected light, which it
 // follows down). In a scene lit by stars it is the LIT_WHITE_QUANTILE: the brightest fiftieth of
 // the view may overexpose, as the stars do, so that a few planets, which reflect a million times
