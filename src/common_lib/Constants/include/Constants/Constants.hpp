@@ -188,8 +188,13 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // terms; AUTO_WHITE_SMALLEST where nothing floors it: with discs or reflected light, which it
 // follows down). In a scene lit by stars it is the LIT_WHITE_QUANTILE: the brightest fiftieth of
 // the view may overexpose, as the stars do, so that a few planets, which reflect a million times
-// the light of the small bodies around them, don't leave belts, rings and disks black. It comes
-// from a histogram of EXPOSURE_HISTOGRAM_BINS bins,
+// the light of the small bodies around them, don't leave belts, rings and disks black. But a body
+// shown at its real size is a surface, whose shading overexposure wipes out: the white point is
+// no lower than that of the light on such bodies alone (the same quantile of their blocks) once
+// the largest of them is DISC_WHITE_RADII_PX.second in radius on screen, as without them up to
+// .first (a small one may overexpose as a point does), and a share of the way between (the Earth
+// 21 px in radius before the main belt, whose points light 660 times as many blocks, was 2^28
+// times overexposed). It comes from a histogram of EXPOSURE_HISTOGRAM_BINS bins,
 // EXPOSURE_BINS_PER_OCTAVE per octave, centred on the last white point, so that it follows the
 // light however bright or faint it gets (the cues make bodies millions of times brighter, a disc
 // near the eye spreads its light thinly, reflected light is ~1e-9 of a star's): bins from a
@@ -243,6 +248,7 @@ constexpr float AUTO_WHITE_QUANTILE = 0.999f;
 constexpr float LIT_WHITE_QUANTILE = 0.98f;
 constexpr float AUTO_WHITE_MIN = 1.f;
 constexpr float AUTO_WHITE_SMALLEST = 1e-30f;
+constexpr Range<double> DISC_WHITE_RADII_PX = {4.0, 10.0};
 constexpr uint32_t EXPOSURE_BLOCK_PX = 8;
 constexpr uint32_t EXPOSURE_HISTOGRAM_BINS = 192;
 constexpr float EXPOSURE_BINS_PER_OCTAVE = 4.f;
@@ -395,6 +401,8 @@ static_assert(BODY_DIAMETER_PIXELS_RANGE.second + 3 <= 255);
 static_assert(HIGHLIGHT_DESATURATION > 0 && HIGHLIGHT_DESATURATION <= 1);
 static_assert(AUTO_WHITE_QUANTILE > 0 && AUTO_WHITE_QUANTILE < 1);
 static_assert(LIT_WHITE_QUANTILE > 0 && LIT_WHITE_QUANTILE <= AUTO_WHITE_QUANTILE);
+static_assert(DISC_WHITE_RADII_PX.first > 0
+              && DISC_WHITE_RADII_PX.first < DISC_WHITE_RADII_PX.second);
 // The white point's shader reads the bins eight at a time. The bins span whole octaves, half
 // of them either side of the last white point's octave, so that their edges stay where they are
 // as it moves.

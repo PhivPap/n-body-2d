@@ -48,6 +48,13 @@ TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selecti
 // between by how alone it is (the square of how far the window's mean is from 1 to 4 times the
 // mean `around` of the 4x4 pixels around it)
 float block_light(float window, float around);
+// How far the white point goes from that of all the light towards that of the light on discs, by
+// the largest disc's radius on screen: 0 up to DISC_WHITE_RADII_PX.first, 1 from .second, smoothly
+// in the radius' logarithm between
+float disc_white_share(double radius_px);
+// The white point `share` of the way, in log space, from `white` up to `disc_white`, that of the
+// light on discs, where that is the higher
+float white_with_discs(float white, float disc_white, float share);
 // The log2 that the bins of the white point's histogram start at when centred on `white` (> 0):
 // half their octaves below its octave, a whole number, so that the bins' edges stay as it moves
 float histogram_log2_min(float white);

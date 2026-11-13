@@ -1590,6 +1590,93 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(octaves(renderer.read_white_point(), std::exp2(-20.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
 }
 
+// The white point with bodies at their real size: up to that of the light on them alone, by the
+// frame's share, where the points around them outnumber their blocks
+void test_disc_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
+    using namespace Constants::Graphics;
+    renderer.set_groups(std::vector{group(sf::Color::White)});
+    const Projection perspective = disc_projection();
+    const Cue::Depth depth = Cue::depth(10.0, true);
+    static const sf::VertexArray no_lines;
+    const auto octaves = [](float a, float b) { return std::abs(std::log2(a / b)); };
+    const float bin = 1.f / EXPOSURE_BINS_PER_OCTAVE;
+    // A disc 6 px in radius off the window's centre (at (88, 80): coverage is looked up where its
+    // light is), on four blocks, and a point in every other block but those around it, each 2^-20
+    // of a body's light: 13 octaves below the disc's
+    const auto scene = [&](uint8_t disc_size, float points_log2) {
+        DiscScene discs;
+        discs.add(perspective, depth, {-4.0, -1.6, 10.0}, 0.6, 0, false, disc_size);
+        for (uint32_t y = 0; y < SIZE.y / EXPOSURE_BLOCK_PX; y++) {
+            for (uint32_t x = 0; x < SIZE.x / EXPOSURE_BLOCK_PX; x++) {
+                if (x < 9 || x > 12 || y < 8 || y > 11) {
+                    discs.bodies.push_back({.pos = {x * EXPOSURE_BLOCK_PX + 3.5f,
+                                                    y * EXPOSURE_BLOCK_PX + 5.5f},
+                            .depth = depth.code(Projection::Vec(0.0, 0.0, 10.0)),
+                            .size = Cue::size_code(points_log2)});
+                }
+            }
+        }
+        return discs;
+    };
+    const auto white = [&](const DiscScene& discs, float share, bool with_discs = true) {
+        HdrRenderer::Frame lit = frame();
+        lit.reflected = true;  // the brightest fiftieth may overexpose
+        lit.disc_white_share = share;
+        renderer.resize(SIZE);  // snaps
+        if (with_discs) {
+            renderer.draw(window, vertices(discs.bodies), lit, no_lines, discs.batch);
+        }
+        else {
+            renderer.draw(window, vertices(discs.bodies), lit);
+        }
+        return renderer.read_white_point();
+    };
+    const DiscScene faint = scene(Cue::SIZE_NEUTRAL, -20.f);
+    const auto per_px = static_cast<float>(1.0 / faint.discs[0].area_px);
+    const float points = std::exp2(-20.f);
+    CHECK(faint.bodies.size() > 700 && per_px > 4096.f * points);
+    // No share: the points', whose blocks outnumber the disc's fifty to one; all of it: the
+    // disc's; half of it: halfway in log space
+    CHECK(octaves(white(faint, 0.f), points) <= bin);
+    CHECK(octaves(white(faint, 1.f), per_px) <= bin);
+    CHECK(octaves(white(faint, 0.5f), std::sqrt(points * per_px)) <= bin);
+    CHECK(octaves(white(faint, 0.25f), ToneMath::white_with_discs(points, per_px, 0.25f)) <= bin);
+    // A point 64 times as bright as the disc's surface at its limb (pixel 94, where the disc
+    // covers 1%): its block's brightest window touches the disc without being wholly on it, so
+    // its light isn't the disc's
+    DiscScene limb = faint;
+    limb.bodies.push_back({.pos = {94.5f, 80.5f},
+            .depth = depth.code(Projection::Vec(0.0, 0.0, 10.0)),
+            .size = Cue::size_code(std::log2(64.f * per_px))});
+    CHECK(octaves(white(limb, 1.f), per_px) <= bin);
+    // Never down: points brighter than the disc keep theirs
+    const DiscScene bright = scene(Cue::SIZE_NEUTRAL, 3.f);
+    CHECK(octaves(white(bright, 1.f), 8.f) <= bin && octaves(white(bright, 0.f), 8.f) <= bin);
+    // A disc without light (a black hole's) has no white point of its own
+    const DiscScene dark = scene(Cue::SIZE_DARK, -20.f);
+    CHECK(octaves(white(dark, 1.f), points) <= bin);
+    // The disc alone: its own either way
+    DiscScene only;
+    only.add(perspective, depth, {-4.0, -1.6, 10.0}, 0.6);
+    CHECK(octaves(white(only, 0.f), per_px) <= bin && octaves(white(only, 1.f), per_px) <= bin);
+    // Without discs drawn the share does nothing
+    DiscScene none = faint;
+    none.bodies.erase(none.bodies.begin());
+    CHECK(octaves(white(none, 1.f, false), points) <= bin);
+    // Followed like any white point: from the points' towards the disc's, halfway in log space
+    // after ln 2 time constants
+    HdrRenderer::Frame slow = frame();
+    slow.reflected = true;
+    renderer.resize(SIZE);
+    renderer.draw(window, vertices(faint.bodies), slow, no_lines, faint.batch);
+    const float before = renderer.read_white_point();
+    slow.disc_white_share = 1.f;
+    slow.frame_time_s = std::chrono::duration<double>(EXPOSURE_ADAPT_TIME).count() * std::log(2.0);
+    renderer.draw(window, vertices(faint.bodies), slow, no_lines, faint.batch);
+    CHECK(octaves(before, points) <= bin
+            && octaves(renderer.read_white_point(), std::sqrt(points * per_px)) <= bin);
+}
+
 void test_tonemap(HdrRenderer& renderer, sf::RenderTexture& window) {
     sf::Image image;
     const auto shown = [&image](uint32_t x, uint32_t y) { return image.getPixel({x, y}); };
@@ -1967,6 +2054,7 @@ int main() {
     test_color_modes(*renderer, window);
     test_bloom(*renderer, window);
     test_exposure(*renderer, window);
+    test_disc_exposure(*renderer, window);
     test_tonemap(*renderer, window);
     test_grid();
     return Check::result();

@@ -248,7 +248,9 @@ only light fainter than the grid's lines lets them show through.
   near its surface). In a scene lit by its stars it is the 98th percentile: the stars, and the
   brightest fiftieth of what they light, may overexpose, so that a few planets, which reflect a
   million times the light of the small bodies around them, don't leave belts, rings and disks
-  black. Zooming alone doesn't move it, as it
+  black. But a planet shown at its real size is exposed for, as a camera would: from 10 pixels in
+  radius its surface keeps its shading, and a belt behind it, a billionth as bright, goes dark
+  (between 4 and 10 pixels the exposure moves over to it). Zooming alone doesn't move it, as it
   changes no body's light, however far the camera's distance goes from what is in view (in
   flight, it is whatever the speed is set to). `[` and `]` make the image darker or brighter by
   half a stop (EV), and

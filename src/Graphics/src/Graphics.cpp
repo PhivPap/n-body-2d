@@ -921,6 +921,16 @@ void Graphics::draw_bodies() {
         frame.reflected = true;
         add_unmetered_stars(frame);
     }
+    // How far the white point goes to that of the light on discs, by the largest disc it meters:
+    // not a lit scene's stars, which it leaves out, nor black holes, which give no light
+    double largest_px = 0.0;
+    for (size_t k = 0; k < discs.size(); k++) {
+        const Light light = sized_light[disc_sized[k]];
+        if (light == Light::REFLECTS || (light == Light::GLOWS && !frame.reflected)) {
+            largest_px = std::max(largest_px, discs[k].radius_px);
+        }
+    }
+    frame.disc_white_share = ToneMath::disc_white_share(largest_px);
     renderer.draw(window, body_vertex_array, frame, world_trails.segments(), disc_batch);
 }
 

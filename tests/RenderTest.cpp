@@ -1542,7 +1542,8 @@ void test_white_from_histogram() {
     CHECK(*white(histogram) < 1.f);
 }
 
-// What the white point is measured from: a block's brightest window as one pixel would hold it
+// What the white point is measured from: a block's brightest window as one pixel would hold it,
+// and how far the discs' own light takes it
 void test_white_point_light() {
     using namespace Constants::Graphics;
     // A smooth field counts what its window holds, whatever brighter lies around it; a body
@@ -1559,6 +1560,29 @@ void test_white_point_light() {
     CHECK_NEAR(ToneMath::block_light(1.f, 0.5f), 4.0 / 3.0, 1e-6);
     CHECK_NEAR(ToneMath::block_light(1.f, 0.4f), 1.75, 1e-6);
 
+    // The discs' own white point counts from the largest disc's radius: not at all up to the
+    // first, wholly from the second, halfway at their geometric mean, never less for a larger
+    const double first = DISC_WHITE_RADII_PX.first, second = DISC_WHITE_RADII_PX.second;
+    CHECK(ToneMath::disc_white_share(0.0) == 0.f && ToneMath::disc_white_share(0.5 * first) == 0.f
+            && ToneMath::disc_white_share(first) == 0.f
+            && ToneMath::disc_white_share(second) == 1.f
+            && ToneMath::disc_white_share(1e9) == 1.f
+            && ToneMath::disc_white_share(std::numeric_limits<double>::infinity()) == 1.f
+            && ToneMath::disc_white_share(std::numeric_limits<double>::quiet_NaN()) == 0.f);
+    CHECK_NEAR(ToneMath::disc_white_share(std::sqrt(first * second)), 0.5, 1e-6);
+    // Smoothly: a quarter of the way in the log, 0.15625 (3 t^2 - 2 t^3)
+    CHECK_NEAR(ToneMath::disc_white_share(first * std::pow(second / first, 0.25)), 0.15625, 1e-6);
+    bool rising = true;
+    for (double r = first; r < second; r *= 1.01) {
+        rising &= ToneMath::disc_white_share(1.01 * r) > ToneMath::disc_white_share(r);
+    }
+    CHECK(rising);
+    // The white point that share of the way up to the discs', in log space; never down
+    CHECK(ToneMath::white_with_discs(2.f, 32.f, 0.f) == 2.f
+            && ToneMath::white_with_discs(2.f, 1.f, 1.f) == 2.f);
+    CHECK_NEAR(ToneMath::white_with_discs(2.f, 32.f, 1.f), 32.0, 1e-4);
+    CHECK_NEAR(ToneMath::white_with_discs(2.f, 32.f, 0.5f), 8.0, 1e-5);
+    CHECK_NEAR(ToneMath::white_with_discs(1e-20f, 1e-8f, 0.25f), 1e-17, 1e-22);
 }
 
 void test_quantile_and_smoothing() {

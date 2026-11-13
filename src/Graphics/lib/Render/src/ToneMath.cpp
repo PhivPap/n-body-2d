@@ -78,6 +78,22 @@ float block_light(float window, float around) {
     return window * (1.f + 3.f * alone * alone);
 }
 
+float disc_white_share(double radius_px) {
+    using Constants::Graphics::DISC_WHITE_RADII_PX;
+    if (!(radius_px > DISC_WHITE_RADII_PX.first)) {
+        return 0.f;
+    }
+    const double t = std::min(std::log(radius_px / DISC_WHITE_RADII_PX.first)
+                                      / std::log(DISC_WHITE_RADII_PX.second
+                                                 / DISC_WHITE_RADII_PX.first),
+            1.0);
+    return static_cast<float>(t * t * (3.0 - 2.0 * t));
+}
+
+float white_with_discs(float white, float disc_white, float share) {
+    return white * std::pow(std::max(disc_white / white, 1.f), share);
+}
+
 float histogram_log2_min(float white) {
     using namespace Constants::Graphics;
     return std::floor(std::log2(white))

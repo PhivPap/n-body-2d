@@ -84,6 +84,10 @@ public:
         bool reflected = false;
         int unmetered_count = 0;
         std::array<sf::Glsl::Vec3, Lighting::UNMETERED_MAX> unmetered{};
+        // How far the white point goes, in log space, from that of all the light up to that of
+        // the light on discs (ToneMath::disc_white_share() of the largest one it meters): 0, not
+        // at all
+        float disc_white_share = 0.f;
     };
 
     // Throws std::runtime_error without float render targets or geometry shaders
@@ -146,6 +150,7 @@ private:
     double exposure_gain = 1.0;                 // the last frame's
     float min_white = 0.f;                      // the auto white point's floor last set
     float white_quantile = 0.f;                 // the auto white point's quantile last set
+    float disc_share = -1.f;                    // its share of the way to the discs' last set
     uint32_t frame_count = 0;                   // moves the dither
     std::array<uint8_t, 256> group_drawn{};     // per group index (any 8-bit one)
     std::vector<sf::Vector2f> previous;         // the bodies' positions last frame
@@ -173,11 +178,11 @@ private:
     sf::Shader velocity_sweep_shader;
     sf::Shader disc_depth_shader;
     sf::Shader trail_shader;
-    // The exposure: the blocks' light, but for the stars of a lit scene, with discs, and both;
-    // its histogram and the white point
+    // The exposure: the blocks' light, but for the stars of a lit scene, with the light on discs,
+    // and both; its histogram and the white point, of all the light and with the discs' own
     std::array<sf::Shader, 4> reduce_shaders;
-    sf::Shader histogram_shader;
-    sf::Shader white_shader;
+    std::array<sf::Shader, 2> histogram_shaders;
+    std::array<sf::Shader, 2> white_shaders;
     // The tonemap: plain, with world trails, with discs (DISCS), and with both
     std::array<sf::Shader, 4> tonemap_shaders;
     sf::Shader bloom_prefilter_shader;
