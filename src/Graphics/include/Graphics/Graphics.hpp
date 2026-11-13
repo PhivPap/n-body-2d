@@ -286,6 +286,7 @@ private:
         double distance;
     };
     std::optional<DiscHit> disc_at(sf::Vector2f point) const;
+    bool eye_inside(uint32_t body) const;
     bool behind(const DiscHit& hit, uint32_t body) const;
     std::optional<uint32_t> heaviest_near(sf::Vector2f point) const;
     std::optional<uint32_t> pick_body(sf::Vector2f point,
@@ -296,7 +297,8 @@ private:
     void update_velocity_scale();
     void draw_grid();
     void draw_bodies();
-    bool behind_disc(sf::Vector3<double> position) const;
+    bool hidden_by_body(sf::Vector3<double> position,
+            std::optional<uint32_t> except = std::nullopt) const;
     void update_marker_colors();
     bool append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
             sf::Color color, sf::VertexArray& lines);

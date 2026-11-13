@@ -627,7 +627,7 @@ std::optional<uint32_t> Graphics::transform_bodies() {
     const auto search = [&](uint64_t begin, uint64_t end) {
         find_bodies_near(heaviest, *hover_cursor, radius, body_vertex_array, bodies.mass_data(),
                 render_groups.visibility(), begin, end,
-                [&](uint32_t i) { return !hit || !behind(*hit, i); });
+                [&](uint32_t i) { return !eye_inside(i) && (!hit || !behind(*hit, i)); });
     };
     const sf::Vector3<double>* positions = body_positions_cache.data();
     sf::Vertex* vertices = &body_vertex_array[0];
@@ -749,6 +749,15 @@ std::optional<Graphics::DiscHit> Graphics::disc_at(sf::Vector2f point) const {
     return nearest;
 }
 
+// Whether the eye is inside a body with a radius, which then shows nothing of itself: neither
+// its disc nor its point, its marker or its label, and nothing to hover or click
+bool Graphics::eye_inside(uint32_t body) const {
+    const auto sized = std::lower_bound(sized_bodies.begin(), sized_bodies.end(), body,
+            [](const Cue::SizedBody& sized, uint32_t index) { return sized.index < index; });
+    return sized != sized_bodies.end() && sized->index == body
+           && sized_looks[sized - sized_bodies.begin()] == Disc::Look::INSIDE;
+}
+
 // Whether a body is farther along the line of sight than where it meets the disc it hit
 bool Graphics::behind(const DiscHit& hit, uint32_t body) const {
     return body != discs[hit.disc].index
@@ -756,14 +765,14 @@ bool Graphics::behind(const DiscHit& hit, uint32_t body) const {
                       > hit.distance;
 }
 
-// The heaviest body within hover_radius() of a window position, but behind a disc there, as the
-// last frame drew them: every body searched
+// The heaviest body within hover_radius() of a window position, but behind a disc there or with
+// the eye inside it, as the last frame drew them: every body searched
 std::optional<uint32_t> Graphics::heaviest_near(sf::Vector2f point) const {
     const std::optional<DiscHit> hit = disc_at(point);
     HeaviestBody heaviest;
     find_bodies_near(heaviest, point, hover_radius(), body_vertex_array, bodies.mass_data(),
             render_groups.visibility(), 0, bodies.n,
-            [&](uint32_t i) { return !hit || !behind(*hit, i); });
+            [&](uint32_t i) { return !eye_inside(i) && (!hit || !behind(*hit, i)); });
     return heaviest.index;
 }
 
@@ -787,9 +796,9 @@ std::optional<uint32_t> Graphics::pick_body(sf::Vector2f point,
     return picked;
 }
 
-// The named bodies hidden behind discs, and how far right of their centres their own discs reach:
-// their markers give way to discs as wide, their labels go right of them, and hidden ones have
-// neither (NamedBodies::set_discs())
+// The named bodies hidden behind discs, or with the eye inside them, and how far right of their
+// centres their own discs reach: their markers give way to discs as wide, their labels go right
+// of them, and hidden ones have neither (NamedBodies::set_discs())
 void Graphics::update_named_discs() {
     const std::vector<uint32_t>& named = named_bodies.indices();
     named_hidden.assign(named.size(), 0);
@@ -805,6 +814,13 @@ void Graphics::update_named_discs() {
         named_hidden[rank] = std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
             return disc.index != named[rank] && Disc::hides(disc, disc_projection, c);
         });
+    }
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        if (sized_looks[k] == Disc::Look::INSIDE) {
+            if (const std::optional<uint32_t> rank = named_bodies.rank(sized_bodies[k].index)) {
+                named_hidden[*rank] = 1;
+            }
+        }
     }
     named_bodies.set_discs(named_hidden, named_disc_reach);
 }
@@ -935,12 +951,25 @@ void Graphics::draw_bodies() {
     renderer.render(body_vertex_array, frame, world_trails.segments(), disc_batch);
 }
 
-// Whether a disc hides a world position: behind its sphere's near surface, or inside it
-bool Graphics::behind_disc(sf::Vector3<double> position) const {
+// Whether a body at its real size hides a world position: behind its disc's sphere's near
+// surface or inside it (but the disc of the body `except`, whose own position it is), or inside a
+// body that the eye is inside too, which shows nothing of itself
+bool Graphics::hidden_by_body(sf::Vector3<double> position, std::optional<uint32_t> except) const {
     const Projection::Vec c = disc_projection.to_camera(position);
-    return std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
-        return Disc::hides(disc, disc_projection, c);
-    });
+    if (std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
+            return disc.index != except && Disc::hides(disc, disc_projection, c);
+        })) {
+        return true;
+    }
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        const Cue::SizedBody& body = sized_bodies[k];
+        if (sized_looks[k] == Disc::Look::INSIDE
+                && (position - body_positions_cache[body.index]).lengthSquared()
+                           < body.radius_m * body.radius_m) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
@@ -1014,7 +1043,7 @@ void Graphics::draw_named_orbits() {
     renderer.draw_lines(window, named_orbit_lines, projection);
 }
 
-// The selection's orbit, with its apsides, but those behind a disc
+// The selection's orbit, with its apsides, but those that a body hides
 void Graphics::draw_selection_orbit() {
     using namespace Constants::Graphics;
     if (!selection_show_orbit || !selection_orbit) {
@@ -1036,7 +1065,7 @@ void Graphics::draw_selection_orbit() {
         const sf::Vector2f pos(static_cast<float>(window_pos.x), static_cast<float>(window_pos.y));
         if (projection.in_front(apsis) && window_pos.x >= 0.0 && window_pos.x <= window_size.x
                 && window_pos.y >= 0.0 && window_pos.y <= window_size.y
-                && !behind_disc(apsis)) {
+                && !hidden_by_body(apsis)) {
             apsis_marker.setPosition(pos);
             window.draw(apsis_marker);
             const sf::Vector2f label_pos = pos + APSIS_LABEL_OFFSET_PX;
@@ -1065,8 +1094,14 @@ void Graphics::draw_named_bodies() {
             scale_named_by_mass, marker_colors, marker_depths, selector.selection_mask(),
             selection_show);
     if (show_labels) {
+        // A selected body that isn't named has a label too, unless a body hides it
+        std::optional<uint32_t> selected = selector.selected_body();
+        if (selected && !named_bodies.rank(*selected)
+                && hidden_by_body(body_positions_cache[*selected], selected)) {
+            selected = std::nullopt;
+        }
         named_bodies.draw_labels(window, body_vertex_array, base_px, scale_named_by_mass,
-                selector.selected_body(), selector.selection_mask(), selection_show);
+                selected, selector.selection_mask(), selection_show);
     }
 }
 
@@ -1221,11 +1256,11 @@ void Graphics::draw_selection_overlay() {
         window.draw(selector);
     }
 
-    // In front of the near plane, of every disc, and on screen
+    // In front of the near plane, hidden by no body, and on screen
     const Projection projection = camera.projection();
     if (!cached_selection_stats || !selection_show_center_of_mass
             || !projection.in_front(cached_selection_stats->center_of_mass)
-            || behind_disc(cached_selection_stats->center_of_mass)) {
+            || hidden_by_body(cached_selection_stats->center_of_mass)) {
         return;
     }
     const sf::Vector3<double> CoM_pos =
