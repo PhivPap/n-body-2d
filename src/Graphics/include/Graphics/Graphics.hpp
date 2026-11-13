@@ -314,4 +314,5 @@ private:
     void draw_ui();
     void update_camera_panel();
     void reset_trails(bool resize = false);
+    void restart_paused_trails();
 };

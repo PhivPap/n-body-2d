@@ -1174,13 +1174,14 @@ void Graphics::update_legend_panel() {
     data.bloom = bloom;
 }
 
-// After the legend's visibility changed: the shader's table, and the panel
-// The groups as the renderer draws them, with their bodies' light: their styles' radii, and
-// their albedos while stars light the scene
+// After the legend's visibility or the light changed: the groups as the renderer draws them, with
+// their bodies' light (their styles' radii, and their albedos while stars light the scene), and
+// the panel
 void Graphics::update_groups() {
     render_groups.set_light(graphics_cfg.reference_radius_m, lit());
     renderer.set_groups(render_groups.groups());
     update_legend_panel();
+    restart_paused_trails();
 }
 
 void Graphics::draw_selection_overlay() {
@@ -1332,6 +1333,16 @@ void Graphics::reset_trails(bool resize) {
     }
 }
 
+// While paused, the trails keep every body's light as it was last drawn, and light no brighter
+// doesn't replace it: a change of how the bodies are drawn (the selection, their size, colours,
+// groups or light) would only show once the camera moved. They start anew then, as after a camera
+// change.
+void Graphics::restart_paused_trails() {
+    if (paused) {
+        reset_trails();
+    }
+}
+
 // The target stays at the window's centre, and the field of view spans its height
 void Graphics::resize_view(sf::Vector2f new_size) {
     camera.resize(sf::Vector2<double>(new_size));
@@ -1473,6 +1484,7 @@ void Graphics::release_select(sf::Vector2i position) {
     selection_orbit = std::nullopt;
     inspector_update_pending = true;
     update_tracked_bodies();
+    restart_paused_trails();
 }
 
 void Graphics::body_size_increase() {
@@ -1482,6 +1494,7 @@ void Graphics::body_size_increase() {
     }
     else {
         action_log.log(fmt::format("Body size: {} pixels", new_body_diameter_pixels));
+        restart_paused_trails();
     }
     body_diameter_pixels = new_body_diameter_pixels;
 }
@@ -1494,6 +1507,7 @@ void Graphics::body_size_decrease() {
     }
     else {
         action_log.log(fmt::format("Body size: {} pixels", new_body_diameter_pixels));
+        restart_paused_trails();
     }
     body_diameter_pixels = new_body_diameter_pixels;
 }
@@ -1524,6 +1538,7 @@ void Graphics::toggle_grid() {
 void Graphics::toggle_selection_show() {
     selection_show = !selection_show;
     selector.set_show(selection_show);
+    restart_paused_trails();
     config_panel.data().selection_show = selection_show;
     action_log.log(fmt::format("Selection overlay: {}", selection_show ? "Enabled" : "Disabled"));
 }
@@ -1586,6 +1601,7 @@ void Graphics::cycle_color_mode() {
     velocity_scale_known = false;  // Speed and Doppler measure it differently
     update_marker_colors();
     update_legend_panel();
+    restart_paused_trails();
     action_log.log(fmt::format("Colours: {}", Config::Graphics::color_mode_to_string(color_mode)));
 }
 

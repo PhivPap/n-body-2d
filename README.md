@@ -327,7 +327,9 @@ only light fainter than the grid's lines lets them show through.
   as wide as its body and continuous at any speed (a disc's as wide as the disc), and where a
   body's trail runs over another body's, the newer one is on top. Selected bodies' trails keep the
   selection colour until they fade. A disc hides the trails passing behind it.
-  Trails freeze while the simulation is paused. When the camera moves (turning, panning, zooming,
+  Trails freeze while the simulation is paused, but start anew when what they show changes
+  (selecting, the body size, the colours, a group shown or hidden, the light), so that the change
+  shows at once. When the camera moves (turning, panning, zooming,
   flying, following, `P`, `R`, `T`, `C`, resizing), the trails of the named bodies and of a
   selection of up to 1,024 bodies, or of every body of a universe of up to 2,048, stay, drawn from
   where the bodies were in space, while every other body's trail starts anew.
