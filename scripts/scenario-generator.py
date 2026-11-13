@@ -3007,12 +3007,20 @@ PLANET_RINGS = {
 # PLANET_RINGS, the share of its particles in them (they are about ten times as dense as the rest
 # of it), and where each is along the ring and how long [deg]
 ADAMS_ARCS = (3, 1 / 3, [(0.0, 9.6), (12.5, 4.1), (26.0, 4.1), (34.0, 1.0)])
+# Jupiter's and Neptune's rings are dust, a millionth and a thousandth as bright as their planets:
+# beside them, nothing of them would show. solar-system-full draws them as if they were this many
+# times as dense (their optical depths), and their particles with an albedo of 0.2 (the dust's is
+# about 0.05, but it scatters forward much of the light it takes, which a Lambert sphere doesn't),
+# which makes Jupiter's main ring and halo and Neptune's Adams and Le Verrier rings faintly
+# visible: a few hundredths as bright as their planets' discs.
+RING_DENSER = {"Jupiter": 3000, "Neptune": 10}
 
 
-def covered_area(rings):
+def covered_area(rings, denser=1):
     """The area [m^2] that `rings` (as PLANET_RINGS') cover: each one's own times the share of the
-    light it blocks, 1 - exp(-optical depth)."""
-    return np.array([math.pi * ((r2 * KM) ** 2 - (r1 * KM) ** 2) * -math.expm1(-tau)
+    light it blocks, 1 - exp(-optical depth), their optical depths `denser` times what they
+    are."""
+    return np.array([math.pi * ((r2 * KM) ** 2 - (r1 * KM) ** 2) * -math.expm1(-denser * tau)
             for r1, r2, tau, _ in rings])
 
 
@@ -3025,13 +3033,13 @@ def equatorial_frame(pole):
     return np.stack([x, np.cross(pole, x), pole], -1)
 
 
-def ring_states(rng, n, mu, pole, rings, arcs=None):
+def ring_states(rng, n, mu, pole, rings, arcs=None, denser=1):
     """The positions and velocities of `n` massless particles of the `rings` (as PLANET_RINGS') of
     a body of mu = G m with the spin axis `pole`, from it: on circular orbits that go round with
     its spin, in its equator but for the rings with an inclination, shared among the rings by the
-    area each covers (covered_area()), so that every particle stands for the same cross-section.
-    `arcs`: as ADAMS_ARCS."""
-    covered = covered_area(rings)
+    area each covers (covered_area(), `denser` as there), so that every particle stands for the
+    same cross-section. `arcs`: as ADAMS_ARCS."""
+    covered = covered_area(rings, denser)
     counts = np.floor(n * covered / covered.sum()).astype(int)
     counts[np.argmax(covered)] += n - counts.sum()
     parts = []
@@ -3084,12 +3092,15 @@ def solar_system_full(rng, scale):
             for r1, r2, w in SATURN_RING_SEGMENTS)
     uranus_ring = Bodies.group("uranus-ring-", 0.0, *around("Uranus", *ring_states(rng, n_uranus,
             mu["Uranus"], pole["Uranus"], PLANET_RINGS["Uranus"])))
-    # Jupiter's and Neptune's dust, one group: their particles shared by the areas they cover, so
-    # that each stands for the same cross-section
-    dust = {planet: covered_area(PLANET_RINGS[planet]).sum() for planet in ("Neptune", "Jupiter")}
+    # Jupiter's and Neptune's dust, one group (a legend row: at 1600x900 a seventh doesn't fit
+    # under the stats' Date row), denser than it is so that it shows (RING_DENSER): their
+    # particles shared by the areas they cover so, so that each stands for the same cross-section
+    dust = {planet: covered_area(PLANET_RINGS[planet], RING_DENSER[planet]).sum()
+            for planet in ("Neptune", "Jupiter")}
     n_neptune = round(n_dust * dust["Neptune"] / sum(dust.values()))
     dust_states = [around(planet, *ring_states(rng, count, mu[planet], pole[planet],
-            PLANET_RINGS[planet], ADAMS_ARCS if planet == "Neptune" else None))
+            PLANET_RINGS[planet], ADAMS_ARCS if planet == "Neptune" else None,
+            RING_DENSER[planet]))
             for planet, count in (("Neptune", n_neptune), ("Jupiter", n_dust - n_neptune))]
     dust_ring = Bodies.group("dust-ring-", 0.0, *(np.concatenate(x) for x in zip(*dust_states)))
     # A ring particle as a sphere of the cross-section it stands for
@@ -3119,9 +3130,11 @@ def solar_system_full(rng, scale):
             "ring, and Jupiter's halo, main and gossamer rings), and the small bodies of "
             "solar-system-belts (the main belt with its Kirkwood gaps and the Hildas, Jupiter's "
             "Trojans and the Kuiper belt). A ring particle stands for its share of the area its "
-            "ring covers, so the rings are as bright against their planets as the real ones: "
-            "Saturn's about as bright as its disc, Uranus' thin dark threads, and Jupiter's and "
-            "Neptune's, which are dust, a millionth and a thousandth as bright as their planets. "
+            "ring covers, so Saturn's rings are about as bright as its disc, as the real ones, "
+            "and Uranus' thin dark threads. Jupiter's and Neptune's are dust, a millionth and a "
+            "thousandth as bright as their planets: they are drawn "
+            f"{RING_DENSER['Jupiter']:,} and {RING_DENSER['Neptune']} times as dense as they are, "
+            "so that they show faintly beside them. "
             "In the Sun's light the planets' shadows fall across their rings and moons, and "
             "Saturn's rings' on Saturn. "
             f"The small bodies are together as bright as {SMALL_BODY_LIGHT:,} bodies 200 km "
@@ -3148,9 +3161,9 @@ def solar_system_full(rng, scale):
                     "equator.",
                     "Tab flies: the wheel sets the speed, which slows down enough to fly through "
                     "the rings. The grid (G) is the ecliptic.",
-                    "Uranus' rings are dark threads, and Jupiter's and Neptune's as faint as "
-                    "the real ones: ] brightens the view, Ctrl+Up lifts faint light, and they "
-                    "show best with the planet out of the window.",
+                    "Uranus' rings are dark threads, and Jupiter's and Neptune's faint ones, "
+                    "though far denser than the real dust: ] brightens the view, Ctrl+Up lifts "
+                    "faint light.",
                     f"{key('mainbelt')} and {key('kuiper')} hide the main belt and the Kuiper "
                     "belt (the legend's keys); zoom out for the Kuiper belt at 30-50 AU."],
             styles=PLANET_STYLES | {
@@ -3161,7 +3174,7 @@ def solar_system_full(rng, scale):
                             radius=ring_radius(saturn_covered, n_saturn - n_saturn // 60)),
                     "uranus-ring": style("#aab4b8", albedo=0.05, radius=ring_radius(
                             covered_area(PLANET_RINGS["Uranus"]).sum(), n_uranus)),
-                    "dust-ring": style("#c0aea0", albedo=0.05,
+                    "dust-ring": style("#c0aea0", albedo=0.2,
                             radius=ring_radius(sum(dust.values()), n_dust)),
                     "mainbelt": style(SMALL_BODY_COLORS["mainbelt"], albedo=0.1,
                             radius=small_radius),
