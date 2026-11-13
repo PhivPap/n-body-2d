@@ -55,7 +55,8 @@ std::optional<float> velocity_quantile(const sf::VertexArray& bodies,
 // ages' share of their light, and shown with the phosphor's, the brighter of each. Bodies at
 // their real size (Disc.hpp) are opaque discs of light: the nearest of each pixel hides what is
 // behind it (other discs, bodies, trail segments and world trails, by their depth codes) by as
-// much as it covers the pixel.
+// much as it covers the pixel, and so it hides what is drawn on the window under the light (the
+// grid) and over it (draw_lines(): orbits), lit or not.
 class HdrRenderer {
 public:
     // How a frame is drawn
@@ -99,16 +100,33 @@ public:
     // The rings whose shadows the lit discs take (Disc::Batch::shadows): their covered shares, as
     // Shadow::Scene::ring_texels() gives them
     void set_rings(std::span<const float> covered);
-    // `bodies`: points at window positions, encoded as BodyVertex describes (their depth codes this
-    // frame's view's, at `frame.depth_cue`'s k: Cue.hpp), drawn as light over
-    // `window` (the grid), which it covers as much as it is bright; with trails, the world trails'
-    // `world_segments` too (WorldTrails::segments()); and `discs`, the bodies at their real size
-    // (Disc::append(): with them, every depth code is this frame's)
+    // A frame's light, in the renderer's buffers. `bodies`: points at window positions, encoded
+    // as BodyVertex describes (their depth codes this frame's view's, at `frame.depth_cue`'s k:
+    // Cue.hpp); with trails, the world trails' `world_segments` too (WorldTrails::segments());
+    // and `discs`, the bodies at their real size (Disc::append(): with them, every depth code is
+    // this frame's).
+    void render(const sf::VertexArray& bodies, const Frame& frame,
+            const sf::VertexArray& world_segments, const Disc::Batch& discs);
+    // The nearest disc of each pixel of the frame last rendered, for what is drawn behind the
+    // discs on the window (the grid): its depth's log2, its coverage and its index, as the disc
+    // shader writes them; none if the frame had no discs
+    const sf::Texture* disc_cover() const;
+    // The frame last rendered, as light over `window` (the grid), which it covers as much as it
+    // is bright
+    void present(sf::RenderTarget& window);
+    // Both: a frame's light over `window`
     void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame,
             const sf::VertexArray& world_segments, const Disc::Batch& discs);
     void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame,
             const sf::VertexArray& world_segments);
     void draw(sf::RenderTarget& window, const sf::VertexArray& bodies, const Frame& frame);
+    // Lines over the image, in their vertices' colours, hidden behind the discs of the frame last
+    // rendered by as much as those cover their pixels. Each vertex's texture coordinate x holds
+    // its depth's code, which varies linearly along a line on screen: in perspective d_t over its
+    // depth along the view's axis, in orthographic its depth behind the discs' front plane over
+    // d_t (Cue::Depth's; Orbit::DepthCode writes them). `projection`: the frame's.
+    void draw_lines(sf::RenderTarget& window, const sf::VertexArray& lines,
+            const Projection& projection);
     // Read back, which stalls: the auto white point (bodies/px), and a rectangle of the HDR image
     // the last frame showed, as read_pixels() gives it: the trails (alpha: their age, see the trail
     // shader), or without them the deposits (alpha: the selection's coverage)
@@ -144,6 +162,8 @@ private:
     uint32_t trail_index = 0;                   // the trail buffer last drawn
     uint32_t exposure_index = 0;
     sf::RenderTexture* image = &deposits;       // what the last frame showed
+    sf::Shader* tonemap = nullptr;              // and the tonemap that shows it, see present()
+    bool discs_shown = false;                   // the last frame had discs: nearest_discs is its
     bool trails_shown = false;                  // last frame
     bool trails_cleared = true;                 // the trails start anew
     bool snap_exposure = true;                  // the white point jumps to the measured one
@@ -188,6 +208,7 @@ private:
     sf::Shader bloom_prefilter_shader;
     sf::Shader bloom_down_shader;
     sf::Shader bloom_up_shader;
+    sf::Shader line_shader;  // draw_lines()'s, behind discs
 
     std::array<sf::Shader*, 17> light_shaders();  // the seventeen above
     void upload_discs(const sf::VertexArray& bodies, const Disc::Batch& discs, const Frame& frame);

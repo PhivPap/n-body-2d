@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "Camera/Projection.hpp"
+#include "Render/Cue.hpp"
 #include "SFML/Graphics.hpp"
 
 
@@ -57,14 +58,21 @@ float edge_on_fade(float sine);
 // powers of GRID_SPACING_FACTOR and drawn by how far apart they are on screen, so that wherever
 // the plane is seen they fade in as they spread apart and out as they crowd together: neither
 // zooming nor flying makes them jump. The shader works out each pixel's lines from its position
-// in the plane, anti-aliased, and the GPU clips the plane at the near plane.
+// in the plane, anti-aliased, and the GPU clips the plane at the near plane. Bodies drawn at
+// their real size hide the plane behind them, lit or not: where the nearest disc of a pixel
+// (HdrRenderer::disc_cover()) is nearer than the plane there, by as much as it covers the pixel.
 class Grid {
 public:
-    Grid();  // throws std::runtime_error if its shader doesn't load
-    // Draws the grid onto `target` (the window, under the bodies' light) as `projection` shows it
-    void draw(sf::RenderTarget& target, const Projection& projection);
+    Grid();  // throws std::runtime_error if its shaders don't load
+    // Draws the grid onto `target` (the window, under the bodies' light) as `projection` shows it,
+    // behind the frame's discs, if it has any: the nearest of each pixel (`disc_cover`) and the
+    // depth codes they were drawn with (`depth`)
+    void draw(sf::RenderTarget& target, const Projection& projection,
+            const sf::Texture* disc_cover = nullptr, const Cue::Depth& depth = {});
 
 private:
     sf::Shader shader;
+    sf::Shader occluded_shader;  // behind discs: compiled apart, so that frames without them
+                                 // draw as they did
     sf::VertexArray square;  // GridMath::Extent's, in its radii from its centre
 };

@@ -84,7 +84,8 @@ projections, its camera (turning, panning, and zooming that keeps the point unde
 place, following a planet without drifting and staying exact a hair's breadth from it, flying,
 looking around and gliding to the selection), orbital elements (in 3D, and against the elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
-and their dashes, which stay as many as the screen holds at any zoom, named bodies, labels and the
+and their dashes, which stay as many as the screen holds at any zoom and know their depths, named
+bodies, labels and the
 order markers are drawn in (far to near), the keys' timestep and a scenario's limit to it, and
 the renderer: its colours, tone curve, grid, depth
 and size cues (their codes, and a body's light wherever it is), bodies at
@@ -93,8 +94,9 @@ lines of sight meet it, what it hides, and markers behind it), shadows (the shar
 view behind a sphere against counted lines of sight, the hosts, a ring measured from its
 particles), and the trails it keeps in space
 when the camera moves, whether following or not, and its GPU passes (discs too: their size,
-light, depths, what they hide, their trails and the shadows on them) and the grid as drawn, read
-back from the GPU (`renderer-gl`, skipped without a display).
+light, depths, what they hide, their trails and the shadows on them), the grid as drawn, and
+the grid and lines behind and in front of discs, read back from the GPU (`renderer-gl`, skipped
+without a display).
 The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
 numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
 scenarios.
@@ -239,7 +241,8 @@ then compressed onto the screen with a curve that is linear for faint light and 
 bright light, over 6 stops below the white point at least (a scene of faint light, such as
 planets lit by their star, keeps a camera's range), so a galaxy's dense core shows its structure
 next to its faint tidal tails. Light covers the grid:
-only light fainter than the grid's lines lets them show through.
+only light fainter than the grid's lines lets them show through. A body drawn at its real size
+(below) hides the grid behind it altogether, its night side too.
 
 - **Exposure** is automatic: the white point follows the brightest light on screen (the 99.9th
   percentile of the brightest light in each 8×8 block, trails aside, a body's whole light
@@ -271,8 +274,10 @@ only light fainter than the grid's lines lets them show through.
   such as a disk's particles, count as the reference size.
 - **Real size.** A body with a radius whose disc on screen is wider than its point is drawn at
   its real size: an evenly lit, opaque disc in its colour, the sphere's exact outline (an ellipse
-  off the view's centre), which hides the bodies, discs and trails behind it, while those in front
-  of it show over it. It carries the body's light, spread over its solid angle, so a body turns
+  off the view's centre), which hides what is behind it, lit or not: bodies, discs, trails, the
+  lines of orbits and the grid, while what is in front of it shows over it (a moon's orbit passes
+  in front of its planet on the near side and behind it on the far side). It carries the body's
+  light, spread over its solid angle, so a body turns
   into a disc without a jump in its light, and every surface is as bright a pixel from any
   distance, as a real one is (Phobos as bright as Mars behind it): Saturn's disc is about as
   bright as its rings, and the near side of the rings crosses it while the far side passes behind.
@@ -401,7 +406,8 @@ The 1024 heaviest named bodies are kept.
   it: Pluto's elements are those of the barycentre of Pluto, Charon, Nix and Hydra, as the generator
   builds the system, since Charon makes Pluto itself wobble.
 - The predicted orbit is the conic of those elements, with its periapsis and apoapsis, drawn in 3D
-  as the view shows it: from above, an inclined orbit is foreshortened. Bodies selected together
+  as the view shows it: from above, an inclined orbit is foreshortened, and it passes behind the
+  bodies drawn at their real size and in front of them, as it does in space. Bodies selected together
   have none, since they may be far apart. `A` shows every named body's orbit in light gray (off at
   startup). Dashes keep their places along an orbit, counted from its periapsis, so a followed body
   moves past them, as it does past the grid. Where an orbit is seen squeezed on screen, far beyond

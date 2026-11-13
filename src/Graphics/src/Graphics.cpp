@@ -848,18 +848,19 @@ void Graphics::update_velocity_scale() {
     }
 }
 
-// The reference grid in the x-y plane: the bodies' light covers it
+// The reference grid in the x-y plane, behind the frame's discs: the bodies' light covers it
 void Graphics::draw_grid() {
     if (show_grid) {
-        grid.draw(window, camera.projection());
+        grid.draw(window, disc_projection, renderer.disc_cover(), depth_codes);
     }
 }
 
-// The bodies as light, over the grid, and their trails. Trails freeze while paused. Speed and
-// Doppler write the bodies' velocities into their vertices, read live like their positions, in a
-// loop of their own so that transform_bodies() stays vectorized. The world trails are sampled
-// every frame and drawn up to the last camera change, clipped beyond the reach of a body's light.
-// The bodies at their real size go with their vertices' colours and velocities.
+// The bodies as light and their trails, in the renderer's buffers, which draw_frame() shows over
+// the grid. Trails freeze while paused. Speed and Doppler write the bodies' velocities into their
+// vertices, read live like their positions, in a loop of their own so that transform_bodies()
+// stays vectorized. The world trails are sampled every frame and drawn up to the last camera
+// change, clipped beyond the reach of a body's light. The bodies at their real size go with their
+// vertices' colours and velocities.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
@@ -931,7 +932,15 @@ void Graphics::draw_bodies() {
         }
     }
     frame.disc_white_share = ToneMath::disc_white_share(largest_px);
-    renderer.draw(window, body_vertex_array, frame, world_trails.segments(), disc_batch);
+    renderer.render(body_vertex_array, frame, world_trails.segments(), disc_batch);
+}
+
+// Whether a disc hides a world position: behind its sphere's near surface, or inside it
+bool Graphics::behind_disc(sf::Vector3<double> position) const {
+    const Projection::Vec c = disc_projection.to_camera(position);
+    return std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
+        return Disc::hides(disc, disc_projection, c);
+    });
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
@@ -964,7 +973,8 @@ void Graphics::update_marker_colors() {
 
 // Appends an osculating orbit around its attractor's barycentre to `lines`, dashed, unless it is
 // too small to see at its focus's depth. It is traced in double precision and clipped to the
-// window, so it stays exact at any zoom.
+// window, so it stays exact at any zoom. Its dashes carry their depths as the frame's depth codes
+// measure them, for the discs they pass behind (HdrRenderer::draw_lines()).
 bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
         sf::Color color, sf::VertexArray& lines) {
     using namespace Constants::Graphics;
@@ -975,7 +985,12 @@ bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const Projection& pro
     orbit_segments.clear();
     Orbit::trace(el, orbit.attractor.pos, projection, sf::Vector2f(camera.window_size()),
             orbit_segments, ORBIT_TOLERANCE_PX, ORBIT_CLIP_MARGIN_PX);
-    Orbit::append_dashes(orbit_segments, ORBIT_DASH_PX, ORBIT_GAP_PX, color, lines);
+    const Orbit::DepthCode depth{.perspective = !depth_codes.orthographic,
+            .scale = !depth_codes.active        ? 0.0
+                     : depth_codes.orthographic ? depth_codes.inverse_target
+                                                : 1.0 / depth_codes.inverse_target,
+            .front_m = depth_codes.front_m};
+    Orbit::append_dashes(orbit_segments, ORBIT_DASH_PX, ORBIT_GAP_PX, color, lines, depth);
     return true;
 }
 
@@ -986,7 +1001,7 @@ void Graphics::draw_named_orbits() {
     }
     const std::optional<uint32_t> selected =
             selection_show_orbit && selection_orbit ? selector.selected_body() : std::nullopt;
-    const Projection projection = camera.projection();
+    const Projection& projection = disc_projection;
     named_orbit_lines.clear();
     for (const uint32_t index : named_bodies.indices()) {
         if (index != selected) {
@@ -996,10 +1011,10 @@ void Graphics::draw_named_orbits() {
             }
         }
     }
-    window.draw(named_orbit_lines);
+    renderer.draw_lines(window, named_orbit_lines, projection);
 }
 
-// The selection's orbit, with its apsides
+// The selection's orbit, with its apsides, but those behind a disc
 void Graphics::draw_selection_orbit() {
     using namespace Constants::Graphics;
     if (!selection_show_orbit || !selection_orbit) {
@@ -1007,12 +1022,12 @@ void Graphics::draw_selection_orbit() {
     }
     const Orbit::Elements& el = selection_orbit->elements;
     const Orbit::Vec focus = selection_orbit->attractor.pos;
-    const Projection projection = camera.projection();
+    const Projection& projection = disc_projection;
     orbit_lines.clear();
     if (!append_orbit(*selection_orbit, projection, ORBIT_COLOR, orbit_lines)) {
         return;
     }
-    window.draw(orbit_lines);
+    renderer.draw_lines(window, orbit_lines, projection);
     const sf::Vector2<double> window_size = camera.window_size();
 
     const auto draw_apsis = [&](double nu, const char* name) {
@@ -1020,7 +1035,8 @@ void Graphics::draw_selection_orbit() {
         const Orbit::Vec window_pos = projection.to_window(apsis);
         const sf::Vector2f pos(static_cast<float>(window_pos.x), static_cast<float>(window_pos.y));
         if (projection.in_front(apsis) && window_pos.x >= 0.0 && window_pos.x <= window_size.x
-                && window_pos.y >= 0.0 && window_pos.y <= window_size.y) {
+                && window_pos.y >= 0.0 && window_pos.y <= window_size.y
+                && !behind_disc(apsis)) {
             apsis_marker.setPosition(pos);
             window.draw(apsis_marker);
             const sf::Vector2f label_pos = pos + APSIS_LABEL_OFFSET_PX;
@@ -1205,10 +1221,11 @@ void Graphics::draw_selection_overlay() {
         window.draw(selector);
     }
 
-    // In front of the near plane and on screen
+    // In front of the near plane, of every disc, and on screen
     const Projection projection = camera.projection();
     if (!cached_selection_stats || !selection_show_center_of_mass
-            || !projection.in_front(cached_selection_stats->center_of_mass)) {
+            || !projection.in_front(cached_selection_stats->center_of_mass)
+            || behind_disc(cached_selection_stats->center_of_mass)) {
         return;
     }
     const sf::Vector3<double> CoM_pos =
@@ -1842,8 +1859,9 @@ void Graphics::draw_frame() {
         update_inspector_panel();
         inspector_update_pending = false;
     }
-    draw_grid();
     draw_bodies();
+    draw_grid();
+    renderer.present(window);
     draw_named_orbits();
     draw_selection_orbit();
     draw_named_bodies();

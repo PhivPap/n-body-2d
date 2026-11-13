@@ -172,6 +172,25 @@ struct Segment {
     // The depth at `b` over the depth at `a` in perspective, else 1: the inverse depth, and the
     // length along the orbit over the depth, vary linearly between them on screen
     double depth_ratio = 1.0;
+    // The depths at `a` and `b`, along the view's axis [m]
+    double depth_a_m = 0.0, depth_b_m = 0.0;
+};
+
+// How dashes tell what draws them their depths, for what may hide them: a code in their vertices'
+// texture coordinate x that varies linearly along a line on screen, as fragments interpolate it.
+// In perspective `scale` over the depth, in orthographic the depth behind `front_m` times `scale`.
+// Without a scale, 0.
+struct DepthCode {
+    bool perspective = true;
+    double scale = 0.0;
+    double front_m = 0.0;
+
+    float at(double depth_m) const {
+        if (scale == 0.0) {
+            return 0.f;
+        }
+        return static_cast<float>(perspective ? scale / depth_m : (depth_m - front_m) * scale);
+    }
 };
 
 // The conic of `el` around `focus` as window-pixel segments through `projection`, in order along
@@ -190,7 +209,7 @@ void trace(const Elements& el, Vec focus, const Projection& projection,
 // as it passes the grid's lines. Where the orbit is seen squeezed twice or more on screen, far
 // beyond the camera's target or foreshortened, the pattern is that many times longer, rounded down
 // to a power of two, so that it starts at the same places and a segment has at most two dashes per
-// period of its length on screen.
+// period of its length on screen. Each vertex carries its depth's code (`depth`).
 void append_dashes(std::span<const Segment> segments, float dash_px, float gap_px,
-        sf::Color color, sf::VertexArray& lines);
+        sf::Color color, sf::VertexArray& lines, const DepthCode& depth = {});
 }  // namespace Orbit

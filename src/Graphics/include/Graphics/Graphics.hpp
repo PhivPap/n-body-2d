@@ -296,6 +296,7 @@ private:
     void update_velocity_scale();
     void draw_grid();
     void draw_bodies();
+    bool behind_disc(sf::Vector3<double> position) const;
     void update_marker_colors();
     bool append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
             sf::Color color, sf::VertexArray& lines);

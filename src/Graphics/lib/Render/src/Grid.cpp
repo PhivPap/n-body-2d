@@ -40,7 +40,11 @@ void main() {
             perspective ? camera.z - 2.0 * near_depth : 0.0, w);
 }
 )glsl";
-// A pixel's lines across x and across y, faded where the plane is seen edge-on
+// A pixel's lines across x and across y, faded where the plane is seen edge-on. With DISCS, the
+// plane behind the nearest disc of a pixel is hidden by as much as the disc covers the pixel: its
+// depth there as the discs' are measured (Cue.hpp), in perspective its distance from the eye over
+// d_t, in orthographic its depth behind the discs' front plane over d_t, in front of which
+// nothing is hidden.
 constexpr std::string_view grid_fragment_shader = R"glsl(
 uniform vec2 centre;      // the square's centre from the grid's origin, in units
 uniform float radius;     // the square's radius in units
@@ -48,6 +52,11 @@ uniform bool perspective;
 uniform vec3 eye;         // from the square's centre, in its radii
 uniform float view_sine;  // orthographic: the sine of the view's angle to the plane
 uniform vec4 color;
+#ifdef DISCS
+uniform sampler2D nearest;  // the nearest disc: its depth, coverage and index
+uniform vec3 forward;
+uniform vec2 depth_scale;   // the square's radius, and the discs' front plane's depth, over d_t
+#endif
 in vec2 plane;
 
 // GridMath::lines(). With u the level whose lines would be MIN_SPACING_PX apart here, level k's
@@ -85,13 +94,25 @@ void main() {
         discard;
     }
     float lit = max(lines(p.x, per_px.x), lines(p.y, per_px.y));
-    gl_FragColor = vec4(color.rgb, color.a * lit * fade);
+    float alpha = color.a * lit * fade;
+#ifdef DISCS
+    vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
+    if (front.g > 0.0) {
+        vec3 offset = vec3(plane, 0.0) - eye;
+        float ratio = perspective ? length(offset) * depth_scale.x
+                                  : dot(offset, forward) * depth_scale.x - depth_scale.y;
+        if (ratio > 0.0 && 2.0 * log2(ratio) > front.r) {
+            alpha *= 1.0 - front.g;
+        }
+    }
+#endif
+    gl_FragColor = vec4(color.rgb, alpha);
 }
 )glsl";
 
 // A shader's source: GLSL 1.50 with the compatibility profile's built-ins, which SFML's drawing
-// feeds, the constants it shares with Constants.hpp, then `body`
-std::string shader_source(std::string_view body) {
+// feeds, the constants it shares with Constants.hpp, `defines`, then `body`
+std::string shader_source(std::string_view body, std::string_view defines = "") {
     using namespace Constants::Graphics;
     return fmt::format("#version 150 compatibility\n"
                        "#define FACTOR {:.6f}\n"
@@ -107,7 +128,7 @@ std::string shader_source(std::string_view body) {
                    std::log2(GRID_FULL_SPACING_PX / GRID_MIN_SPACING_PX), GRID_LEVELS,
                    LEVEL_SPAN, (GRID_FULL_WIDTH_PX - 1.f) / 2.f, GRID_EDGE_ON_SINES.first,
                    GRID_EDGE_ON_SINES.second)
-           + std::string(body);
+           + std::string(defines) + std::string(body);
 }
 
 // GLSL's smoothstep()
@@ -222,19 +243,25 @@ float GridMath::edge_on_fade(float sine) {
 
 Grid::Grid() : square(sf::PrimitiveType::TriangleStrip, 4) {
     if (!shader.loadFromMemory(shader_source(grid_vertex_shader),
-                shader_source(grid_fragment_shader))) {
-        throw std::runtime_error("Failed to load the grid's shader");
+                shader_source(grid_fragment_shader))
+            || !occluded_shader.loadFromMemory(shader_source(grid_vertex_shader),
+                    shader_source(grid_fragment_shader, "#define DISCS\n"))) {
+        throw std::runtime_error("Failed to load the grid's shaders");
     }
     square[0].position = {-1.f, -1.f};
     square[1].position = {1.f, -1.f};
     square[2].position = {-1.f, 1.f};
     square[3].position = {1.f, 1.f};
-    shader.setUniform("color", sf::Glsl::Vec4(Constants::Graphics::GRID_COLOR));
+    for (sf::Shader* each : {&shader, &occluded_shader}) {
+        each->setUniform("color", sf::Glsl::Vec4(Constants::Graphics::GRID_COLOR));
+    }
 }
 
-void Grid::draw(sf::RenderTarget& target, const Projection& projection) {
+void Grid::draw(sf::RenderTarget& target, const Projection& projection,
+        const sf::Texture* disc_cover, const Cue::Depth& depth) {
     using namespace Constants::Graphics;
     using Vec = Projection::Vec;
+    sf::Shader& shader = disc_cover ? occluded_shader : this->shader;
     const sf::Vector2f size(target.getSize());
     const std::optional<GridMath::Extent> extent =
             GridMath::extent(projection, sf::Vector2<double>(size));
@@ -264,6 +291,12 @@ void Grid::draw(sf::RenderTarget& target, const Projection& projection) {
     shader.setUniform("target_size", sf::Glsl::Vec2(size));
     shader.setUniform("near_depth", static_cast<float>(projection.near_m / radius_m));
     shader.setUniform("view_sine", static_cast<float>(std::abs(projection.forward.z)));
+    if (disc_cover) {
+        shader.setUniform("nearest", *disc_cover);
+        shader.setUniform("depth_scale",
+                sf::Glsl::Vec2(static_cast<float>(radius_m * depth.inverse_target),
+                        static_cast<float>(depth.front_m * depth.inverse_target)));
+    }
     sf::RenderStates states(sf::BlendAlpha);
     states.shader = &shader;
     target.draw(square, states);

@@ -1094,6 +1094,46 @@ void main() {
 }
 )glsl";
 
+// A line drawn over the image (draw_lines()), in its vertices' colours: behind the nearest disc at
+// a pixel, it is hidden by as much as the disc covers the pixel. Its depth there, from the code
+// its ends carry, which varies linearly along it on screen: in perspective d_t over the depth
+// along the view's axis, which the pixel's line of sight makes a distance from the eye, as the
+// discs' depths are; in orthographic the depth behind the discs' front plane over d_t, in front of
+// which nothing is hidden.
+constexpr std::string_view line_vertex_shader = R"glsl(
+out vec4 line_color;
+out float line_depth;
+out vec2 window_px;   // the pixel's centre, y down
+
+void main() {
+    gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
+    line_color = gl_Color;
+    line_depth = gl_MultiTexCoord0.x;
+    window_px = gl_Vertex.xy;
+}
+)glsl";
+constexpr std::string_view line_fragment_shader = R"glsl(
+uniform sampler2D nearest;  // the nearest disc: its depth, coverage and index
+uniform vec4 view;          // where the view's axis meets the window, the focal length, and 1 in
+                            // orthographic
+in vec4 line_color;
+in float line_depth;
+in vec2 window_px;
+
+void main() {
+    vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
+    float alpha = line_color.a;
+    if (front.g > 0.0) {
+        float ratio = view.w > 0.0 ? line_depth
+                                   : length(vec3((window_px - view.xy) / view.z, 1.0)) / line_depth;
+        if (ratio > 0.0 && 2.0 * log2(ratio) > front.r) {
+            alpha *= 1.0 - front.g;
+        }
+    }
+    gl_FragColor = vec4(line_color.rgb, alpha);
+}
+)glsl";
+
 // The tone curve's asinh and its inverse's sinh, which every shader gets. GLSL's lose everything
 // to cancellation at small arguments (NVIDIA's asinh is 0 below about 1e-7): a white point that
 // far below the curve's softening, as a disc's surface near the eye has, made the curve 0 / 0,
@@ -1376,7 +1416,9 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
             || !bloom_down_shader.loadFromMemory(shader_source(bloom_down_fragment_shader),
                     sf::Shader::Type::Fragment)
             || !bloom_up_shader.loadFromMemory(shader_source(bloom_up_fragment_shader),
-                    sf::Shader::Type::Fragment)) {
+                    sf::Shader::Type::Fragment)
+            || !line_shader.loadFromMemory(shader_source(line_vertex_shader),
+                    shader_source(line_fragment_shader))) {
         throw std::runtime_error("Failed to load the renderer's shaders");
     }
     resize_float_target(histogram, {EXPOSURE_HISTOGRAM_BINS, 1});
@@ -1426,7 +1468,7 @@ HdrRenderer::HdrRenderer(sf::Vector2u size) {
     for (sf::Shader* shader : {&disc_shader, &velocity_disc_shader}) {
         shader->setUniform("rings", ring_data);
     }
-    for (sf::Shader* shader : {&reduce_shaders[2], &reduce_shaders[3]}) {
+    for (sf::Shader* shader : {&reduce_shaders[2], &reduce_shaders[3], &line_shader}) {
         shader->setUniform("nearest", nearest_discs.getTexture());
     }
     for (size_t k = 0; k < histogram_shaders.size(); k++) {
@@ -1493,6 +1535,7 @@ void HdrRenderer::resize(sf::Vector2u size) {
     }
     reset_trails();
     snap_exposure = true;
+    discs_shown = false;  // nearest_discs is of the old size until discs are drawn again
 }
 
 void HdrRenderer::reset_trails() {
@@ -1509,8 +1552,8 @@ void HdrRenderer::set_groups(std::span<const RenderGroup> groups) {
     }
 }
 
-void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
-        const Frame& frame, const sf::VertexArray& world_segments, const Disc::Batch& discs) {
+void HdrRenderer::render(const sf::VertexArray& bodies, const Frame& frame,
+        const sf::VertexArray& world_segments, const Disc::Batch& discs) {
     using ColorMode = Config::Graphics::ColorMode;
     using namespace Constants::Graphics;
     const float ev_scale = static_cast<float>(std::exp2(frame.exposure_ev));
@@ -1608,19 +1651,56 @@ void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
     }
     // The tonemap with world trails only while they show, with discs while they do: the others
     // are as they were without them
-    sf::Shader& tonemap = tonemap_shaders[(world ? 1 : 0) + (occluded ? 2 : 0)];
-    tonemap.setUniform("tone", ToneMath::softening(frame.stretch, frame.exposure_gain));
-    tonemap.setUniform("trails", image != &deposits);
-    tonemap.setUniform("fade_time", static_cast<float>(frame.trails_fade_s));
-    tonemap.setUniform("bloom", frame.bloom);
-    tonemap.setUniform("exposure", exposure[exposure_index].getTexture());
-    tonemap.setUniform("locked_white", locked_white);
-    tonemap.setUniform("ev_scale", ev_scale);
-    tonemap.setUniform("density", frame.color_mode == ColorMode::DENSITY);
-    tonemap.setUniform("frame", static_cast<float>(frame_count++ % 1024));
+    tonemap = &tonemap_shaders[(world ? 1 : 0) + (occluded ? 2 : 0)];
+    tonemap->setUniform("tone", ToneMath::softening(frame.stretch, frame.exposure_gain));
+    tonemap->setUniform("trails", image != &deposits);
+    tonemap->setUniform("fade_time", static_cast<float>(frame.trails_fade_s));
+    tonemap->setUniform("bloom", frame.bloom);
+    tonemap->setUniform("exposure", exposure[exposure_index].getTexture());
+    tonemap->setUniform("locked_white", locked_white);
+    tonemap->setUniform("ev_scale", ev_scale);
+    tonemap->setUniform("density", frame.color_mode == ColorMode::DENSITY);
+    tonemap->setUniform("frame", static_cast<float>(frame_count++ % 1024));
+    discs_shown = occluded;
+}
+
+const sf::Texture* HdrRenderer::disc_cover() const {
+    return discs_shown ? &nearest_discs.getTexture() : nullptr;
+}
+
+void HdrRenderer::present(sf::RenderTarget& window) {
+    if (!tonemap) {
+        return;  // no frame rendered yet
+    }
     sf::RenderStates tonemap_states(over);
-    tonemap_states.shader = &tonemap;
+    tonemap_states.shader = tonemap;
     window.draw(sf::Sprite(image->getTexture()), tonemap_states);
+}
+
+void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,
+        const Frame& frame, const sf::VertexArray& world_segments, const Disc::Batch& discs) {
+    render(bodies, frame, world_segments, discs);
+    present(window);
+}
+
+// Without discs in the frame, plain lines: nothing hides them
+void HdrRenderer::draw_lines(sf::RenderTarget& window, const sf::VertexArray& lines,
+        const Projection& projection) {
+    if (lines.getVertexCount() == 0) {
+        return;
+    }
+    if (!discs_shown) {
+        window.draw(lines);
+        return;
+    }
+    line_shader.setUniform("view",
+            sf::Glsl::Vec4(static_cast<float>(projection.axis_px.x),
+                    static_cast<float>(projection.axis_px.y),
+                    static_cast<float>(projection.scale),
+                    projection.kind == Projection::Kind::ORTHOGRAPHIC ? 1.f : 0.f));
+    sf::RenderStates states;
+    states.shader = &line_shader;
+    window.draw(lines, states);
 }
 
 void HdrRenderer::draw(sf::RenderTarget& window, const sf::VertexArray& bodies,

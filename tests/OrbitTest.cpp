@@ -1117,6 +1117,38 @@ void test_dashes() {
     // A segment along no length of the orbit, or of none on screen, draws nothing
     CHECK(dashes({{{5.f, 5.f}, {6.f, 5.f}, 3.0, 3.0}}).empty());
     CHECK(dashes({{{5.f, 5.f}, {5.f, 5.f}, 3.0, 9.0}}).empty());
+
+    // The dashes' ends carry their depths' codes, which vary linearly on screen between the
+    // segment's ends': in perspective a scale over the depth, from 2 m to 2.5 m deep; in
+    // orthographic the depth behind a plane times a scale; without a scale, 0
+    const auto codes = [](const Orbit::DepthCode& depth) {
+        const std::vector<Orbit::Segment> deepening = {
+                {{0.f, 0.f}, {20.f, 0.f}, 0.0, 28.0, 1.25, 2.0, 2.5}};
+        sf::VertexArray lines(sf::PrimitiveType::Lines);
+        Orbit::append_dashes(deepening, 8.f, 6.f, sf::Color::Red, lines, depth);
+        std::vector<std::pair<float, float>> codes;  // where on screen, the code
+        for (size_t i = 0; i < lines.getVertexCount(); i++) {
+            CHECK(lines[i].texCoords.y == 0.f);
+            codes.emplace_back(lines[i].position.x / 20.f, lines[i].texCoords.x);
+        }
+        return codes;
+    };
+    const auto perspective = codes({.perspective = true, .scale = 10.0});
+    CHECK(perspective.size() == 4);
+    for (const auto& [on_screen, code] : perspective) {
+        CHECK_NEAR(code, 5.0 + (4.0 - 5.0) * on_screen, 1e-5);
+    }
+    // The first dash's end, 8 of 28 px along the orbit: (2 + 0.5 * 8 / 28) m deep
+    CHECK(perspective.size() == 4 && std::abs(perspective[1].second - 10.0 / (2.0 + 4.0 / 28.0))
+                                             < 1e-5);
+    const auto orthographic = codes({.perspective = false, .scale = 0.5, .front_m = 1.0});
+    CHECK(orthographic.size() == 4);
+    for (const auto& [on_screen, code] : orthographic) {
+        CHECK_NEAR(code, 0.5 + (0.75 - 0.5) * on_screen, 1e-5);
+    }
+    for (const auto& [on_screen, code] : codes({})) {
+        CHECK(code == 0.f);
+    }
 }
 
 // Chasing a body along its orbit from 100 km behind it, the orbit is billions of the target's
@@ -1234,11 +1266,14 @@ struct TraceErrors {
     double middle_px = 0.0;    // the farthest midpoint on screen from the orbit's point there
     double coverage_px = 0.0;  // the farthest visible point of the orbit from the segments
     size_t covered = 0;        // visible points looked at
+    double depth = 0.0;        // the largest relative error of the depths: an end's, and halfway
+                               // on screen
 };
 
 // The orbit's visible points are `samples` points between true anomalies nu0 and nu1, in front of
 // the near plane and in the window shrunk by a pixel. A segment's midpoint on screen is as far
-// along the orbit as its depth ratio says: f = 1 / (1 + r).
+// along the orbit as its depth ratio says: f = 1 / (1 + r), and as deep as its ends' depths say:
+// in perspective the inverse depth varies linearly on screen, in orthographic the depth.
 TraceErrors trace_errors(const Orbit::Elements& el, Vec focus, const Projection& projection,
         const std::vector<Orbit::Segment>& segments, double nu0, double nu1, int samples) {
     TraceErrors errors;
@@ -1259,6 +1294,19 @@ TraceErrors trace_errors(const Orbit::Elements& el, Vec focus, const Projection&
         const Point middle = 0.5 * (Point(segment.a) + Point(segment.b));
         errors.middle_px = std::max(errors.middle_px,
                 (window_at_length(el, focus, projection, middle_arc_px) - middle).length());
+        const auto depth_at = [&](double arc_px) {
+            const double length = arc_px / projection.reference_scale;
+            return projection.to_camera(focus + el.position_at(anomaly_at_length(el, length))).z;
+        };
+        const double za = segment.depth_a_m, zb = segment.depth_b_m;
+        const double halfway = projection.kind == Projection::Kind::PERSPECTIVE
+                                       ? 2.0 / (1.0 / za + 1.0 / zb)
+                                       : 0.5 * (za + zb);
+        for (const auto& [depth, arc_px] : {std::pair(za, segment.arc_a_px),
+                     std::pair(zb, segment.arc_b_px), std::pair(halfway, middle_arc_px)}) {
+            const double expected = depth_at(arc_px);
+            errors.depth = std::max(errors.depth, std::abs(depth - expected) / std::abs(expected));
+        }
     }
     for (int k = 0; k <= samples; k++) {
         const Vec world = focus + el.position_at(nu0 + (nu1 - nu0) * k / samples);
@@ -1285,6 +1333,7 @@ void check_errors(const TraceErrors& errors, size_t min_covered) {
     CHECK(errors.arc_px <= ERROR_PX && errors.middle_px <= ERROR_PX);
     CHECK(errors.coverage_px <= ERROR_PX);
     CHECK(errors.covered >= min_covered);
+    CHECK(errors.depth <= 5e-3);  // chords' depths, where the orbit passes close to the eye
     if (!(errors.arc_px <= ERROR_PX && errors.middle_px <= ERROR_PX
                 && errors.coverage_px <= ERROR_PX)) {
         fmt::println("  ends {} px, midpoints {} px, coverage {} px", errors.arc_px,

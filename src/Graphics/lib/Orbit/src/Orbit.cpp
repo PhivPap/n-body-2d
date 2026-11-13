@@ -371,9 +371,13 @@ private:
                 const double f = perspective ? t / b.z / inverse_depth(t) : t;
                 return arc_px + length_px * (s0 + (s1 - s0) * f);
             };
+            const auto depth_at = [&](double t) {
+                return perspective ? 1.0 / inverse_depth(t) : a.z + t * (b.z - a.z);
+            };
             const auto [t0, t1] = *clipped;
             out.push_back({sf::Vector2f(wa + t0 * (wb - wa)), sf::Vector2f(wa + t1 * (wb - wa)),
-                    arc_at(t0), arc_at(t1), inverse_depth(t0) / inverse_depth(t1)});
+                    arc_at(t0), arc_at(t1), inverse_depth(t0) / inverse_depth(t1), depth_at(t0),
+                    depth_at(t1)});
         }
     }
 
@@ -791,7 +795,7 @@ void trace(const Elements& el, Vec focus, const Projection& projection,
 }
 
 void append_dashes(std::span<const Segment> segments, float dash_px, float gap_px,
-        sf::Color color, sf::VertexArray& lines) {
+        sf::Color color, sf::VertexArray& lines, const DepthCode& depth) {
     if (!(dash_px > 0.f && gap_px > 0.f)) {
         return;
     }
@@ -817,13 +821,17 @@ void append_dashes(std::span<const Segment> segments, float dash_px, float gap_p
         // Dashes still start at multiples of the period, and so stay at their places on the orbit.
         const double level = squeeze >= 2.0 ? std::ldexp(1.0, std::ilogb(squeeze)) : 1.0;
         const double period = level * base_period, dash = level * dash_px;
-        const auto point = [&](double t) {
+        // The depth's code varies linearly on screen, from one end of the segment to the other
+        const float code_a = depth.at(segment.depth_a_m), code_b = depth.at(segment.depth_b_m);
+        const auto vertex = [&](double t) {
             const double f = t / length;
-            return segment.a + direction * static_cast<float>(f * r / (1.0 - f + f * r));
+            const auto on_screen = static_cast<float>(f * r / (1.0 - f + f * r));
+            return sf::Vertex{segment.a + direction * on_screen, color,
+                    {code_a + (code_b - code_a) * on_screen, 0.f}};
         };
         const auto append = [&](double t0, double t1) {
-            lines.append({point(t0), color});
-            lines.append({point(t1), color});
+            lines.append(vertex(t0));
+            lines.append(vertex(t1));
         };
         // Where the segment starts in the pattern: dashes begin at multiples of the period
         double phase = std::fmod(segment.arc_a_px, period);
