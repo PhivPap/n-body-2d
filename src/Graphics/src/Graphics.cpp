@@ -423,23 +423,28 @@ sf::RenderWindow& Graphics::get_window() {
 }
 
 // While the view is grabbed, the cursor's motion since the last frame turns the camera, pans it or
-// looks around
+// looks around: taken in gradually (Drag), so that the view moves smoothly, and comes to rest
+// shortly after the release
 void Graphics::drag_view() {
     if (opt_view_grabbed_pos) {
         const sf::Vector2i new_cursor_pos = sf::Mouse::getPosition(window);
-        const sf::Vector2<double> drag(new_cursor_pos - *opt_view_grabbed_pos);
-        if (view_drag == ViewDrag::TURN) {
-            camera.orbit(drag);
-        }
-        else if (view_drag == ViewDrag::PAN) {
-            camera.pan(drag);
-        }
-        else {
-            camera.look(drag);
-        }
+        drag.add(sf::Vector2<double>(new_cursor_pos - *opt_view_grabbed_pos));
         opt_view_grabbed_pos = new_cursor_pos;
-        reset_trails();
     }
+    const sf::Vector2<double> step = drag.take(frame_time_s);
+    if (step == sf::Vector2<double>()) {
+        return;
+    }
+    if (view_drag == ViewDrag::TURN) {
+        camera.orbit(step);
+    }
+    else if (view_drag == ViewDrag::PAN) {
+        camera.pan(step);
+    }
+    else {
+        camera.look(step);
+    }
+    reset_trails();
 }
 
 // In flight, the camera moves by the frame's flight: like any other move, it stops a go-to
@@ -1475,6 +1480,9 @@ void Graphics::zoom_view(double delta, sf::Vector2i position) {
 void Graphics::grab_view(ViewDrag kind) {
     cancel_select();
     go_to.reset();
+    if (kind != view_drag) {
+        drag.clear();  // what is left of the last one would go on as this kind
+    }
     if (kind == ViewDrag::LOOK) {
         stop_tracking("looking around");
     }
@@ -1518,6 +1526,7 @@ void Graphics::toggle_projection() {
 // The config's view, which follows and tracks nothing
 void Graphics::reset_view() {
     go_to.reset();
+    drag.clear();
     const bool was_followed = followed.has_value();
     followed.reset();
     tracked.reset();
@@ -1849,9 +1858,10 @@ void Graphics::show_all_groups() {
 
 // A go-to takes the camera to the selection for good: if it follows other bodies, it follows the
 // selection from now on, and if it tracks other bodies, it stops, since the selection is what it
-// is to look at. A flight's coasting would stop it at once.
+// is to look at. What is left of a drag, or a flight's coasting, would stop it at once.
 void Graphics::go_to_selection(double distance_m) {
     go_to.emplace(camera, cached_selection_stats->center_of_mass, distance_m);
+    drag.clear();
     flight.stop();
     if (followed && !is_selection(followed)) {
         followed = selected_anchor();
@@ -1894,6 +1904,7 @@ void Graphics::frame_selection() {
 void Graphics::toggle_flight() {
     flying = !flying;
     flight.stop();  // no coasting from an earlier flight
+    drag.clear();   // nor what is left of a drag, which would turn the other way round
     commands_panel.set_flight(flying);
     update_camera_panel();
     action_log.log(fmt::format("Flight mode: {}", flying ? "Enabled" : "Disabled"));

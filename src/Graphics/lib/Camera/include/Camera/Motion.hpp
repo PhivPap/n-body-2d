@@ -75,3 +75,18 @@ private:
     double start_distance_m;
     double elapsed_s = 0.0;
 };
+
+// A drag of the view taken in gradually: each frame it gives out the share
+// 1 - e^(-dt / DRAG_EASE_TIME) of the cursor's motion it still holds, the same in all whatever
+// the frames' times, so that the jitter of a hand's small movements doesn't show in the view, and
+// what is left under DRAG_REST_PX at once
+class Drag {
+public:
+    void add(sf::Vector2<double> motion_px);  // the cursor's, since the last frame
+    // What the view takes of it `dt_s` seconds after the last frame
+    sf::Vector2<double> take(double dt_s);
+    void clear();
+
+private:
+    sf::Vector2<double> held_px{};
+};

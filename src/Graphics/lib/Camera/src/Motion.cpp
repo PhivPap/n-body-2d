@@ -126,3 +126,23 @@ void Track::advance(Camera& camera, Vec point, double dt_s, bool to_point) {
             : t < 1.0 ? start_distance_m * std::pow(length_m / start_distance_m, s)
                       : length_m);
 }
+
+void Drag::add(sf::Vector2<double> motion_px) {
+    held_px += motion_px;
+}
+
+sf::Vector2<double> Drag::take(double dt_s) {
+    using namespace Constants::Graphics;
+    const double tau = std::chrono::duration<double>(DRAG_EASE_TIME).count();
+    sf::Vector2<double> taken = (1.0 - std::exp(-dt_s / tau)) * held_px;
+    held_px -= taken;
+    if (held_px.lengthSquared() < DRAG_REST_PX * DRAG_REST_PX) {
+        taken += held_px;
+        held_px = {};
+    }
+    return taken;
+}
+
+void Drag::clear() {
+    held_px = {};
+}

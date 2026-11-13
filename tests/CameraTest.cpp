@@ -1003,6 +1003,62 @@ void test_track() {
     CHECK(centred.view().distance_m == 1e8 && centred.view().target == Vec());
 }
 
+// A drag taken in gradually: each frame the share 1 - e^(-dt / DRAG_EASE_TIME) of what is left,
+// all of it in the end, the same whatever the frames' times; motion added on the way is taken
+// in too; what is left under DRAG_REST_PX goes at once; cleared, nothing more comes
+void test_drag() {
+    using namespace Constants::Graphics;
+    const double tau = std::chrono::duration<double>(DRAG_EASE_TIME).count();
+    using Px = sf::Vector2<double>;
+    Drag drag;
+    CHECK(drag.take(0.01) == Px());
+    drag.add({100.0, -40.0});
+    const Px first = drag.take(0.01);
+    CHECK_VEC(Vec(first.x, first.y, 0.0),
+            (1.0 - std::exp(-0.01 / tau)) * Vec(100.0, -40.0, 0.0), 1e-12);
+    Px total = first;
+    for (int frame = 0; frame < 50; frame++) {
+        total += drag.take(0.01);
+    }
+    CHECK_NEAR(total.x, 100.0, 1e-12);
+    CHECK_NEAR(total.y, -40.0, 1e-12);
+    CHECK(drag.take(0.01) == Px());
+    // Frame rates: what has been taken in after 40 ms
+    std::vector<double> taken;
+    for (const int frames : {2, 40}) {
+        Drag paced;
+        paced.add({100.0, 0.0});
+        double sum = 0.0;
+        for (int frame = 0; frame < frames; frame++) {
+            sum += paced.take(0.04 / frames).x;
+        }
+        taken.push_back(sum);
+    }
+    CHECK_NEAR(taken[0], taken[1], 1e-12);
+    CHECK_NEAR(taken[0], 100.0 * (1.0 - std::exp(-0.04 / tau)), 1e-12);
+    // A cursor moving on: every pixel of it is taken in, a little late
+    Drag moving;
+    double given = 0.0, got = 0.0;
+    for (int frame = 0; frame < 100; frame++) {
+        moving.add({3.0, 0.0});
+        given += 3.0;
+        got += moving.take(0.005).x;
+    }
+    CHECK(got < given && got > given - 3.0 * tau / 0.005 - 3.0);
+    for (int frame = 0; frame < 100; frame++) {
+        got += moving.take(0.005).x;
+    }
+    CHECK_NEAR(got, given, 1e-10);
+    // Under the rest: at once; no time: nothing; cleared: nothing
+    Drag small;
+    small.add({0.5 * DRAG_REST_PX, 0.0});
+    CHECK(small.take(1e-6).x == 0.5 * DRAG_REST_PX);
+    small.add({50.0, 50.0});
+    CHECK(small.take(0.0) == Px());
+    small.clear();
+    CHECK(small.take(0.01) == Px());
+}
+
 // Going to a point that moves meanwhile: eased from where the target was relative to it onto it,
 // the distance by equal factors, at rest at both ends, and there exactly after GO_TO_TIME
 void test_go_to() {
@@ -1183,6 +1239,7 @@ int main() {
     test_aim();
     test_flight_roll();
     test_track();
+    test_drag();
     test_go_to();
     return Check::result();
 }

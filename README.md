@@ -84,8 +84,8 @@ and the Earth's pole precesses under the Sun's and the Moon's pulls on its bulge
 the orbits' and the spins' angular momenta adding up to the same. They also check the viewer's
 projections, its camera (turning, panning, and zooming that keeps the point under the cursor in
 place, following a planet without drifting and staying exact a hair's breadth from it, flying,
-looking around, rolling, gliding to the selection and turning onto a tracked body from an eye
-that stays), orbital elements (in 3D, and against the
+looking around, rolling, gliding to the selection, turning onto a tracked body from an eye that
+stays, and drags smoothed alike at any frame rate), orbital elements (in 3D, and against the
 elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
 and their dashes, which stay as many as the screen holds at any zoom and know their depths, named
@@ -233,6 +233,10 @@ along the camera's own axes, so it goes where the camera looks. Rolling turns th
 its line of sight, a radian a second: `R` tilts it to the left, so the picture turns clockwise.
 The roll stays when you leave flight, and drags then turn and pan along the tilted window; the
 top view (`U`) and the reset (`Backspace`) level it again.
+
+**Dragging is smoothed.** A drag that turns, pans or looks around is taken in over a few
+hundredths of a second rather than at once, so that the small jumps of a hand on a mouse don't
+show in the view, which comes to rest just after the button is released.
 
 **Going to the selection.** `C` glides the view onto the selection's centre of mass over half a
 second, following it if it moves meanwhile; `Z` also zooms so that the selection's
