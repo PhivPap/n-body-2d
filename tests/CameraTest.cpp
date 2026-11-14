@@ -869,18 +869,21 @@ void test_flight_roll() {
     CHECK(camera.view().target == start.view().target);
     CHECK(camera.view().yaw_rad == start.view().yaw_rad);
     CHECK(camera.view().pitch_rad == start.view().pitch_rad);
-    // The other way, and both at once: at rest once eased
+    // The other way
     flight.set_key(Key::ROLL_LEFT, false);
     flight.set_key(Key::ROLL_RIGHT, true);
     fly(camera, flight, 2.0, 100.0);
     from = camera.view().roll_rad;
     fly(camera, flight, 0.5, 100.0);
     CHECK_NEAR(rolled(camera, from), -0.5 * FLIGHT_ROLL_RATE, 1e-6);
+    // Both at once level the camera, from the rate it rolls at: exactly level in the end, where
+    // it stays
+    CHECK(std::abs(camera.view().roll_rad) > 0.1);
     flight.set_key(Key::ROLL_LEFT, true);
-    fly(camera, flight, 2.0, 100.0);
-    from = camera.view().roll_rad;
-    fly(camera, flight, 0.5, 100.0);
-    CHECK_NEAR(rolled(camera, from), 0.0, 1e-6);
+    fly(camera, flight, 4.0, 100.0);
+    CHECK(camera.view().roll_rad == 0.0);
+    CHECK(!flight.advance(camera, 0.01));
+    CHECK(camera.view().target == start.view().target);
     // Released, it eases out by its rate times the time constant, then stops
     flight.set_key(Key::ROLL_LEFT, false);
     fly(camera, flight, 2.0, 100.0);
@@ -912,6 +915,28 @@ void test_flight_roll() {
     CHECK_NEAR(rolls[0], rolls[1], 1e-12);
     CHECK_VEC(ends[0], ends[1], 1e-9 * 2e9);
     CHECK(rolls[0] > 0.3);
+    // Levelling from rest is a critically damped spring's way to 0, never past it, alike at 50
+    // and 500 frames a second
+    for (const double roll : {0.8, -2.5}) {
+        std::vector<double> levelled;
+        for (const double fps : {50.0, 500.0}) {
+            Camera tilted = start;
+            tilted.roll(roll);
+            Flight keys;
+            keys.set_key(Key::ROLL_LEFT, true);
+            keys.set_key(Key::ROLL_RIGHT, true);
+            const auto frames = static_cast<int>(std::lround(0.4 * fps));
+            for (int frame = 0; frame < frames; frame++) {
+                CHECK(keys.advance(tilted, 1.0 / fps));
+                CHECK(tilted.view().roll_rad * roll > 0.0);
+            }
+            levelled.push_back(tilted.view().roll_rad);
+        }
+        CHECK_NEAR(levelled[0],
+                roll * (1.0 + FLIGHT_LEVEL_RATE * 0.4) * std::exp(-FLIGHT_LEVEL_RATE * 0.4),
+                1e-12);
+        CHECK_NEAR(levelled[0], levelled[1], 1e-12);
+    }
 }
 
 // Tracking a point that moves, from an eye that stays: the view turns about the eye from where

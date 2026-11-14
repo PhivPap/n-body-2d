@@ -16,7 +16,9 @@
 // changes it without moving the eye). The velocity is kept along the camera's axes, so that it
 // turns with the view, and eases towards the keys' exponentially, with the time constant
 // FLIGHT_EASE_TIME, integrated exactly over each frame. The roll keys turn the camera about its
-// view's axis at FLIGHT_ROLL_RATE, eased alike, whatever the fast key.
+// view's axis at FLIGHT_ROLL_RATE, eased alike, whatever the fast key; both held, they level it:
+// its roll falls to 0 as a critically damped spring's (FLIGHT_LEVEL_RATE), from the rate it is
+// rolling at, and is exactly 0 once at rest.
 class Flight {
 public:
     enum class Key : uint8_t {
@@ -31,7 +33,7 @@ public:
     void stop();
     // Moves and rolls `camera` by the flight of the `dt_s` seconds since the last frame; whether
     // it did. Once every key is released, it stops below FLIGHT_STOP_FRACTION of its speed, and
-    // of its roll rate.
+    // of its roll rate (levelling, once its roll is as near to 0 too).
     bool advance(Camera& camera, double dt_s);
     // What held keys move the camera at, in its distances a second: with the fast key, if held
     double speed() const;

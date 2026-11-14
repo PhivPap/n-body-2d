@@ -57,7 +57,9 @@ double Flight::speed() const {
 }
 
 // With the keys' velocity w and the time constant tau, v(t) = w + (v0 - w) e^(-t / tau), which
-// moves the camera by w dt + (v0 - w) tau (1 - e^(-dt / tau)) in dt; the roll's rate likewise
+// moves the camera by w dt + (v0 - w) tau (1 - e^(-dt / tau)) in dt; the roll's rate likewise.
+// Levelling, the roll x and its rate v are a critically damped spring's of the rate k:
+// x(t) = (x0 + (v0 + k x0) t) e^(-k t), v(t) = (v0 - k (v0 + k x0) t) e^(-k t).
 bool Flight::advance(Camera& camera, double dt_s) {
     using namespace Constants::Graphics;
     const auto axis = [this](Key plus, Key minus) {
@@ -67,21 +69,40 @@ bool Flight::advance(Camera& camera, double dt_s) {
                        * Vec(axis(Key::RIGHT, Key::LEFT), axis(Key::DOWN, Key::UP),
                                axis(Key::FORWARD, Key::BACK));
     const double wanted_roll = FLIGHT_ROLL_RATE * axis(Key::ROLL_LEFT, Key::ROLL_RIGHT);
-    if (wanted == Vec() && velocity == Vec() && wanted_roll == 0.0 && roll_rate == 0.0) {
+    const double roll = camera.view().roll_rad;
+    const bool levelling = is_held(Key::ROLL_LEFT) && is_held(Key::ROLL_RIGHT) && roll != 0.0;
+    if (wanted == Vec() && velocity == Vec() && wanted_roll == 0.0 && roll_rate == 0.0
+            && !levelling) {
         return false;
     }
     const double tau = std::chrono::duration<double>(FLIGHT_EASE_TIME).count();
     const double decay = std::exp(-dt_s / tau);
     const Vec moved = dt_s * wanted + tau * (1.0 - decay) * (velocity - wanted);
-    const double rolled = dt_s * wanted_roll + tau * (1.0 - decay) * (roll_rate - wanted_roll);
     velocity = wanted + decay * (velocity - wanted);
-    roll_rate = wanted_roll + decay * (roll_rate - wanted_roll);
     const double stop_speed = FLIGHT_STOP_FRACTION * FLIGHT_SPEED;
     if (wanted == Vec() && velocity.lengthSquared() < stop_speed * stop_speed) {
         velocity = {};
     }
-    if (wanted_roll == 0.0 && std::abs(roll_rate) < FLIGHT_STOP_FRACTION * FLIGHT_ROLL_RATE) {
-        roll_rate = 0.0;
+    const double stop_rate = FLIGHT_STOP_FRACTION * FLIGHT_ROLL_RATE;
+    double rolled;
+    if (levelling) {
+        const double pull = roll_rate + FLIGHT_LEVEL_RATE * roll;
+        const double spring_decay = std::exp(-FLIGHT_LEVEL_RATE * dt_s);
+        const double level_roll = (roll + pull * dt_s) * spring_decay;
+        roll_rate = (roll_rate - FLIGHT_LEVEL_RATE * pull * dt_s) * spring_decay;
+        rolled = level_roll - roll;
+        if (std::abs(roll_rate) < stop_rate
+                && FLIGHT_LEVEL_RATE * std::abs(level_roll) < stop_rate) {
+            rolled = -roll;  // level, exactly
+            roll_rate = 0.0;
+        }
+    }
+    else {
+        rolled = dt_s * wanted_roll + tau * (1.0 - decay) * (roll_rate - wanted_roll);
+        roll_rate = wanted_roll + decay * (roll_rate - wanted_roll);
+        if (wanted_roll == 0.0 && std::abs(roll_rate) < stop_rate) {
+            roll_rate = 0.0;
+        }
     }
     if (moved != Vec()) {
         camera.translate(camera.view().distance_m * moved);

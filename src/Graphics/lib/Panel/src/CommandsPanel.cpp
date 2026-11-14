@@ -31,7 +31,7 @@ constexpr Command COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"},
 // keys do what they do out of flight; the rows that make room are the panels' and the trails'.
 constexpr Command FLIGHT_COMMANDS[] = {{"Esc", "Scenarios"}, {"Space", "Pause / run"},
         {"Tab", "Leave flight"}, {"W / S / A / D", "Forward / back / left / right"},
-        {"Q / E / R / F", "Down / up / roll left / right"},
+        {"Q / E / R / F", "Down / up / roll (both: level)"},
         {"C / Z", "Centre / frame the selection"}, {"Y / T", "Follow / track the selection"},
         {"K", "Trails in space / followed"},
         {"P / U / Backspace", "Projection / top / reset view"}, {"G", "Grid"},

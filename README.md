@@ -90,7 +90,7 @@ and the Earth's pole precesses under the Sun's and the Moon's pulls on its bulge
 the orbits' and the spins' angular momenta adding up to the same. They also check the viewer's
 projections, its camera (turning, panning, and zooming that keeps the point under the cursor in
 place, following a planet without drifting and staying exact a hair's breadth from it, flying,
-looking around, rolling, gliding to the selection, turning onto a tracked body from an eye that
+looking around, rolling and levelling, gliding to the selection, turning onto a tracked body from an eye that
 stays, and drags smoothed alike at any frame rate), orbital elements (in 3D, and against the
 elements the generator gives the Solar System, with
 inclinations to its planets' equators), orbits traced through perspective and orthographic views
@@ -223,7 +223,7 @@ the same whether you fly or not, fast or not. While it is on, the commands panel
 | W / S               | Forward / back                                             |
 | A / D               | Left / right                                               |
 | Q / E               | Down / up, along the window                                |
-| R / F               | Roll counter-clockwise / clockwise, about the line of sight |
+| R / F               | Roll counter-clockwise / clockwise, about the line of sight; both: level |
 | Shift (held)        | Five times as fast                                         |
 | Left-drag           | Look around: turn the view around the eye                  |
 | Mouse wheel         | Faster / slower, by a quarter a step (the view stays)      |
@@ -240,6 +240,7 @@ over a fraction of a second. Looking
 around turns the view the way turning it does, but around the eye, which stays put. Flying moves
 along the camera's own axes, so it goes where the camera looks. Rolling turns the camera about
 its line of sight, a radian a second: `R` tilts it to the left, so the picture turns clockwise.
+Holding both levels it again, easing the roll back to none in about a second.
 The roll stays when you leave flight, and drags then turn and pan along the tilted window; the
 top view (`U`) and the reset (`Backspace`) level it again.
 
