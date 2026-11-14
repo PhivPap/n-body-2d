@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -247,6 +248,20 @@ void test_depth_order() {
     CHECK(order.empty());
     depth_order(std::vector{2.0, 2.0, 2.0}, order);
     CHECK((order == std::vector<uint32_t>{2, 1, 0}));
+    // Depths that aren't numbers count as the farthest, with infinite ones
+    constexpr double NAN_DEPTH = std::numeric_limits<double>::quiet_NaN();
+    constexpr double INF_DEPTH = std::numeric_limits<double>::infinity();
+    depth_order(std::vector{1.0, NAN_DEPTH, 3.0, INF_DEPTH, NAN_DEPTH, 2.0}, order);
+    CHECK((order == std::vector<uint32_t>{4, 3, 1, 2, 5, 0}));
+    std::vector<double> many(1000, NAN_DEPTH);
+    for (size_t k = 0; k < many.size(); k += 3) {
+        many[k] = static_cast<double>(k % 7);
+    }
+    depth_order(many, order);
+    std::vector<uint32_t> sorted = order;
+    std::sort(sorted.begin(), sorted.end());
+    CHECK(sorted.size() == many.size() && sorted.front() == 0 && sorted.back() == 999
+            && std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end());
 }
 
 void test_place_labels() {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 #include "Constants/Constants.hpp"
@@ -191,8 +192,14 @@ bool marker_drawn(float diameter_px, bool hidden, float disc_reach_px) {
 void depth_order(std::span<const double> depths, std::vector<uint32_t>& order) {
     order.resize(depths.size());
     std::iota(order.begin(), order.end(), 0u);
-    std::sort(order.begin(), order.end(), [depths](uint32_t a, uint32_t b) {
-        return depths[a] != depths[b] ? depths[a] > depths[b] : a > b;
+    // A depth that isn't a number (a body gone non-finite) counts as the farthest, so that the
+    // comparison stays a strict weak ordering, which std::sort needs
+    const auto depth = [depths](uint32_t rank) {
+        return std::isnan(depths[rank]) ? std::numeric_limits<double>::infinity() : depths[rank];
+    };
+    std::sort(order.begin(), order.end(), [&depth](uint32_t a, uint32_t b) {
+        const double depth_a = depth(a), depth_b = depth(b);
+        return depth_a != depth_b ? depth_a > depth_b : a > b;
     });
 }
 

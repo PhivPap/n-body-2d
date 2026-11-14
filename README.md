@@ -251,7 +251,8 @@ hundredths of a second rather than at once, so that the small jumps of a hand on
 show in the view, which comes to rest just after the button is released.
 
 **Finding a body.** `Enter` opens a box over the view that lists the named bodies, heaviest
-first, each with what it orbits. Typing narrows them down: the name itself first, then the names
+first, each with what it orbits (but those of groups hidden from the legend, which can't be
+selected either). Typing narrows them down: the name itself first, then the names
 that start with what you typed, those with a word that is it ("16" finds Kepler-16b), those with a
 word that starts with it, and those that hold it anywhere. Up and Down move along them, and
 `Enter` or a click selects the body and frames it, as `Z` does. While it is open, keys type into

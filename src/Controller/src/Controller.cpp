@@ -278,10 +278,10 @@ void Controller::update_panels() {
 void Controller::timestep_increase() {
     const double timestep = sim.get_timestep();
     const double new_timestep = Timestep::longer(timestep, timestep_max_s);
-    if (new_timestep < timestep * Constants::Simulation::TIMESTEP_CHANGE_FACTOR) {
+    if (new_timestep == timestep) {  // the press that reached the limit still changed it
         Log::warning("Reached maximum timestep, cannot accelerate further");
     }
-    if (new_timestep != timestep) {
+    else {
         sim.set_timestep(new_timestep);
         graphics.notify_timestep_changed(timestep, new_timestep);
     }
@@ -290,10 +290,10 @@ void Controller::timestep_increase() {
 void Controller::timestep_decrease() {
     const double timestep = sim.get_timestep();
     const double new_timestep = Timestep::shorter(timestep);
-    if (new_timestep > timestep / Constants::Simulation::TIMESTEP_CHANGE_FACTOR) {
+    if (new_timestep == timestep) {
         Log::warning("Reached minimum timestep, cannot decelerate further");
     }
-    if (new_timestep != timestep) {
+    else {
         sim.set_timestep(new_timestep);
         graphics.notify_timestep_changed(timestep, new_timestep);
     }

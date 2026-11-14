@@ -1402,9 +1402,8 @@ void Graphics::draw_ui() {
     draw_selection_overlay();
     draw_hover_ring();
     panel_manager.draw(sf::Vector2f(window.getSize()));
-    // Its items are the named bodies by rank
-    if (const auto rank = finder.draw(window.getSize())) {
-        const uint32_t index = named_bodies.indices()[*rank];
+    if (const auto item = finder.draw(window.getSize())) {
+        const uint32_t index = finder_bodies[*item];
         selector.select_body(index);
         action_log.log(fmt::format("Selected {}", bodies.id(index)));
         selection_changed();
@@ -1563,6 +1562,7 @@ void Graphics::top_view() {
 void Graphics::grab_select(sf::Vector2i position) {
     if (opt_view_grabbed_pos) {
         release_view();
+        drag.clear();  // cancelled: what it still holds would go on moving the view
     }
     opt_select_grabbed_pos = position;
     select_grab_max_drag_px = 0.f;
@@ -1618,19 +1618,28 @@ void Graphics::selection_changed() {
     restart_paused_trails();
 }
 
+// The named bodies that are shown, as clicks and boxes take only those, from the positions' copy:
+// not before the first frame has made one
 void Graphics::open_finder() {
-    const std::vector<uint32_t>& named = named_bodies.indices();
-    if (named.empty()) {
-        action_log.log("Find: no named bodies here");
+    if (frame == 0) {
         return;
     }
+    const std::vector<uint32_t>& named = named_bodies.indices();
     update_primaries();
     std::vector<Finder::Item> items;
-    items.reserve(named.size());
+    finder_bodies.clear();
     for (size_t rank = 0; rank < named.size(); rank++) {
+        if (!render_groups.visibility()[render_groups.of_body()[named[rank]]]) {
+            continue;
+        }
         const int32_t primary = primaries[rank];
         items.push_back({bodies.id(named[rank]),
                 primary >= 0 ? std::string_view(bodies.id(named[primary])) : std::string_view()});
+        finder_bodies.push_back(named[rank]);
+    }
+    if (items.empty()) {
+        action_log.log("Find: no named bodies shown here");
+        return;
     }
     finder.open(std::move(items));
 }

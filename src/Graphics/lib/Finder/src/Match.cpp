@@ -1,5 +1,6 @@
 #include "Finder/Match.hpp"
 
+#include <algorithm>
 #include <array>
 #include <string>
 

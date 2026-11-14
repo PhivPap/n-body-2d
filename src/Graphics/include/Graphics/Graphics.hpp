@@ -78,9 +78,9 @@ public:
     // `position`: the event's.
     void grab_select(sf::Vector2i position);
     void release_select(sf::Vector2i position);
-    // The body finder (Enter) over the named bodies, heaviest first, each with what it orbits:
-    // the one picked is selected, as a click selects it, and framed. Without named bodies it
-    // says so and doesn't open. While it is open the caller keeps the app's keys from it.
+    // The body finder (Enter) over the named bodies that are shown, heaviest first, each with what
+    // it orbits: the one picked is selected, as a click selects it, and framed. Without such
+    // bodies it says so and doesn't open. While it is open the caller keeps the app's keys from it.
     void open_finder();
     void close_finder();
     bool is_finding() const;
@@ -275,6 +275,7 @@ private:
     LegendPanel legend_panel{Constants::Graphics::LEGEND_PANEL_WIDTH};
     ActionLog action_log{};
     Finder::BodyFinder finder{};
+    std::vector<uint32_t> finder_bodies;  // the finder's items' bodies
     BufferedMeanCalculator<float, 60> fps_calculator{};
     Stats stats{};
     RLCaller stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
