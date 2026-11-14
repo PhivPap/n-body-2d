@@ -342,6 +342,7 @@
         "name": "solar-system",
         "description": "The Solar System at J2000 from JPL Horizons' positions and velocities: Sun, eight planets with their major moons (Moon, Phobos, Deimos, the Galilean moons in their Laplace resonance, Saturn's eight major moons, Uranus' five, Proteus, retrograde Triton and Nereid), Pluto-Charon with Nix and Hydra, Ceres, Vesta, Pallas, Hygiea, Eris, Haumea, Makemake and Halley's comet, at their real inclinations to the ecliptic (the x-y plane): Pluto's orbit is tilted by 17 degrees, Halley's by 162 (it goes round the other way), and Uranus' moons circle its equator, tipped over by 98. No softening, and a timestep that resolves Phobos' 7.7 hour orbit. With the realism options, the Sun's general relativity, the zonal harmonics of the Sun and the planets, Mars' tesseral ones, the tides of the Earth and Mars and their precessing poles act too, as in solar-system-1976, which is checked against JPL.",
         "bodies": 44,
+        "massive_bodies": 44,
         "timestep_max_s": 91.92,
         "timestep_limited_by": "Phobos around Mars",
         "expected_iterations_per_s": 1310000.0,

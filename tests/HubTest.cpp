@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "Check.hpp"
+#include "Constants/Constants.hpp"
 #include "Hub/Catalogue.hpp"
 #include "Hub/Subprocess.hpp"
 #include "TempDir.hpp"
@@ -305,6 +306,53 @@ void test_scenario_info() {
     const auto unlimited = Hub::read_scenario_info(dir.path / "unlimited.json");
     CHECK(unlimited && !unlimited->timestep_max_s && !unlimited->bodies && !unlimited->epoch);
     CHECK(unlimited && unlimited->tips == std::vector<std::string>({"Tip"}));
+    // The bodies with a mass: a count, or none
+    CHECK(info && !info->massive_bodies);
+    write(dir.path / "massive.json", config("a.csv", R"({"bodies": 9, "massive_bodies": 2})"));
+    write(dir.path / "massless.json", config("a.csv", R"({"bodies": 9, "massive_bodies": 0})"));
+    write(dir.path / "text.json", config("a.csv", R"({"bodies": 9, "massive_bodies": "2"})"));
+    write(dir.path / "negative.json", config("a.csv", R"({"bodies": 9, "massive_bodies": -2})"));
+    CHECK(Hub::read_scenario_info(dir.path / "massive.json")->massive_bodies == 2u);
+    CHECK(Hub::read_scenario_info(dir.path / "massless.json")->massive_bodies == 0u);
+    CHECK(!Hub::read_scenario_info(dir.path / "text.json")->massive_bodies);
+    CHECK(!Hub::read_scenario_info(dir.path / "negative.json")->massive_bodies);
+}
+
+// What the hub says an entry runs on: a tree's theta, but not where the GPU sums the pulls
+// directly, which the scenario's bodies with a mass decide
+void test_algorithm_text() {
+    using SimType = Config::Simulation::SimType;
+    CHECK(Hub::is_algorithm("Barnes-Hut GPU", SimType::BARNES_HUT_GPU));
+    CHECK(Hub::is_algorithm("barnes-hut gpu", SimType::BARNES_HUT_GPU));
+    CHECK(Hub::is_algorithm("ALL PAIRS", SimType::ALL_PAIRS));
+    CHECK(!Hub::is_algorithm("Barnes-Hut", SimType::BARNES_HUT_GPU));
+    CHECK(!Hub::is_algorithm("Barnes-Hut GPU", SimType::BARNES_HUT));
+    CHECK(!Hub::is_algorithm("", SimType::ALL_PAIRS));
+
+    const auto entry = [](const std::string& algorithm, std::optional<uint64_t> massive) {
+        Entry entry{.algorithm = algorithm, .theta = 0.6};
+        if (massive) {
+            entry.info = Hub::ScenarioInfo{.bodies = 1'000'000, .massive_bodies = massive};
+        }
+        return entry;
+    };
+    const uint64_t limit = Constants::Simulation::GPU_DIRECT_MASSIVE_MAX;
+    CHECK(Hub::algorithm_text(entry("Barnes-Hut GPU", 44)) == "Barnes-Hut GPU (direct)");
+    CHECK(Hub::algorithm_text(entry("Barnes-Hut GPU", 0)) == "Barnes-Hut GPU (direct)");
+    CHECK(Hub::algorithm_text(entry("Barnes-Hut GPU", limit)) == "Barnes-Hut GPU (direct)");
+    CHECK(Hub::algorithm_text(entry("Barnes-Hut GPU", limit + 1)) == "Barnes-Hut GPU, theta 0.6");
+    CHECK(Hub::algorithm_text(entry("barnes-hut gpu", 44)) == "barnes-hut gpu (direct)");
+    // A config without the count, as before
+    CHECK(Hub::algorithm_text(entry("Barnes-Hut GPU", std::nullopt))
+            == "Barnes-Hut GPU, theta 0.6");
+    Entry scenario = entry("Barnes-Hut GPU", 44);
+    scenario.info->massive_bodies.reset();
+    CHECK(Hub::algorithm_text(scenario) == "Barnes-Hut GPU, theta 0.6");
+    // The CPU's tree always walks, and All Pairs has no theta
+    CHECK(Hub::algorithm_text(entry("Barnes-Hut", 44)) == "Barnes-Hut, theta 0.6");
+    CHECK(Hub::algorithm_text(entry("All Pairs", 44)) == "All Pairs");
+    Entry bare{.algorithm = "Barnes-Hut GPU"};
+    CHECK(Hub::algorithm_text(bare) == "Barnes-Hut GPU");
 }
 
 // Epochs: dates and times of years 1 to 9999, nothing else
@@ -379,6 +427,7 @@ int main() {
     test_catalogue();
     test_generator_list();
     test_scenario_info();
+    test_algorithm_text();
     test_config_realism();
     test_scenario_realism();
     test_realism_speed();

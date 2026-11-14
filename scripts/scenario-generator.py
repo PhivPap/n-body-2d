@@ -4047,6 +4047,8 @@ def make_config(name, sc, p, csv_path):
             "name": name,
             "description": sc.description,
             "bodies": n,
+            # The hub says where the GPU needs no tree (at most DIRECT_MASSIVE_MAX of them)
+            "massive_bodies": int((sc.bodies.mass > 0).sum()),
             "timestep_max_s": round_sig(p.dt_max) if math.isfinite(p.dt_max) else None,
             "timestep_limited_by": p.dt_limiter if math.isfinite(p.dt_max) else None,
             "expected_iterations_per_s": round_sig(p.ips, 3),

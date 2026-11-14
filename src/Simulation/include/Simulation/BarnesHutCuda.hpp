@@ -20,7 +20,7 @@ public:
     // pull on a body with a mass. With as many, direct summation still makes 2.1 to 3.8 times the
     // tree's steps, among a thousand to a million bodies (with 44, the Solar System's, 5.3 to
     // 10.4 times).
-    static constexpr uint32_t DIRECT_MASSIVE_MAX = 256;
+    static constexpr uint32_t DIRECT_MASSIVE_MAX = Constants::Simulation::GPU_DIRECT_MASSIVE_MAX;
 
     // Defined in BarnesHutCuda.cu
     struct Frame;

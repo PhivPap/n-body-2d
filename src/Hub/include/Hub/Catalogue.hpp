@@ -45,6 +45,7 @@ struct ScenarioInfo {
     std::string description{};
     std::vector<std::string> tips{};
     std::optional<uint64_t> bodies{};
+    std::optional<uint64_t> massive_bodies{};  // those with a mass
     std::optional<double> timestep_max_s{};  // none if nothing limits it
     std::string timestep_limited_by{};
     // On the PC the generator's estimates are for, at the config's timestep
@@ -104,6 +105,14 @@ struct Entry {
     fs::path csv{};  // its bodies
     uintmax_t csv_bytes = 0;
 };
+
+// As Config matches algorithms: in any letter case
+bool is_algorithm(std::string_view algorithm, Config::Simulation::SimType simtype);
+
+// What an entry runs on, as the hub says it: its algorithm, a tree's with its theta, and the GPU's
+// as "Barnes-Hut GPU (direct)", the config panel's words, where it will sum the pulls directly
+// and theta does nothing: at most GPU_DIRECT_MASSIVE_MAX of the scenario's bodies have a mass
+std::string algorithm_text(const Entry& entry);
 
 // The generator's scenarios in its order, ready if their config is in `folder` with its bodies,
 // then the folder's other configs, by name. The configs aren't validated: running them does that.

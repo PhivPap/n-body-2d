@@ -44,6 +44,9 @@ constexpr Range<double> TIMESTEP_RANGE = {1e-9, 31'556'952'000'000'000};
 constexpr Range<double> SOFTENING_FACTOR_RANGE = {0.0, 0.2};
 constexpr Range<uint16_t> THREADS_RANGE = {1, 256};
 constexpr Range<double> THETA_RANGE = {0.0, 100.0};
+// The GPU needs no tree while at most this many bodies have a mass: it sums their pulls directly
+// (BarnesHutCuda::DIRECT_MASSIVE_MAX), which the hub says of such a scenario
+constexpr uint32_t GPU_DIRECT_MASSIVE_MAX = 256;
 constexpr auto STATS_UPDATE_TIMER = std::chrono::milliseconds(8);
 constexpr uint64_t MAX_PAIRWISE_SOFTENING_COMPUTATIONS = 1'000'000;
 // Smallest squared softening length (m^2), far below any resolvable separation. Keeps the pull

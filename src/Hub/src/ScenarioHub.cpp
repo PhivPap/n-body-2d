@@ -34,11 +34,6 @@ std::string lower(std::string_view text) {
     return lowered;
 }
 
-// As Config matches algorithms: in any letter case
-bool is_algorithm(std::string_view algorithm, SimType simtype) {
-    return lower(algorithm) == lower(Config::Simulation::simtype_to_string(simtype));
-}
-
 // What the list calls the generator's groups
 std::string group_title(const std::string& group) {
     if (group == "three-body") {
@@ -578,13 +573,15 @@ void ScenarioHub::draw_about(const Entry& entry) {
 
     if (entry.status != Entry::Status::NOT_GENERATED && Ui::begin_rows("##facts")) {
         if (info && info->bodies) {
-            Ui::row("Bodies", Ui::Format::with_thousands(*info->bodies));
+            std::string count = Ui::Format::with_thousands(*info->bodies);
+            if (info->massive_bodies && *info->massive_bodies < *info->bodies) {
+                count += fmt::format(", {} with a mass",
+                        Ui::Format::with_thousands(*info->massive_bodies));
+            }
+            Ui::row("Bodies", count);
         }
         if (!entry.algorithm.empty()) {
-            Ui::row("Algorithm", is_algorithm(entry.algorithm, SimType::ALL_PAIRS) || !entry.theta
-                                         ? entry.algorithm
-                                         : fmt::format("{}, theta {:g}", entry.algorithm,
-                                                   *entry.theta));
+            Ui::row("Algorithm", algorithm_text(entry));
         }
         if (entry.softening_length_m) {
             const double softening = *entry.softening_length_m;

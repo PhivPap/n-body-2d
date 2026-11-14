@@ -1,6 +1,7 @@
 #include "Hub/Catalogue.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -152,6 +153,10 @@ std::optional<ScenarioInfo> scenario_info(const json& config) {
             bodies != block->end() && bodies->is_number_unsigned()) {
         info.bodies = bodies->get<uint64_t>();
     }
+    if (const auto massive = block->find("massive_bodies");
+            massive != block->end() && massive->is_number_unsigned()) {
+        info.massive_bodies = massive->get<uint64_t>();
+    }
     read_realism(*block, info);
     return info;
 }
@@ -262,6 +267,24 @@ std::vector<GeneratorEntry> parse_generator_list(std::string_view list_json) {
                 fmt::format("The generator's list can't be read: {}", message(e)));
     }
     return entries;
+}
+
+bool is_algorithm(std::string_view algorithm, Config::Simulation::SimType simtype) {
+    return std::ranges::equal(algorithm, Config::Simulation::simtype_to_string(simtype),
+            [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+}
+
+std::string algorithm_text(const Entry& entry) {
+    using SimType = Config::Simulation::SimType;
+    if (is_algorithm(entry.algorithm, SimType::BARNES_HUT_GPU) && entry.info
+            && entry.info->massive_bodies
+            && *entry.info->massive_bodies <= Constants::Simulation::GPU_DIRECT_MASSIVE_MAX) {
+        return fmt::format("{} (direct)", entry.algorithm);
+    }
+    if (is_algorithm(entry.algorithm, SimType::ALL_PAIRS) || !entry.theta) {
+        return entry.algorithm;
+    }
+    return fmt::format("{}, theta {:g}", entry.algorithm, *entry.theta);
 }
 
 std::vector<Entry> build_catalogue(const fs::path& folder,

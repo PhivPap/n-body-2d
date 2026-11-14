@@ -46,7 +46,7 @@ add_test(NAME ui COMMAND test-ui)
 
 # test-hub: the scenario hub's catalogue, and running the generator
 add_executable(test-hub ${CMAKE_CURRENT_LIST_DIR}/HubTest.cpp)
-target_link_libraries(test-hub PRIVATE lib-hub lib-logger)
+target_link_libraries(test-hub PRIVATE lib-hub lib-logger lib-constants)
 add_test(NAME hub COMMAND test-hub)
 
 # test-controller: the keys' timestep and a scenario's limit to it, and what the keys do
