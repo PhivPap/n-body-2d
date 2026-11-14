@@ -12,7 +12,7 @@ bodies, and speed time up or slow it down.
   version simulates a million bodies at several hundred steps per second, and at several
   thousand where few of them have a mass (the Solar System among a million ring and belt
   particles): it then needs no tree, and sums those few bodies' pulls directly.
-- **24 ready-made scenarios**, from the Solar System with its moons, where JPL puts them, to
+- **26 ready-made scenarios**, from the Solar System with its moons, where JPL puts them, to
   Saturn's rings, colliding galaxies that throw tidal tails out of their plane and a toy cosmic
   web. A generator script sets each one up in equilibrium, picks its algorithm, timestep and
   softening, and can check it by running the simulator.
@@ -74,44 +74,39 @@ orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, massless particles among planets, moons and asteroids feel all their pulls, and massless,
 coincident, collinear or coplanar bodies are handled. The GPU sums the pulls of few bodies with a
-mass directly: those bodies then move as All Pairs moves them, to rounding, with their extra
-forces and through pauses, the bodies without a mass feel every pull to single precision, and one
-body more goes through the tree. While a simulation runs, the bodies that the window reads follow
-it, each where a whole number of steps puts it. Relativity and oblateness turn orbits at the
-rates theory gives, every step or every 16 steps, their reactions conserve momentum, the realism
-options switch on exactly what they model, and evaluated every few steps, these forces kick for
-exactly the time that passed, through pauses and timestep changes. Relativity between all pairs
-makes two equal masses precess as theory says and keeps the relativistic energy, momentum and
-angular momentum of three black holes, and the fourth-order integrator's error falls 16-fold when
-the timestep halves, it runs back to where it started with the velocities reversed, and pausing
-doesn't change its results either. Tesseral harmonics pull as their potential's gradient and keep a
-probe's Jacobi integral in their turning field, tides move a moon out or in at the rate theory gives,
-and the Earth's pole precesses under the Sun's and the Moon's pulls on its bulge as theory says,
-the orbits' and the spins' angular momenta adding up to the same. They also check the viewer's
-projections, its camera (turning, panning, and zooming that keeps the point under the cursor in
-place, following a planet without drifting and staying exact a hair's breadth from it, flying,
-looking around, rolling and levelling, gliding to the selection, turning onto a tracked body from an eye that
-stays, and drags smoothed alike at any frame rate), orbital elements (in 3D, and against the
-elements the generator gives the Solar System, with
-inclinations to its planets' equators), orbits traced through perspective and orthographic views
-and their dashes, which stay as many as the screen holds at any zoom and know their depths, named
-bodies, labels and the
-order markers are drawn in (far to near), the keys' timestep and a scenario's limit to it, the
-keys themselves (flight's do nothing else, and every action has its key), the body
-finder's matching, and
-the renderer: its colours, tone curve, grid, depth
-and size cues (their codes, and a body's light wherever it is), bodies at
-their real size (when a body becomes a disc, its silhouette against points on its outline, where
-lines of sight meet it, what it hides, and markers behind it), shadows (the share of a star in
-view behind a sphere against counted lines of sight, the hosts, a ring measured from its
-particles), and the trails it keeps in space
-when the camera moves, whether following or not, and its GPU passes (discs too: their size,
-light, depths, what they hide, their trails and the shadows on them), the grid as drawn, and
+mass directly: those bodies then move as All Pairs moves them, to rounding, with their extra forces
+and through pauses, the bodies without a mass feel every pull to single precision, and one body more
+goes through the tree. While a simulation runs, the bodies that the window reads follow it, each
+where a whole number of steps puts it. Relativity and oblateness turn orbits at the rates theory
+gives, every step or every 16 steps, their reactions conserve momentum, the realism options switch
+on exactly what they model, and evaluated every few steps, these forces kick for exactly the time
+that passed, through pauses and timestep changes. Relativity between all pairs makes two equal
+masses precess as theory says and keeps the relativistic energy, momentum and angular momentum of
+three black holes, and the fourth-order integrator's error falls 16-fold when the timestep halves,
+it runs back to where it started with the velocities reversed, and pausing doesn't change its
+results either. Tesseral harmonics pull as their potential's gradient and keep a probe's Jacobi
+integral in their turning field, tides move a moon out or in at the rate theory gives, and the
+Earth's pole precesses under the Sun's and the Moon's pulls on its bulge as theory says, the orbits'
+and the spins' angular momenta adding up to the same. They also check the viewer's projections, its
+camera (turning, panning, and zooming that keeps the point under the cursor in place, following a
+planet without drifting and staying exact a hair's breadth from it, flying, looking around, rolling
+and levelling, gliding to the selection, turning onto a tracked body from an eye that stays, and
+drags smoothed alike at any frame rate), orbital elements (in 3D, and against the elements the
+generator gives the Solar System, with inclinations to its planets' equators), orbits traced through
+perspective and orthographic views and their dashes, which stay as many as the screen holds at any
+zoom and know their depths, named bodies, labels and the order markers are drawn in (far to near),
+the keys' timestep and a scenario's limit to it, the keys themselves (flight's do nothing else, and
+every action has its key), the body finder's matching, and the renderer: its colours, tone curve,
+grid, depth and size cues (their codes, and a body's light wherever it is), bodies at their real
+size (when a body becomes a disc, its silhouette against points on its outline, where lines of sight
+meet it, what it hides, and markers behind it), shadows (the share of a star in view behind a sphere
+against counted lines of sight, the hosts, a ring measured from its particles), and the trails it
+keeps in space when the camera moves, whether following or not, and its GPU passes (discs too: their
+size, light, depths, what they hide, their trails and the shadows on them), the grid as drawn, and
 the grid and lines behind and in front of discs, read back from the GPU (`renderer-gl`, skipped
-without a display).
-The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake finds Python 3 with
-numpy and scipy, the `scenarios` tests also run the scenario generator's `--verify` on a few
-scenarios.
+without a display). The GPU algorithm's tests need a CUDA build (`-E gpu` skips them). If CMake
+finds Python 3 with numpy and scipy, the `scenarios` tests also run the scenario generator's
+`--verify` on a few scenarios.
 
 ## Run
 
@@ -136,20 +131,19 @@ Scenarios that more physics changes measurably (the two Solar Systems, `sgr-a-st
 `saturn-rings`) show their **realism options** in a box above Run: general relativity, between all
 pairs of bodies too (in the Solar Systems), the bodies' oblateness, and in the Solar Systems the
 Earth's and Mars' precessing poles, Mars' tesseral harmonics and their tides, and a fourth-order
-integrator, each with its cost (×0.87 runs at 0.87 times the speed without it, on the reference PC) and its
-effect in that scenario, and how often the extra forces are evaluated (every step, or every 4 or 16
-steps: faster, and in these scenarios as accurate), each with the speed it gives the options chosen
-and its effect. Relativity between all pairs needs general relativity on, precessing poles need
-oblateness. Click them, or press Ctrl and a row's number (the first nine rows), even while typing a
-search; the speed line below shows what they make together.
-Run and Restart use them instead of the config's options, without changing the file, and the hub
-keeps them for each scenario until you quit (`--realism` below sets them for the command line's
-config).
+integrator, each with its cost (×0.87 runs at 0.87 times the speed without it, on the reference PC)
+and its effect in that scenario, and how often the extra forces are evaluated (every step, or every
+4 or 16 steps: faster, and in these scenarios as accurate), each with the speed it gives the options
+chosen and its effect. Relativity between all pairs needs general relativity on, precessing poles
+need oblateness. Click them, or press Ctrl and a row's number (the first nine rows), even while
+typing a search; the speed line below shows what they make together. Run and Restart use them
+instead of the config's options, without changing the file, and the hub keeps them for each scenario
+until you quit (`--realism` below sets them for the command line's config).
 
 The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
 moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
-look at a planet's moons, right-drag a box around the planet and press Z to frame it, which
-follows it from then on; zoom in further with the mouse wheel. The trails show the paths through space, and
+look at a planet's moons, right-drag a box around the planet and press Z to frame it, which follows
+it from then on; zoom in further with the mouse wheel. The trails show the paths through space, and
 K the moons' loops around the planet.
 
 - The simulation starts right away. Close the window (or press Ctrl+C in the terminal) to stop.
@@ -165,12 +159,12 @@ K the moons' loops around the planet.
   directory.
 - `--realism relativity,oblateness` (or `none`; also `all_pairs_relativity`, `precessing_poles`,
   `tesseral`, `tides` and `fourth_order`) and `--extra-force-interval 16` run the config with these
-  realism options (see Configuration)
-  instead of its own, without changing the file.
-  The config panel (F2) shows the options a run has.
+  realism options (see Configuration) instead of its own, without changing the file. The config
+  panel (F2) shows the options a run has.
 - The stats panel (F3) says "Paused" while the simulation is, and the config panel (F2) says
-  "Barnes-Hut GPU (direct)" for a GPU run that sums its few massive bodies' pulls directly,
-  without a tree (see Good to know), and "None" for no softening.
+  "Barnes-Hut GPU (direct)" for a GPU run that sums its few massive bodies' pulls directly, without
+  a tree (see Good to know), as the hub does for such a scenario, with how many of its bodies have a
+  mass, and "None" for no softening.
 - `--verbosity INFO` (or `WARNING`, `ERROR`) prints less; the default is `DEBUG`.
 
 ## Controls
@@ -271,18 +265,18 @@ with those bodies' centre of mass from then on, keeping the view exactly where i
 them at any zoom, whatever you select afterwards. `T` makes it track what is selected: the camera
 turns about its eye to keep those bodies at the window's centre, gliding onto them over half a
 second. The two are independent, so the camera can ride with one body and watch another: select
-the Earth, press `C` and zoom in, then `Y`; right-click the Moon and press `T`, and the Moon stays
-in the middle of the view as it goes round, seen from the Earth. The config panel shows what is
-followed and what is tracked, by the heaviest body's name ("Jupiter +4" for Jupiter and four
-moons). `Y` or `T` again, with the same bodies still selected or with nothing selected, stops;
-with other bodies selected it moves on to those. While tracking, the point the camera turns
-around is the tracked bodies' centre: turning swings the eye around them and the wheel moves it
-towards them or away (in flight the distance, and with it the speed, stays yours, and looking
-around takes the view off them, which ends the tracking). Going to the selection (`C`, `Z`) takes
-the camera to it for good: the camera follows the selection from then on, as `Y` makes it (`Y`
-then stops it), and one that tracked other bodies stops tracking them. Resetting the view (`Backspace`) ends
-both. The trails stay fixed in space while the camera follows, unless `K` makes them move with
-the followed bodies (see Trails below).
+the Earth and press `C`, which goes to it and follows it, and zoom in; then right-click the Moon
+and press `T`, and the Moon stays in the middle of the view as it goes round, seen from the
+Earth. The config panel shows what is followed and what is tracked, by the heaviest body's name
+("Jupiter +4" for Jupiter and four moons). `Y` or `T` again, with the same bodies still selected
+or with nothing selected, stops; with other bodies selected it moves on to those. While tracking,
+the point the camera turns around is the tracked bodies' centre: turning swings the eye around
+them and the wheel moves it towards them or away (in flight the distance, and with it the speed,
+stays yours, and looking around takes the view off them, which ends the tracking). Going to the
+selection (`C`, `Z`) takes the camera to it for good: the camera follows the selection from then
+on, as `Y` makes it (`Y` then stops it), and one that tracked other bodies stops tracking them.
+Resetting the view (`Backspace`) ends both. The trails stay fixed in space while the camera
+follows, unless `K` makes them move with the followed bodies (see Trails below).
 
 ## Colours, exposure and trails
 
@@ -463,12 +457,12 @@ The 1024 heaviest named bodies are kept.
   builds the system, since Charon makes Pluto itself wobble.
 - The predicted orbit is the conic of those elements, with its periapsis and apoapsis, drawn in 3D
   as the view shows it: from above, an inclined orbit is foreshortened, and it passes behind the
-  bodies drawn at their real size and in front of them, as it does in space. Bodies selected together
-  have none, since they may be far apart. `N` shows every named body's orbit in light gray (off at
-  startup). Dashes keep their places along an orbit, counted from its periapsis, so a followed body
-  moves past them, as it does past the grid. Where an orbit is seen squeezed on screen, far beyond
-  the point the camera looks at or foreshortened, every second, fourth or further dash is drawn,
-  longer, so that orbits cost no more to draw at any zoom.
+  bodies drawn at their real size and in front of them, as it does in space. Bodies selected
+  together have none, since they may be far apart. `N` shows every named body's orbit in light gray
+  (off at startup). Dashes keep their places along an orbit, counted from its periapsis, so a
+  followed body moves past them, as it does past the grid. Where an orbit is seen squeezed on
+  screen, far beyond the point the camera looks at or foreshortened, every second, fourth or further
+  dash is drawn, longer, so that orbits cost no more to draw at any zoom.
 - While the simulation runs, velocities lag positions by half a step, so the elements carry a tiny
   error. They are exact while it's paused.
 
@@ -481,7 +475,7 @@ Generate or Enter: its output shows as it runs) or with
 ```sh
 pip install numpy scipy
 python3 scripts/scenario-generator.py --list                   # list them
-python3 scripts/scenario-generator.py                          # all of them (~5 min, 600 MB)
+python3 scripts/scenario-generator.py                          # all of them (~5 min, 670 MB)
 python3 scripts/scenario-generator.py saturn-rings 'galaxy-*'  # or just some
 ./build/n-body scenarios/saturn-rings.json
 ```
@@ -586,7 +580,7 @@ doesn't know are ignored.
 | `show_grid`             | Show the grid at startup                                   |
 | `show_commands_panel`, `show_config_panel`, `show_stats_panel`, `show_action_log_panel`, `show_inspector_panel`, `show_legend_panel` | Panels shown at startup |
 | `panel_update_hz`       | How often the panels refresh                               |
-| `selection`             | `show`, `show_center_of_mass` and `show_orbit`: the selection settings at startup (a `follow` that older configs have is ignored: nothing is selected at startup, and the camera follows what is selected when `Y` is pressed) |
+| `selection`             | `show`, `show_center_of_mass` and `show_orbit`: the selection settings at startup (a `follow` that older configs have is ignored: nothing is selected at startup, and the camera follows what is selected when `Y` is pressed or `C` or `Z` goes to it) |
 | `named_bodies`          | `show_labels` and `scale_by_mass`: how named bodies are drawn at startup |
 | `trails_fade_time_s`    | Seconds a trail takes to fade (0 for no trails)            |
 | `trails_frame`          | `"World"`: trails fixed in space; `"Followed"`: moving with the bodies the camera follows (in any letter case; `K` switches) |
@@ -635,21 +629,21 @@ and the S-stars from Earth.
   kick-drift-kick leapfrog. The `Bodies` section can make a body relativistic, which adds the first
   post-Newtonian term of general relativity to its pull on every lighter body (Mercury's perihelion
   advances by 43 arcseconds a century from it), or oblate, which adds its zonal harmonics about its
-  pole. These act where the realism options `relativity` and `oblateness` are on,
-  which only `solar-system-1976` does of the generated configs, and which the hub or `--realism`
-  turns on for a run: the Solar System has the Sun's relativity and the harmonics of the Sun and the
-  planets, `saturn-rings` Saturn's and `sgr-a-star` the black hole's relativity, for the options to
-  turn on (see Accuracy below). The other bodies pull it back, so momentum is conserved. Each such
-  body costs a pass over all the bodies whenever these forces are evaluated, on every algorithm:
-  every step, the Solar System with the Sun and six oblate planets runs at about half its speed, and
-  on the GPU, which computes these forces in double precision too, Saturn's harmonics slow its rings
-  to 0.36x (the pass over a quarter of a million ring particles takes longer than the rest of the
-  step, which sums the moons' pulls directly) and a relativistic body among a million in a tree to
-  0.94x. Evaluated every 16 steps (`extra_force_interval`), these run at 0.92x, 0.90x and 0.99x of
-  their speed, and the Solar System's planets land as close to JPL's after 50 years. Two more realism options change the
-  algorithms: `all_pairs_relativity` (with `relativity`, on All Pairs) makes every body
-  relativistic, by the Einstein-Infeld-Hoffmann equations, about three Newtonian steps' work at 44
-  bodies, and `fourth_order` makes each step three leapfrog steps (Yoshida's fourth-order
+  pole. These act where the realism options `relativity` and `oblateness` are on, which only
+  `solar-system-1976` does of the generated configs, and which the hub or `--realism` turns on for a
+  run: the Solar System has the Sun's relativity and the harmonics of the Sun and the planets,
+  `saturn-rings` Saturn's and `sgr-a-star` the black hole's relativity, for the options to turn on
+  (see Accuracy below). The other bodies pull it back, so momentum is conserved. Each such body
+  costs a pass over all the bodies whenever these forces are evaluated, on every algorithm: every
+  step, the Solar System with the Sun and six oblate planets runs at about half its speed, and on
+  the GPU, which computes these forces in double precision too, Saturn's harmonics slow its rings to
+  0.36x (the pass over a quarter of a million ring particles takes longer than the rest of the step,
+  which sums the moons' pulls directly) and a relativistic body among a million in a tree to 0.94x.
+  Evaluated every 16 steps (`extra_force_interval`), these run at 0.92x, 0.90x and 0.99x of their
+  speed, and the Solar System's planets land as close to JPL's after 50 years. Two more realism
+  options change the algorithms: `all_pairs_relativity` (with `relativity`, on All Pairs) makes
+  every body relativistic, by the Einstein-Infeld-Hoffmann equations, about three Newtonian steps'
+  work at 44 bodies, and `fourth_order` makes each step three leapfrog steps (Yoshida's fourth-order
   integrator), three times the cost, which pays for itself where the fastest orbits limit the
   timestep: at three times the step it is as fast and far more accurate. Three more model what a
   real body does with its spin, on the CPU algorithms (the Solar System offers them for the Earth
