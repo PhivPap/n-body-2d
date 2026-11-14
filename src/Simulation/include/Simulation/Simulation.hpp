@@ -51,7 +51,9 @@ public:
             std::vector<Config::IndexedBodyData> body_data) const;
 
 protected:
-    const Config::Simulation& sim_cfg;
+    // A copy, which the simulation thread reads while it runs: as a reference, it dangled when the
+    // config passed in was a temporary (as two tests' were, which only AddressSanitizer saw)
+    const Config::Simulation sim_cfg;
     Bodies& bodies;
     const double epsilon_squared;
     // The bodies whose extra forces the realism options model, if they have a mass: relativistic
