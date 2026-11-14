@@ -9,7 +9,9 @@ bodies, and speed time up or slow it down.
 
 - **Three force algorithms:** exact all-pairs summation, a multithreaded CPU Barnes-Hut octree,
   and a GPU Barnes-Hut that runs every step on the graphics card. On an RTX 5070 Ti the GPU
-  version simulates a million bodies at several hundred steps per second.
+  version simulates a million bodies at several hundred steps per second, and at several
+  thousand where few of them have a mass (the Solar System among a million ring and belt
+  particles): it then needs no tree, and sums those few bodies' pulls directly.
 - **24 ready-made scenarios**, from the Solar System with its moons, where JPL puts them, to
   Saturn's rings, colliding galaxies that throw tidal tails out of their plane and a toy cosmic
   web. A generator script sets each one up in equilibrium, picks its algorithm, timestep and
@@ -64,14 +66,18 @@ another build type, e.g. `-DCMAKE_BUILD_TYPE=Debug`.
 ### Tests
 
 ```sh
-ctest --test-dir build --output-on-failure   # after building, ~55 s (-j8: 31 s)
+ctest --test-dir build --output-on-failure   # after building, ~45 s (-j8: 17 s)
 ```
 
 The tests check config parsing, CSV files, and the physics of every algorithm: an inclined circular
 orbit stays circular and in its plane, the Barnes-Hut trees with `theta` 0 match All Pairs and at
 0.5 keep their usual force errors, a planar system stays exactly planar, pausing doesn't change the
 result, massless particles among planets, moons and asteroids feel all their pulls, and massless,
-coincident, collinear or coplanar bodies are handled. Relativity and oblateness turn orbits at the
+coincident, collinear or coplanar bodies are handled. The GPU sums the pulls of few bodies with a
+mass directly: those bodies then move as All Pairs moves them, to rounding, with their extra
+forces and through pauses, the bodies without a mass feel every pull to single precision, and one
+body more goes through the tree. While a simulation runs, the bodies that the window reads follow
+it, each where a whole number of steps puts it. Relativity and oblateness turn orbits at the
 rates theory gives, every step or every 16 steps, their reactions conserve momentum, the realism
 options switch on exactly what they model, and evaluated every few steps, these forces kick for
 exactly the time that passed, through pauses and timestep changes. Relativity between all pairs
@@ -547,7 +553,7 @@ doesn't know are ignored.
 | `algorithm`        | `"All Pairs"`, `"Barnes-Hut"` (CPU) or `"Barnes-Hut GPU"`, in any letter case |
 | `timestep`         | Simulated seconds per step at startup                                         |
 | `iterations`       | Stop and exit after this many steps                                           |
-| `theta`            | Barnes-Hut opening angle, a cell's side over its distance: smaller is more accurate and slower |
+| `theta`            | Barnes-Hut opening angle, a cell's side over its distance: smaller is more accurate and slower. The GPU doesn't take it while at most 256 bodies have a mass: it then sums their pulls directly |
 | `softening_length_m` | Plummer softening length in metres (0 for none)                             |
 | `softening_factor` | Or: the softening length as a fraction of the mean distance between bodies, from 0 (none) to 0.2 |
 | `threads`          | Threads for the CPU Barnes-Hut (1 to 256), at most one per 400 bodies          |
@@ -621,9 +627,10 @@ and the S-stars from Earth.
   body costs a pass over all the bodies whenever these forces are evaluated, on every algorithm:
   every step, the Solar System with the Sun and six oblate planets runs at about half its speed, and
   on the GPU, which computes these forces in double precision too, Saturn's harmonics slow its rings
-  to 0.78x and a relativistic body among a million to 0.94x. Evaluated every 16 steps
-  (`extra_force_interval`), these run at 0.92x, 0.98x and 0.99x of their speed, and the Solar
-  System's planets land as close to JPL's after 50 years. Two more realism options change the
+  to 0.36x (the pass over a quarter of a million ring particles takes longer than the rest of the
+  step, which sums the moons' pulls directly) and a relativistic body among a million in a tree to
+  0.94x. Evaluated every 16 steps (`extra_force_interval`), these run at 0.92x, 0.90x and 0.99x of
+  their speed, and the Solar System's planets land as close to JPL's after 50 years. Two more realism options change the
   algorithms: `all_pairs_relativity` (with `relativity`, on All Pairs) makes every body
   relativistic, by the Einstein-Infeld-Hoffmann equations, about three Newtonian steps' work at 44
   bodies, and `fourth_order` makes each step three leapfrog steps (Yoshida's fourth-order
@@ -636,6 +643,14 @@ and the S-stars from Earth.
   out by 3.8 cm a year, Phobos falls by 1.9 cm a year), and `precessing_poles` (with `oblateness`)
   lets the spins take the torques of the harmonics and tides, so that the Earth's pole precesses by
   50 arcseconds a year, while the orbits' and the spins' angular momentum add up to the same.
+- **Massless particles are cheap.** A body without a mass feels gravity and pulls nothing, so
+  rings, belts and debris disks cost little: the trees skip the cells that hold only such
+  particles. With at most 256 bodies with a mass among them, however many particles, the GPU
+  needs no tree at all: every particle sums the pulls of those bodies directly (in single
+  precision, relative to each separation), and those bodies sum each other's in double precision,
+  so they move as All Pairs moves them. That is 6 to 8 times as fast as the tree was: the Solar
+  System among a million particles makes 5,400 steps a second instead of 800 (3,500 while
+  drawing 100 frames a second, instead of 560), Saturn's rings 19,300 instead of 3,000.
 - **One timestep for everything.** Every body moves with the same fixed timestep, so the fastest
   orbit limits how large it can be (a few hundred steps per orbit). That's why each scenario stays
   at one scale: a planet with moons inside a galaxy would need billions of steps per galactic

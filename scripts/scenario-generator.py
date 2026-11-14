@@ -24,8 +24,9 @@ Usage (from anywhere; paths are resolved against the repo root). Needs numpy and
 
 How the configs are chosen (this mirrors the simulator, see src/Simulation/):
   * Algorithm by body count: All Pairs (exact) up to ALL_PAIRS_MAX_BODIES, the GPU Barnes-Hut
-    above that. The CPU Barnes-Hut is never clearly the fastest (measured on a Ryzen 9 9950X3D +
-    RTX 5070 Ti, see estimate_ips() and choose_algorithm()).
+    above that, which needs no tree while at most DIRECT_MASSIVE_MAX bodies have a mass: every
+    body then sums their pulls directly. The CPU Barnes-Hut is never clearly the fastest
+    (measured on a Ryzen 9 9950X3D + RTX 5070 Ti, see estimate_ips() and choose_algorithm()).
   * Softening: each scenario asks for an absolute Plummer length epsilon [m], which the config
     gives as `softening_length_m`. Systems with tight orbits (planets, moons, stars around a black
     hole) use epsilon = 0, or an epsilon far below their closest approaches.
@@ -191,6 +192,9 @@ THREADS_RANGE = (1, 256)
 CAMERA_DISTANCE_RANGE = (1e-9, 1e54)
 
 ALL_PAIRS_MAX_BODIES = 600
+# The GPU sums the pulls of at most this many bodies with a mass directly, without its tree
+# (BarnesHutCuda::DIRECT_MASSIVE_MAX)
+DIRECT_MASSIVE_MAX = 256
 # Simulation.realism's toggles (Config::Simulation::Realism::OPTIONS): what of the Bodies section
 # acts, the relativistic bodies' 1PN fields (or with all_pairs_relativity, which refines it on All
 # Pairs, every body's: the EIH equations) and the oblate bodies' zonal harmonics, and the
@@ -259,14 +263,16 @@ def legend_key(bodies, group):
 def estimate_ips(algorithm, n, theta, massive=None, flatness=1.0):
     """Iterations per second, fitted to measurements on a Ryzen 9 9950X3D (8 cores) + RTX 5070 Ti
     in a headless session: within 0.93-1.17x for All Pairs, for the GPU tree within 0.84-1.26x of
-    the generated scenarios but solar-system-full's 1.58x (its `measured_speed`; 0.8-1.7x of the
-    spheres and disks it was also fitted to, worst at
-    small theta) and for the CPU tree within 0.87-1.08x but galaxy-barred's 1.48x. `massive`
-    bodies (default: all) pull the others; the trees' walks skip the cells of massless ones, so
-    test particles among a few massive bodies cost little more than their sort and build. They
-    also depend on how flat the massive bodies are (massive_flatness(): 0 for a plane, about 0.1
-    for thick disks, 0.4-0.7 for disk galaxies in their halos, 0.7-1 for spheroids): at the same
-    theta, disks cost about half what spheroids do.
+    the generated scenarios (0.8-1.7x of the spheres and disks it was also fitted to, worst at
+    small theta), for the GPU's direct summation within 0.91-1.01x of them (0.86-1.21x of a
+    thousand to a million bodies of which 1 to 256 have a mass) and for the CPU tree within
+    0.87-1.08x but galaxy-barred's 1.48x. `massive` bodies (default: all) pull the others; the
+    trees' walks skip the cells of massless ones, so test particles among massive bodies cost
+    the trees little more than their sort and build, and the GPU nothing of those while the
+    massive ones are few. The trees also depend on how flat the massive bodies are
+    (massive_flatness(): 0 for a plane, about 0.1 for thick disks, 0.4-0.7 for disk galaxies in
+    their halos, 0.7-1 for spheroids): at the same theta, disks cost about half what spheroids
+    do.
 
     All Pairs:   single threaded, ~0.4 ns per pair (a bit more for small systems) plus ~30 ns per
                  iteration (1.29M it/s for 44 bodies, 52k for 300, 5k for 1k).
@@ -280,10 +286,19 @@ def estimate_ips(algorithm, n, theta, massive=None, flatness=1.0):
                  per body (sort, build, integration), plus the walk: 0.63 ns (1 + 0.94 flatness)
                  theta^-2 per body, at least ~68 us (a few groups' walks, one after the other),
                  times m. Measured on Plummer spheres: 14k it/s for 300 bodies, 4.2k / 5.3k / 6.0k
-                 for 4k at theta = 0.5 / 0.7 / 1, 157 / 310 / 435 for 1M; Saturn's rings (250k
-                 massless particles, 16 moons) 3.1k.
+                 for 4k at theta = 0.5 / 0.7 / 1, 157 / 310 / 435 for 1M. With at most
+                 DIRECT_MASSIVE_MAX bodies with a mass, no tree: ~7.9 us of fixed costs, plus
+                 96 ns (1 + massive / 730) per body with a mass (their pulls on each other, in
+                 double precision), plus per body the larger of 0.19 ns (moving it: memory) and
+                 0.05 ns + 2.0 ps per body with a mass (their pulls on it). Measured: Saturn's
+                 rings (250k massless particles, 16 moons) 19.3k it/s, where the tree made 3.0k;
+                 a million particles among the Solar System's 44 bodies 5.4k (0.8k).
     `theta` is the opening angle of both trees: a cell's side over its distance.
     """
+    if algorithm == BH_GPU and (n if massive is None else massive) <= DIRECT_MASSIVE_MAX:
+        pulling = n if massive is None else massive
+        return 1.0 / (7.9e-6 + 96e-9 * pulling * (1 + pulling / 730)
+                      + n * max(0.19e-9, 0.05e-9 + 2.0e-12 * pulling))
     m = 1.0 if massive is None else massive / (massive + 0.063 * n)
     if algorithm == ALL_PAIRS:
         pairs = n * (n - 1) / 2
@@ -314,6 +329,15 @@ def massive_flatness(b, share=0.1, samples=100):
     tree = cKDTree(pos)
     centres = np.random.default_rng(0).choice(len(pos), min(samples, len(pos)), replace=False)
     return float(np.median([flatness(pos[tree.query(pos[i], k=k)[1]]) for i in centres]))
+
+
+def sums_exactly(algorithm, b):
+    """Whether `algorithm` sums the pulls on the bodies of `b` with a mass pair by pair, in double
+    precision: All Pairs, and the GPU while it sums directly (at most DIRECT_MASSIVE_MAX bodies
+    with a mass). Their energy and angular momentum then change by rounding and the timestep's
+    error alone, not by a tree's force errors."""
+    return algorithm == ALL_PAIRS or (
+            algorithm == BH_GPU and int((b.mass > 0).sum()) <= DIRECT_MASSIVE_MAX)
 
 
 def choose_algorithm(n):
@@ -1166,9 +1190,6 @@ class Scenario:
     pairs: list = field(default_factory=list)  # BoundPairs (tight orbits that must hold)
     trails: float = 0.0  # trail fade time [s]
     algorithm: str | None = None  # None: by body count
-    # Its measured speed (bench, steps/s at full scale on the reference machine) over
-    # estimate_ips()'s, where that model is off
-    measured_speed: float = 1.0
     theta: float = 0.3  # Barnes-Hut opening angle (cell side / distance), see the module docstring
     tips: list = field(default_factory=list)
     check_time: float = 0.0  # simulated time --verify runs (default: 3 show periods)
@@ -2809,10 +2830,12 @@ def saturn_rings(rng, scale, realism=()):
             reference_radius=150 * KM,
             body_data={"Saturn": data} | {m.name: body_entry(m.name) for m in moons},
             realism=realism,
-            # bench, GPU, 3.1k steps/s without; Mimas' node 1.004 of the theory at every
-            # interval (the --verify check). Rings and moons placed for the other field are 60 to
-            # 90 times thicker after 20 days (0.0003-0.00044 degrees against 5e-6).
-            realism_options=[RealismOption("oblateness", "Oblateness", 0.77, "Mimas' node "
+            # bench, GPU, 19.3k steps/s without, 7.0k with (13.4k and 17.4k every 4 and 16
+            # steps: the pass over the ring particles for Saturn takes 91 us, the step without it
+            # 52); Mimas' node 1.004 of the theory at every interval (the --verify check). Rings
+            # and moons placed for the other field are 60 to 90 times thicker after 20 days
+            # (0.0003-0.00044 degrees against 5e-6).
+            realism_options=[RealismOption("oblateness", "Oblateness", 0.36, "Mimas' node "
                     "regresses 20\u00b0 in 20 days, not 0.02\u00b0, as theory says",
                     caveat=(
                             "Its rings and moons were placed on the circles of Saturn's oblate "
@@ -3145,11 +3168,7 @@ def solar_system_full(rng, scale):
             View(6 * AU, elevation=30), show_period=io_period, show_seconds=6,
             dt_max=orbital_period(mu[dt_planet], inner[dt_planet]) / STEPS_PER_ORBIT,
             dt_max_reason=f"{possessive(dt_planet)} innermost ring", pairs=pairs, trails=0.3,
-            theta=0.6,
-            # bench: 744 steps/s, where estimate_ips() has 1,178. Half a million test particles
-            # spread over the belts among 44 massive bodies cost 732 us a step, the model 483 (it
-            # was fitted to 17 massive bodies among 50,000); Saturn's rings 524 (443)
-            measured_speed=0.63, check_time=20 * DAY,
+            theta=0.6, check_time=20 * DAY,
             check=combined(*(bound_fraction_check(f"ring particles of {planet}",
                     ids_with_prefix(f"{planet.lower()}-ring-"), planet, a_tolerance=0.01,
                     required=0.999) for planet in ("Saturn", "Uranus")),
@@ -3947,7 +3966,7 @@ def plan(sc):
     if "all_pairs_relativity" in sc.realism and algorithm != ALL_PAIRS:
         raise ValueError(f"all_pairs_relativity needs {ALL_PAIRS}, not {algorithm}")
     ips = estimate_ips(algorithm, n, sc.theta, int((sc.bodies.mass > 0).sum()), flatness) * (
-            realism_speed(sc.realism_options, acting)) * sc.measured_speed
+            realism_speed(sc.realism_options, acting))
     limits = [(sc.dt_max, sc.dt_max_reason)]
     limits += [(p.dt_limit, f"{p.secondary} around {p.primary}") for p in sc.pairs]
     dt_max, limiter = min(limits, key=lambda lim: lim[0])
@@ -4079,11 +4098,14 @@ def validate_bodies(b):
         raise ValueError("invalid bodies: " + "; ".join(problems))
 
 
+CSV_EXACT_MAX_BODIES = 100_000
+
+
 def write_csv(path, b):
-    """Full round-trip precision up to 100k bodies, 10 significant digits above (positions then
-    stay ~1e-10 of the system size, far below any softening length)."""
+    """Full round-trip precision up to CSV_EXACT_MAX_BODIES, 10 significant digits above
+    (positions then stay ~1e-10 of the system size, far below any softening length)."""
     row = "{},{!r},{!r},{!r},{!r},{!r},{!r},{!r}\n"
-    if len(b) > 100_000:
+    if len(b) > CSV_EXACT_MAX_BODIES:
         row = "{},{!r},{:.10g},{:.10g},{:.10g},{:.10g},{:.10g},{:.10g}\n"
     with open(path, "w") as f:
         f.write("id,mass,x,y,z,vel_x,vel_y,vel_z\n")
@@ -4438,7 +4460,7 @@ def compare(sc, final, p, duration, midway=None, final_data=None):
         e0 = total_energy(init, eps) + extra_energy(sc, init, acting, sc.body_data)
         e1 = total_energy(final, eps) + extra_energy(sc, final, acting, final_data)
         drift = abs(e1 / e0 - 1)
-        tol = 1e-3 if p.algorithm == ALL_PAIRS else 1e-2
+        tol = 1e-3 if sums_exactly(p.algorithm, init) else 1e-2
         terms = [term for option, term in (("oblateness", "the zonal harmonics' potential"),
                 ("relativity", "the 1PN terms")) if option in acting]
         terms = f" (with {' and '.join(terms)})" if terms else ""
@@ -4451,11 +4473,11 @@ def compare(sc, final, p, duration, midway=None, final_data=None):
         label = f" of {sc.virial_prefix}*" if sc.virial_prefix else ""
         print(f"  info: 10/50/90% mass radii{label} " + ", ".join(
                 f"{fmt_dist(a)} -> {fmt_dist(b)}" for a, b in zip(r0, r1)))
-    # Exact for All Pairs (pairwise central forces), up to the force errors for the trees, and the
-    # 1PN terms to first order, with the spins of the bodies whose poles precess. The other oblate
-    # bodies' fixed poles don't take up the torques of their zonal harmonics: a single body's
-    # conserve the component along its pole, several bodies' are allowed what their torques could
-    # change in the run.
+    # Exact for All Pairs and the GPU's direct sums (pairwise central forces; from a CSV of 10
+    # digits, to those), up to the force errors for the trees, and the 1PN terms to first order,
+    # with the spins of the bodies whose poles precess. The other oblate bodies' fixed poles don't
+    # take up the torques of their zonal harmonics: a single body's conserve the component along
+    # its pole, several bodies' are allowed what their torques could change in the run.
     all_pairs = "all_pairs_relativity" in acting
     l0, scale = angular_momentum(init, relativistic, all_pairs)
     l1, _ = angular_momentum(final, [final.index(init.ids[k]) for k in relativistic], all_pairs)
@@ -4470,7 +4492,9 @@ def compare(sc, final, p, duration, midway=None, final_data=None):
                 f'{t / DEG * 3600:.4g}"' for t in turned))
     all_oblate_ids = oblate_ids
     oblate_ids = [i for i in oblate_ids if i not in spinning_ids]  # whose fixed poles don't turn
-    tol = 1e-9 if p.algorithm == ALL_PAIRS else 1e-3
+    tol = 1e-3
+    if sums_exactly(p.algorithm, init):
+        tol = 1e-9 if len(init) <= CSV_EXACT_MAX_BODIES else 1e-8
     allowed, why = tol, ""
     if relativistic:
         second_order = sum(relativistic_allowance(init, k, duration) for k in relativistic) / scale

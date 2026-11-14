@@ -49,6 +49,11 @@
 // the cell their closest consecutive bodies share are retried body by body, whose separations keep
 // single precision relative to themselves (see SPREAD_FACTOR). Nodes keep their mass moments
 // relative to one of their bodies, and forces are summed with compensation.
+//
+// Direct summation (BarnesHutCuda::direct, a universe with few bodies with a mass) replaces steps
+// 2, 3, 5 and 6 by kick_massive and direct_forces: the bodies stay in their original order, the
+// bodies with a mass sum each other's pulls in double precision, and those without one sum theirs
+// in single precision.
 
 namespace {
 constexpr uint32_t BLOCK_SIZE = 256;
@@ -164,6 +169,11 @@ using TreeNode = BarnesHutCuda::TreeNode;
 using NodeChildren = BarnesHutCuda::NodeChildren;
 using Arrival = BarnesHutCuda::Arrival;
 using Seed = BarnesHutCuda::Seed;
+
+// The tree is of two bodies at least: a universe with fewer bodies with a mass is summed directly,
+// a thread of kick_massive's blocks a pull
+static_assert(BarnesHutCuda::DIRECT_MASSIVE_MAX >= 1
+              && BarnesHutCuda::DIRECT_MASSIVE_MAX <= BLOCK_SIZE);
 
 // `bodies` is copied to and from double3 arrays
 static_assert(sizeof(double3) == sizeof(sf::Vector3<double>)
@@ -888,6 +898,8 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
 
     const float softening_sq = frame->softening_sq;
     const double acc_kick = frame->acc_factor * kick;
+    // A tree has two bodies at least (see DIRECT_MASSIVE_MAX). The check stays: without it the
+    // kernel's registers fall otherwise, and tidal-disruption ran 0.5% slower.
     const int32_t root_node = n > 1 ? *root : -1;
     // The retry pass takes the bodies of abandoned and spread out groups one by one, and never
     // abandons them
@@ -1139,6 +1151,137 @@ __global__ void __launch_bounds__(FORCE_WARPS * WARP_SIZE)
     }
 }
 
+// Direct summation's bodies with a mass (`massive`, their indices, and `mu`, G times their
+// masses), a block each: its threads sum the others' pulls on it, a pull each, in double
+// precision, as All Pairs sums them with the softening in metres (`softening_sq`), and kick it,
+// by its extra forces too if `extra_acc` is given: its velocity takes both kicks summed, as on the
+// CPU (see AllPairsSim::kick_with_extra()). They are few, so that costs little, and the planets
+// and moons among a million particles move as exactly as on the CPU (summed by each body's own
+// thread, 64 pulls took 22 us, a tenth of a million bodies' step). Each block also notes where
+// its body is as the iteration starts, as a two-float in tree units with its mass, for its pull
+// on the bodies without one: direct_forces moves the bodies while it reads these.
+__global__ void __launch_bounds__(BLOCK_SIZE)
+        kick_massive(const uint32_t* __restrict__ massive, const double* __restrict__ mu,
+                uint32_t count, const double3* __restrict__ pos, const float* __restrict__ mass,
+                const Frame* __restrict__ frame, const double3* __restrict__ extra_acc,
+                double softening_sq, double kick, double extra_kick, double3* vel,
+                float4* massive_hi, float4* massive_lo) {
+    __shared__ double3 warp_sums[BLOCK_SIZE / WARP_SIZE];
+    const uint32_t body = massive[blockIdx.x];
+    const double3 x = pos[body];
+    double3 pull = make_double3(0.0, 0.0, 0.0);
+    if (threadIdx.x < count) {
+        // Itself among them: a separation of 0 pulls nothing, the softening having a floor
+        const double3 at = pos[massive[threadIdx.x]];
+        const double dx = at.x - x.x;
+        const double dy = at.y - x.y;
+        const double dz = at.z - x.z;
+        const double inv_dist = rsqrt(dx * dx + dy * dy + dz * dz + softening_sq);
+        const double f = mu[threadIdx.x] * inv_dist * inv_dist * inv_dist;
+        pull = make_double3(dx * f, dy * f, dz * f);
+    }
+    const double3 sum = Device::block_sum(pull, warp_sums);
+    if (threadIdx.x == 0) {
+        double3 change = make_double3(sum.x * kick, sum.y * kick, sum.z * kick);
+        if (extra_acc) {
+            const double3 extra = extra_acc[body];
+            change.x += extra.x * extra_kick;
+            change.y += extra.y * extra_kick;
+            change.z += extra.z * extra_kick;
+        }
+        double3 v = vel[body];
+        v.x += change.x;
+        v.y += change.y;
+        v.z += change.z;
+        vel[body] = v;
+        const double scale = frame->scale;
+        Device::to_two_float((x.x - frame->origin_x) * scale, (x.y - frame->origin_y) * scale,
+                (x.z - frame->origin_z) * scale, mass[body], massive_hi[blockIdx.x],
+                massive_lo[blockIdx.x]);
+    }
+}
+
+// Without a tree: every body without a mass sums the pulls of the `massive_count` bodies with one
+// (kick_massive has kicked those) and is kicked, by its extra forces too if `extra_acc` is given,
+// and every body is drifted as compute_forces does, the bodies in their original order. The pulls
+// are in single precision between two-float positions, so relative to each separation, as the
+// tree's body by body retries are, and summed with compensation.
+__global__ void __launch_bounds__(BLOCK_SIZE)
+        direct_forces(const float4* __restrict__ massive_hi, const float4* __restrict__ massive_lo,
+                uint32_t massive_count, const float* __restrict__ mass,
+                const Frame* __restrict__ frame, const double3* __restrict__ extra_acc,
+                uint32_t n, double kick, double extra_kick, double drift, Counters* counters,
+                double3* pos, double3* vel, double3* pos_out, double3* vel_out) {
+    using Bits = unsigned long long;
+    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    Bits x_min = UINT64_MAX, x_max = 0, y_min = UINT64_MAX, y_max = 0, z_min = UINT64_MAX,
+         z_max = 0;
+    if (i < n) {
+        double3 x = pos[i];
+        double3 v = vel[i];
+        if (!(mass[i] > 0.0f)) {
+            const double scale = frame->scale;
+            const float softening = frame->softening_sq;
+            float4 hi, lo;
+            Device::to_two_float((x.x - frame->origin_x) * scale, (x.y - frame->origin_y) * scale,
+                    (x.z - frame->origin_z) * scale, 0.0f, hi, lo);
+            Device::KahanSum acc_x, acc_y, acc_z;
+            for (uint32_t k = 0; k < massive_count; k++) {
+                const float4 at_hi = massive_hi[k];
+                const float4 at_lo = massive_lo[k];
+                const float dx = (at_hi.x - hi.x) + (at_lo.x - lo.x);
+                const float dy = (at_hi.y - hi.y) + (at_lo.y - lo.y);
+                const float dz = (at_hi.z - hi.z) + (at_lo.z - lo.z);
+                const float dist_sq = fmaf(dx, dx, fmaf(dy, dy, fmaf(dz, dz, softening)));
+                const float inv_dist = rsqrtf(dist_sq);
+                const float f = at_hi.w * inv_dist * inv_dist * inv_dist;
+                acc_x.add(dx * f);
+                acc_y.add(dy * f);
+                acc_z.add(dz * f);
+            }
+            const double acc_kick = frame->acc_factor * kick;
+            v.x += acc_x.value() * acc_kick;
+            v.y += acc_y.value() * acc_kick;
+            v.z += acc_z.value() * acc_kick;
+            if (extra_acc) {
+                const double3 extra = extra_acc[i];
+                v.x += extra.x * extra_kick;
+                v.y += extra.y * extra_kick;
+                v.z += extra.z * extra_kick;
+            }
+        }
+        x.x += v.x * drift;
+        x.y += v.y * drift;
+        x.z += v.z * drift;
+        vel[i] = v;
+        pos[i] = x;
+        if (pos_out) {
+            pos_out[i] = x;
+            vel_out[i] = v;
+        }
+        x_min = x_max = Device::ordered(x.x);
+        y_min = y_max = Device::ordered(x.y);
+        z_min = z_max = Device::ordered(x.z);
+    }
+    // Bounding box for the next iteration's root cell, which the two-floats are in units of
+    const auto bits_min = [](Bits a, Bits b) { return min(a, b); };
+    const auto bits_max = [](Bits a, Bits b) { return max(a, b); };
+    x_min = Device::warp_reduce(x_min, bits_min);
+    x_max = Device::warp_reduce(x_max, bits_max);
+    y_min = Device::warp_reduce(y_min, bits_min);
+    y_max = Device::warp_reduce(y_max, bits_max);
+    z_min = Device::warp_reduce(z_min, bits_min);
+    z_max = Device::warp_reduce(z_max, bits_max);
+    if (threadIdx.x % WARP_SIZE == 0) {
+        atomicMin(&counters->bounds[0], x_min);
+        atomicMax(&counters->bounds[1], x_max);
+        atomicMin(&counters->bounds[2], y_min);
+        atomicMax(&counters->bounds[3], y_max);
+        atomicMin(&counters->bounds[4], z_min);
+        atomicMax(&counters->bounds[5], z_max);
+    }
+}
+
 // Scatters the sorted bodies back to their original order for the copy to the host
 __global__ void unsort_bodies(const double3* __restrict__ pos, const double3* __restrict__ vel,
         const uint32_t* __restrict__ id, uint32_t n, double3* pos_out, double3* vel_out) {
@@ -1161,20 +1304,47 @@ __global__ void unsort_bodies(const double3* __restrict__ pos, const double3* __
 // 32, the tree 80 (nodes and their children), its build 165 (seeds, arrivals, prefix lengths and
 // merge bounds) and the retried bodies 4. The traversal stacks add 32 KB per resident warp. Extra
 // forces add 32 bytes per body (the masses in kg, in the original order, and the extra
-// accelerations), and 24 per source and BLOCK_SIZE bodies (the reactions by block).
+// accelerations), and 24 per source and BLOCK_SIZE bodies (the reactions by block). Direct
+// summation takes 104 bytes per body: the bodies and their copy back.
 void BarnesHutCuda::init_device_resources() {
     const auto alloc = [](auto*& ptr, size_t count) {
         CUDA_CHECK(cudaMalloc(&ptr, sizeof(*ptr) * std::max<size_t>(count, 1)));
     };
 
-    int device;
-    CUDA_CHECK(cudaGetDevice(&device));
-    int sm_count;
-    CUDA_CHECK(cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device));
-    int force_blocks_per_sm;
-    CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&force_blocks_per_sm,
-            Kernel::compute_forces, FORCE_WARPS * WARP_SIZE, 0));
-    force_blocks = force_blocks_per_sm * sm_count;
+    // The masses in units of their total, as the tree takes them: a body pulls if its is above 0
+    for (uint64_t i = 0; i < bodies.n; i++) {
+        total_mass += bodies.mass(i);
+    }
+    if (!(total_mass > 0.0)) {
+        total_mass = 1.0;  // no gravity at all, any scale works
+    }
+    std::vector<float> mass(n);
+    std::vector<uint32_t> id(n);
+    std::vector<uint32_t> massive_index;
+    std::vector<double> massive_mu;
+    for (uint32_t i = 0; i < n; i++) {
+        mass[i] = static_cast<float>(bodies.mass(i) / total_mass);
+        id[i] = i;
+        if (mass[i] > 0.0f) {
+            massive_index.push_back(i);
+            massive_mu.push_back(Constants::Simulation::G * bodies.mass(i));
+        }
+    }
+    massive_count = static_cast<uint32_t>(massive_index.size());
+    direct = massive_count <= DIRECT_MASSIVE_MAX;
+    Log::info("Barnes-Hut GPU: {} of {} bodies have a mass, {}", massive_count, n,
+            direct ? "whose pulls are summed directly, without a tree" : "in a tree");
+
+    if (!direct) {
+        int device;
+        CUDA_CHECK(cudaGetDevice(&device));
+        int sm_count;
+        CUDA_CHECK(cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount, device));
+        int force_blocks_per_sm;
+        CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&force_blocks_per_sm,
+                Kernel::compute_forces, FORCE_WARPS * WARP_SIZE, 0));
+        force_blocks = force_blocks_per_sm * sm_count;
+    }
 
     CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
     CUDA_CHECK(cudaStreamCreateWithFlags(&copy_stream, cudaStreamNonBlocking));
@@ -1187,44 +1357,57 @@ void BarnesHutCuda::init_device_resources() {
     alloc(vel_d, n);
     alloc(mass_d, n);
     alloc(id_d, n);
-    alloc(pos_alt_d, n);
-    alloc(vel_alt_d, n);
-    alloc(mass_alt_d, n);
-    alloc(id_alt_d, n);
-    alloc(keys_d, n);
-    alloc(keys_alt_d, n);
-    alloc(order_d, n);
-    alloc(order_alt_d, n);
-    alloc(body_hi_d, n);
-    alloc(body_lo_d, n);
-    alloc(key_delta_d, n);
-    alloc(seeds_d, n);
-    alloc(arrivals_d, 2 * static_cast<size_t>(n));
-    alloc(merge_bound_d, n);
-    alloc(nodes_d, n);
-    alloc(children_d, n);
-    alloc(root_d, 1);
-    alloc(open_sq_by_level_d, MAX_TREE_DEPTH);
     alloc(frame_d, 1);
     alloc(counters_d, 1);
-    alloc(retry_bodies_d, n);
-    alloc(stacks_d, static_cast<size_t>(force_blocks) * FORCE_WARPS * STACK_CAPACITY);
     alloc(pos_out_d, n);
     alloc(vel_out_d, n);
-    CUDA_CHECK(cub::DeviceRadixSort::SortPairs(nullptr, sort_temp_bytes, keys_d, keys_alt_d,
-            order_d, order_alt_d, n, 0, KEY_BITS));
-    CUDA_CHECK(cudaMalloc(&sort_temp_d, sort_temp_bytes));
-
-    // Nodes of level l have cells of side 2^-l, levels past AXIS_BITS only split equal keys
-    float open_sq_by_level[MAX_TREE_DEPTH];
-    for (int32_t level = 0; level < MAX_TREE_DEPTH; level++) {
-        const double open_sq = std::ldexp(inv_theta_sq, -2 * std::min(level, AXIS_BITS));
-        open_sq_by_level[level] = static_cast<float>(std::min<double>(open_sq, FLT_MAX));
+    if (direct) {
+        alloc(massive_index_d, massive_count);
+        alloc(massive_mu_d, massive_count);
+        alloc(massive_hi_d, massive_count);
+        alloc(massive_lo_d, massive_count);
+        CUDA_CHECK(cudaMemcpy(massive_index_d, massive_index.data(),
+                sizeof(uint32_t) * massive_count, cudaMemcpyHostToDevice));
+        CUDA_CHECK(cudaMemcpy(massive_mu_d, massive_mu.data(), sizeof(double) * massive_count,
+                cudaMemcpyHostToDevice));
     }
-    CUDA_CHECK(cudaMemcpy(open_sq_by_level_d, open_sq_by_level, sizeof(open_sq_by_level),
-            cudaMemcpyHostToDevice));
+    else {
+        alloc(pos_alt_d, n);
+        alloc(vel_alt_d, n);
+        alloc(mass_alt_d, n);
+        alloc(id_alt_d, n);
+        alloc(keys_d, n);
+        alloc(keys_alt_d, n);
+        alloc(order_d, n);
+        alloc(order_alt_d, n);
+        alloc(body_hi_d, n);
+        alloc(body_lo_d, n);
+        alloc(key_delta_d, n);
+        alloc(seeds_d, n);
+        alloc(arrivals_d, 2 * static_cast<size_t>(n));
+        alloc(merge_bound_d, n);
+        alloc(nodes_d, n);
+        alloc(children_d, n);
+        alloc(root_d, 1);
+        alloc(open_sq_by_level_d, MAX_TREE_DEPTH);
+        alloc(retry_bodies_d, n);
+        alloc(stacks_d, static_cast<size_t>(force_blocks) * FORCE_WARPS * STACK_CAPACITY);
+        CUDA_CHECK(cub::DeviceRadixSort::SortPairs(nullptr, sort_temp_bytes, keys_d, keys_alt_d,
+                order_d, order_alt_d, n, 0, KEY_BITS));
+        CUDA_CHECK(cudaMalloc(&sort_temp_d, sort_temp_bytes));
 
-    // compute_forces collects the bounding box for the next iteration, the first one's is set here
+        // Nodes of level l have cells of side 2^-l, levels past AXIS_BITS only split equal keys
+        float open_sq_by_level[MAX_TREE_DEPTH];
+        for (int32_t level = 0; level < MAX_TREE_DEPTH; level++) {
+            const double open_sq = std::ldexp(inv_theta_sq, -2 * std::min(level, AXIS_BITS));
+            open_sq_by_level[level] = static_cast<float>(std::min<double>(open_sq, FLT_MAX));
+        }
+        CUDA_CHECK(cudaMemcpy(open_sq_by_level_d, open_sq_by_level, sizeof(open_sq_by_level),
+                cudaMemcpyHostToDevice));
+    }
+
+    // The force kernel collects the bounding box for the next iteration, the first one's is set
+    // here
     Counters counters{.bounds = {UINT64_MAX, 0, UINT64_MAX, 0, UINT64_MAX, 0}};
     for (uint64_t i = 0; i < bodies.n; i++) {
         const auto& p = bodies.pos(i);
@@ -1237,18 +1420,6 @@ void BarnesHutCuda::init_device_resources() {
     }
     CUDA_CHECK(cudaMemcpy(counters_d, &counters, sizeof(Counters), cudaMemcpyHostToDevice));
 
-    for (uint64_t i = 0; i < bodies.n; i++) {
-        total_mass += bodies.mass(i);
-    }
-    if (!(total_mass > 0.0)) {
-        total_mass = 1.0;  // no gravity at all, any scale works
-    }
-    std::vector<float> mass(n);
-    std::vector<uint32_t> id(n);
-    for (uint32_t i = 0; i < n; i++) {
-        mass[i] = static_cast<float>(bodies.mass(i) / total_mass);
-        id[i] = i;
-    }
     CUDA_CHECK(cudaMemcpy(pos_d, bodies.pos_data(), sizeof(double3) * n, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(vel_d, bodies.vel_data(), sizeof(double3) * n, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(mass_d, mass.data(), sizeof(float) * n, cudaMemcpyHostToDevice));
@@ -1305,6 +1476,7 @@ void BarnesHutCuda::release_device_resources() {
                  body_hi_d, body_lo_d, key_delta_d, seeds_d, arrivals_d, merge_bound_d, nodes_d,
                  children_d, root_d, open_sq_by_level_d, frame_d, counters_d, retry_bodies_d,
                  stacks_d, sources_d, source_slot_d, mass_kg_d, extra_acc_d, reaction_sums_d,
+                 massive_index_d, massive_mu_d, massive_hi_d, massive_lo_d,
                  pos_out_d, vel_out_d}) {
         if (ptr) {
             check(cudaFree(ptr));
@@ -1325,55 +1497,77 @@ void BarnesHutCuda::release_device_resources() {
     }
 }
 
+// The extra forces' accelerations of the bodies as they are on the device, sorted or not, and the
+// sources' in return
+void BarnesHutCuda::queue_extra_forces() {
+    const uint32_t grid = (n + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    const uint32_t sources = static_cast<uint32_t>(extra_sources.size());
+    Kernel::locate_sources<<<grid, BLOCK_SIZE, 0, stream>>>(id_d, n, sources_d, sources,
+            source_slot_d);
+    const auto extra_kernel = get_extra_lag() != 0.0 ? Kernel::compute_extra_forces<true>
+                                                     : Kernel::compute_extra_forces<false>;
+    extra_kernel<<<grid, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d, sources, pos_d, vel_d,
+            id_d, mass_kg_d, n, get_velocity_lag(), get_extra_lag(), extra_acc_d,
+            reaction_sums_d);
+    Kernel::add_extra_reactions<<<sources, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d,
+            reaction_sums_d, grid, extra_acc_d);
+}
+
 void BarnesHutCuda::step(double kick, double drift, double extra_kick) {
     if (n == 0) {
         return;
     }
     const uint32_t grid = (n + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    // Known extra forces are in the bodies' order still: they haven't moved since, so the sorted
+    // ones keep their keys and order
+    const bool evaluate_extra = extra_kick != 0.0 && !extra_forces_known();
+    const double3* const extra_acc = extra_kick != 0.0 ? extra_acc_d : nullptr;
 
     Kernel::start_iteration<<<1, 1, 0, stream>>>(epsilon_squared,
             Constants::Simulation::G * total_mass, counters_d, frame_d);
-    Kernel::compute_keys<<<grid, BLOCK_SIZE, 0, stream>>>(pos_d, n, frame_d, keys_d, order_d);
-    CUDA_CHECK(cub::DeviceRadixSort::SortPairs(sort_temp_d, sort_temp_bytes, keys_d, keys_alt_d,
-            order_d, order_alt_d, n, 0, KEY_BITS, stream));
-    Kernel::reorder_bodies<<<grid, BLOCK_SIZE, 0, stream>>>(order_alt_d, keys_alt_d, frame_d, n,
-            pos_d, vel_d, mass_d, id_d, pos_alt_d, vel_alt_d, mass_alt_d, id_alt_d, body_hi_d,
-            body_lo_d, key_delta_d, merge_bound_d);
-    std::swap(pos_d, pos_alt_d);
-    std::swap(vel_d, vel_alt_d);
-    std::swap(mass_d, mass_alt_d);
-    std::swap(id_d, id_alt_d);
-
-    // Known extra forces are in Hilbert order still: the bodies haven't moved since, so they keep
-    // their keys and order
-    if (extra_kick != 0.0 && !extra_forces_known()) {
-        const uint32_t sources = static_cast<uint32_t>(extra_sources.size());
-        Kernel::locate_sources<<<grid, BLOCK_SIZE, 0, stream>>>(id_d, n, sources_d, sources,
-                source_slot_d);
-        const auto extra_kernel = get_extra_lag() != 0.0 ? Kernel::compute_extra_forces<true>
-                                                         : Kernel::compute_extra_forces<false>;
-        extra_kernel<<<grid, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d, sources, pos_d,
-                vel_d, id_d, mass_kg_d, n, get_velocity_lag(), get_extra_lag(), extra_acc_d,
-                reaction_sums_d);
-        Kernel::add_extra_reactions<<<sources, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d,
-                reaction_sums_d, grid, extra_acc_d);
+    // Stage the bodies for the copy to the host, unless the previous copy is still in flight
+    const bool copy = cudaEventQuery(copy_done) == cudaSuccess;
+    if (direct) {
+        if (evaluate_extra) {
+            queue_extra_forces();
+        }
+        if (massive_count > 0) {
+            Kernel::kick_massive<<<massive_count, BLOCK_SIZE, 0, stream>>>(massive_index_d,
+                    massive_mu_d, massive_count, pos_d, mass_d, frame_d, extra_acc,
+                    epsilon_squared, kick, extra_kick, vel_d, massive_hi_d, massive_lo_d);
+        }
+        Kernel::direct_forces<<<grid, BLOCK_SIZE, 0, stream>>>(massive_hi_d, massive_lo_d,
+                massive_count, mass_d, frame_d, extra_acc, n, kick, extra_kick, drift, counters_d,
+                pos_d, vel_d, copy ? pos_out_d : nullptr, copy ? vel_out_d : nullptr);
     }
+    else {
+        Kernel::compute_keys<<<grid, BLOCK_SIZE, 0, stream>>>(pos_d, n, frame_d, keys_d, order_d);
+        CUDA_CHECK(cub::DeviceRadixSort::SortPairs(sort_temp_d, sort_temp_bytes, keys_d,
+                keys_alt_d, order_d, order_alt_d, n, 0, KEY_BITS, stream));
+        Kernel::reorder_bodies<<<grid, BLOCK_SIZE, 0, stream>>>(order_alt_d, keys_alt_d, frame_d,
+                n, pos_d, vel_d, mass_d, id_d, pos_alt_d, vel_alt_d, mass_alt_d, id_alt_d,
+                body_hi_d, body_lo_d, key_delta_d, merge_bound_d);
+        std::swap(pos_d, pos_alt_d);
+        std::swap(vel_d, vel_alt_d);
+        std::swap(mass_d, mass_alt_d);
+        std::swap(id_d, id_alt_d);
 
-    if (n > 1) {
+        if (evaluate_extra) {
+            queue_extra_forces();
+        }
+
         Kernel::build_lower_nodes<<<grid, BLOCK_SIZE, 0, stream>>>(n, key_delta_d, body_hi_d,
                 body_lo_d, open_sq_by_level_d, counters_d, seeds_d, nodes_d, children_d, root_d);
         Kernel::build_upper_nodes<<<grid, BLOCK_SIZE, 0, stream>>>(n, key_delta_d, body_hi_d,
                 body_lo_d, open_sq_by_level_d, counters_d, seeds_d, arrivals_d, merge_bound_d,
                 nodes_d, children_d, root_d);
-    }
-    // Stage the bodies for the copy to the host, unless the previous copy is still in flight
-    const bool copy = cudaEventQuery(copy_done) == cudaSuccess;
-    for (const bool retry_pass : {false, true}) {
-        Kernel::compute_forces<<<force_blocks, FORCE_WARPS * WARP_SIZE, 0, stream>>>(nodes_d,
-                children_d, body_hi_d, body_lo_d, frame_d, root_d, key_delta_d, id_d,
-                extra_kick != 0.0 ? extra_acc_d : nullptr, n, kick, extra_kick, drift, retry_pass,
-                counters_d, retry_bodies_d, stacks_d, pos_d, vel_d, copy ? pos_out_d : nullptr,
-                copy ? vel_out_d : nullptr);
+        for (const bool retry_pass : {false, true}) {
+            Kernel::compute_forces<<<force_blocks, FORCE_WARPS * WARP_SIZE, 0, stream>>>(nodes_d,
+                    children_d, body_hi_d, body_lo_d, frame_d, root_d, key_delta_d, id_d,
+                    extra_acc, n, kick, extra_kick, drift, retry_pass, counters_d, retry_bodies_d,
+                    stacks_d, pos_d, vel_d, copy ? pos_out_d : nullptr,
+                    copy ? vel_out_d : nullptr);
+        }
     }
     CUDA_CHECK(cudaGetLastError());
     if (copy) {

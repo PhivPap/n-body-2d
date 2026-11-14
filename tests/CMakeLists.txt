@@ -136,6 +136,8 @@ add_test(NAME all-pairs-relativity-every-16-all-pairs
         COMMAND test-simulation all-pairs-relativity "All Pairs" 16)
 add_test(NAME stats-all-pairs COMMAND test-simulation stats "All Pairs")
 add_test(NAME stats-barnes-hut COMMAND test-simulation stats Barnes-Hut)
+add_test(NAME live-all-pairs COMMAND test-simulation live "All Pairs")
+add_test(NAME live-barnes-hut COMMAND test-simulation live Barnes-Hut)
 if(NBODY_CUDA)
     add_test(NAME orbit-barnes-hut-gpu COMMAND test-simulation orbit "Barnes-Hut GPU")
     add_test(NAME agreement-barnes-hut-gpu COMMAND test-simulation agreement "Barnes-Hut GPU")
@@ -164,6 +166,11 @@ if(NBODY_CUDA)
     add_test(NAME cadence-fourth-order-barnes-hut-gpu
             COMMAND test-simulation cadence "Barnes-Hut GPU" 1 4)
     add_test(NAME stats-barnes-hut-gpu COMMAND test-simulation stats "Barnes-Hut GPU")
+    add_test(NAME live-barnes-hut-gpu COMMAND test-simulation live "Barnes-Hut GPU")
+    add_test(NAME tiny-kicks-barnes-hut-gpu COMMAND test-simulation tiny-kicks "Barnes-Hut GPU")
+    add_test(NAME direct-barnes-hut-gpu COMMAND test-simulation direct "Barnes-Hut GPU")
+    add_test(NAME direct-every-16-barnes-hut-gpu
+            COMMAND test-simulation direct "Barnes-Hut GPU" 16)
     # Which refuse tesseral harmonics, tides and precessing poles
     foreach(test tesseral tides precessing-poles)
         add_test(NAME ${test}-barnes-hut-gpu COMMAND test-simulation ${test} "Barnes-Hut GPU")

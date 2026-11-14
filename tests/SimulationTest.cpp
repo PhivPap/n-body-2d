@@ -34,6 +34,16 @@ constexpr double DISK_RADIUS = 1e13;  // m
 constexpr double SOFTENING = 1e11;    // m
 constexpr double TIMESTEP = 1e5;      // s
 
+// The GPU sums the pulls of a universe's bodies with a mass directly, without its tree, while they
+// are at most BarnesHutCuda::DIRECT_MASSIVE_MAX (256): of these many stars, or planets with three
+// moons each, it builds its tree
+constexpr uint32_t TREE_STARS = 300;
+constexpr int TREE_PLANETS = 80;
+#ifdef NBODY_CUDA
+static_assert(TREE_STARS > BarnesHutCuda::DIRECT_MASSIVE_MAX
+              && 4 * TREE_PLANETS > BarnesHutCuda::DIRECT_MASSIVE_MAX);
+#endif
+
 // The extra forces are evaluated every so many steps: test-simulation's third argument, 1 by default
 uint32_t extra_force_interval = 1;
 // With the fourth-order integrator: a fourth argument of 4
@@ -126,18 +136,18 @@ Bodies plummer_sphere(uint32_t n, uint64_t seed) {
             std::vector<Vector>(n));
 }
 
-// A star with ten planets 0.4 to 40 AU away in all directions, each with three moons 1e7 to 2e9 m
-// from it, at rest: groups of 32 consecutive bodies span the system, while a moon is a millionth
-// of it from its planet. Among `particles` small bodies 0.3 to 45 AU from the star, if any: every
-// 50th an asteroid of 1e15 to 1e20 kg, alone among them, the others massless.
-Bodies moon_system(uint64_t seed, uint32_t particles = 0) {
+// A star with `planets` planets 0.4 to 40 AU away in all directions, each with three moons 1e7 to
+// 2e9 m from it, at rest: groups of 32 consecutive bodies span the system, while a moon is a
+// millionth of it from its planet. Among `particles` small bodies 0.3 to 45 AU from the star, if
+// any: every 50th an asteroid of 1e15 to 1e20 kg, alone among them, the others massless.
+Bodies moon_system(uint64_t seed, uint32_t particles = 0, int planets = 10) {
     constexpr double AU = 1.496e11;  // m
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<double> uniform(0.0, 1.0);
     std::vector<std::string> id = {"star"};
     std::vector<double> mass = {SOLAR_MASS};
     std::vector<Vector> pos = {Vector()};
-    for (int planet = 0; planet < 10; planet++) {
+    for (int planet = 0; planet < planets; planet++) {
         const Vector at = 0.4 * AU * std::pow(100.0, uniform(rng)) * isotropic(rng);
         id.push_back("planet-" + std::to_string(planet));
         mass.push_back(1e24 * std::pow(1e3, uniform(rng)));
@@ -195,6 +205,61 @@ std::pair<Bodies, std::vector<Config::IndexedBodyData>> extra_force_system() {
                                          .pole = Vector(0.1, 0.4, 1.0)}}}};
 }
 
+// `bodies` with those from index `first` on without a mass
+Bodies without_masses(Bodies bodies, uint64_t first) {
+    for (uint64_t i = first; i < bodies.n; i++) {
+        bodies.mass(i) = 0.0;
+    }
+    return bodies;
+}
+
+// `bodies` and `others` in one universe
+Bodies joined(const Bodies& bodies, const Bodies& others) {
+    std::vector<std::string> id;
+    std::vector<double> mass;
+    std::vector<Vector> pos, vel;
+    for (const Bodies* part : {&bodies, &others}) {
+        for (uint64_t i = 0; i < part->n; i++) {
+            id.push_back(part->id(i));
+            mass.push_back(part->mass(i));
+            pos.push_back(part->pos(i));
+            vel.push_back(part->vel(i));
+        }
+    }
+    return Bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel));
+}
+
+// `bodies` with its first `count` after the others, and their entries of the Bodies section
+std::pair<Bodies, std::vector<Config::IndexedBodyData>> first_last(const Bodies& bodies,
+        std::vector<Config::IndexedBodyData> body_data, uint64_t count) {
+    std::vector<std::string> id;
+    std::vector<double> mass;
+    std::vector<Vector> pos, vel;
+    for (uint64_t k = 0; k < bodies.n; k++) {
+        const uint64_t i = (k + count) % bodies.n;
+        id.push_back(bodies.id(i));
+        mass.push_back(bodies.mass(i));
+        pos.push_back(bodies.pos(i));
+        vel.push_back(bodies.vel(i));
+    }
+    for (Config::IndexedBodyData& entry : body_data) {
+        entry.index = (entry.index + bodies.n - count) % bodies.n;
+    }
+    return {Bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel)),
+            std::move(body_data)};
+}
+
+// The total momentum, and the sum of the momenta's sizes
+std::pair<Vector, double> momentum(const Bodies& bodies) {
+    Vector total;
+    double scale = 0.0;
+    for (uint64_t k = 0; k < bodies.n; k++) {
+        total += bodies.mass(k) * bodies.vel(k);
+        scale += bodies.mass(k) * bodies.vel(k).length();
+    }
+    return {total, scale};
+}
+
 bool all_finite(const Bodies& bodies) {
     for (uint64_t i = 0; i < bodies.n; i++) {
         if (!std::isfinite(bodies.pos(i).x) || !std::isfinite(bodies.pos(i).y)
@@ -206,11 +271,13 @@ bool all_finite(const Bodies& bodies) {
     return true;
 }
 
-// Largest difference of the positions, and of the velocities, of two runs from `initial`, relative
-// to the largest change in position, and in velocity, of the reference run
-double relative_difference(const Bodies& initial, const Bodies& reference, const Bodies& bodies) {
+// Largest difference of the positions, and of the velocities, of the bodies `first` to `last` - 1
+// of two runs from `initial`, relative to their largest change in position, and in velocity, in
+// the reference run
+double relative_difference(const Bodies& initial, const Bodies& reference, const Bodies& bodies,
+        uint64_t first, uint64_t last) {
     double pos_diff = 0.0, pos_change = 0.0, vel_diff = 0.0, vel_change = 0.0;
-    for (uint64_t i = 0; i < initial.n; i++) {
+    for (uint64_t i = first; i < last; i++) {
         pos_diff = std::max(pos_diff, (bodies.pos(i) - reference.pos(i)).length());
         pos_change = std::max(pos_change, (reference.pos(i) - initial.pos(i)).length());
         vel_diff = std::max(vel_diff, (bodies.vel(i) - reference.vel(i)).length());
@@ -219,22 +286,32 @@ double relative_difference(const Bodies& initial, const Bodies& reference, const
     return std::max(pos_diff / pos_change, vel_diff / vel_change);
 }
 
-// Relative errors of the accelerations that one step of `timestep` from rest gave `bodies` (their
-// velocities over the timestep) against exact sums with the same softening, smallest first
+// Of all the bodies
+double relative_difference(const Bodies& initial, const Bodies& reference, const Bodies& bodies) {
+    return relative_difference(initial, reference, bodies, 0, initial.n);
+}
+
+// Relative error of the acceleration that one step of `timestep` from rest gave body `i` of
+// `bodies` (its velocity over the timestep) against the exact sum with the same softening
+double force_error(const Bodies& initial, const Bodies& bodies, double timestep, double softening,
+        uint64_t i) {
+    Vector exact;
+    for (uint64_t j = 0; j < initial.n; j++) {
+        if (j != i) {
+            const Vector diff = initial.pos(j) - initial.pos(i);
+            const double softened_dist_sq = diff.lengthSquared() + softening * softening;
+            exact += G * initial.mass(j) / (softened_dist_sq * std::sqrt(softened_dist_sq)) * diff;
+        }
+    }
+    return (bodies.vel(i) / timestep - exact).length() / exact.length();
+}
+
+// Every body's, smallest first
 std::vector<double> force_errors(const Bodies& initial, const Bodies& bodies, double timestep,
         double softening) {
     std::vector<double> errors;
     for (uint64_t i = 0; i < initial.n; i++) {
-        Vector exact;
-        for (uint64_t j = 0; j < initial.n; j++) {
-            if (j != i) {
-                const Vector diff = initial.pos(j) - initial.pos(i);
-                const double softened_dist_sq = diff.lengthSquared() + softening * softening;
-                exact += G * initial.mass(j) / (softened_dist_sq * std::sqrt(softened_dist_sq))
-                         * diff;
-            }
-        }
-        errors.push_back((bodies.vel(i) / timestep - exact).length() / exact.length());
+        errors.push_back(force_error(initial, bodies, timestep, softening, i));
     }
     std::sort(errors.begin(), errors.end());
     return errors;
@@ -243,7 +320,8 @@ std::vector<double> force_errors(const Bodies& initial, const Bodies& bodies, do
 // A massless probe on a circular orbit around a star, inclined by 30 degrees, at 300 steps per
 // orbit, both moving along at the orbital speed. Leapfrog's orbit is circular again after whole
 // orbits (eccentricity 5e-7 after 20, while velocities half a step behind the positions would give
-// 1e-2), in its plane.
+// 1e-2), in its plane: to the 1e-9 degrees printed on the CPU, while the GPU's single precision
+// pulls on the probe tilt it by 7e-7 (by 2e-7 to 1.4e-6 at 280 to 400 steps an orbit).
 void test_orbit(SimType simtype) {
     constexpr double RADIUS = 1.5e11;  // m
     constexpr double INCLINATION = 30.0;  // degrees, about the x axis
@@ -264,7 +342,7 @@ void test_orbit(SimType simtype) {
     fmt::println("Eccentricity after {} orbits: {:.3g}, inclination {:.9f} degrees", ORBITS,
             eccentricity, inclination);
     CHECK(eccentricity < 1e-5);
-    CHECK_NEAR(inclination, INCLINATION, 1e-6);
+    CHECK_NEAR(inclination, INCLINATION, simtype == SimType::BARNES_HUT_GPU ? 1e-5 : 1e-6);
     // The star moved for the whole time
     const double distance = speed * period * ORBITS;
     CHECK_NEAR(bodies.pos(0).x, distance, 1e-9 * distance);
@@ -292,6 +370,18 @@ void test_agreement(SimType simtype) {
     const double newtonian = difference(random_bodies(1000, 1), cfg, {});
     const auto [system, body_data] = extra_force_system();
     const double extra = difference(system, sim_config(SimType::ALL_PAIRS, 20.0, 200), body_data);
+    // TREE_PLANETS planets' moons (test_moons()) falling from rest for two seconds, their planets
+    // oblate, whose harmonics pull the closest moons a twentieth as much again: the GPU kicks
+    // them in its pass over the bodies of spread out groups
+    const Bodies moons = moon_system(7, 0, TREE_PLANETS);
+    std::vector<Config::IndexedBodyData> oblate;
+    for (uint64_t i = 0; i < moons.n; i++) {
+        if (moons.id(i).starts_with("planet")) {
+            oblate.push_back({.index = i, .data = {.radius_m = 5e6, .relativistic = false,
+                                                  .zonal = {0.1}, .pole = Vector(0.3, 0.0, 1.0)}});
+        }
+    }
+    const double spread = difference(moons, sim_config(SimType::ALL_PAIRS, 0.1, 20), oblate);
     // The CPU tree only differs by rounding (1e-13, 7e-13 with extra forces). The GPU tree sums
     // single precision forces, between positions relative to its groups' first bodies: it differs
     // by 6e-7, while theta = 0.1 already makes 1.6e-5, and by 4.4e-6 with extra forces, 4.9e-6
@@ -301,10 +391,12 @@ void test_agreement(SimType simtype) {
     const bool gpu = simtype == SimType::BARNES_HUT_GPU;
     const double tolerance = gpu ? 1e-6 : 1e-9;
     const double extra_tolerance = gpu ? 1e-5 : 1e-9;
-    fmt::println("Difference to All Pairs: {:.3g} (tolerance {:g}), {:.3g} with extra forces "
-            "(tolerance {:g})", newtonian, tolerance, extra, extra_tolerance);
+    fmt::println("Difference to All Pairs: {:.3g} (tolerance {:g}), {:.3g} with extra forces, "
+            "{:.3g} with oblate planets' moons (tolerance {:g})", newtonian, tolerance, extra,
+            spread, extra_tolerance);
     CHECK(newtonian < tolerance);
     CHECK(extra < extra_tolerance);
+    CHECK(spread < extra_tolerance);
 }
 
 // Runs the simulation of `bodies` until it finished, pausing it every 200 microseconds and, if
@@ -397,6 +489,58 @@ void test_stats(SimType simtype) {
             checked, worst);
     CHECK(checked >= 10);
     CHECK(worst < 1e-15);
+}
+
+// While the simulation runs, `bodies` follows it: the window draws the positions it finds there,
+// read without locking. TREE_STARS bodies a thousand kilometres apart along x, moving along y at
+// 1 m/s in steps of a second, so that a body's y is the steps its position has made: polled every
+// 2 ms, every body is where it started but for a whole number of steps along y, no fewer than at
+// the poll before, and they advance. With masses of a kilogram, which move them by nothing that
+// shows (the GPU builds its tree of them, and copies them back from its sorted order), and
+// without (it sums directly).
+void test_live(SimType simtype) {
+    constexpr double SPACING = 1e6;
+    constexpr int POLLS = 50;
+    for (const double body_mass : {1.0, 0.0}) {
+        std::vector<std::string> id;
+        std::vector<Vector> pos;
+        for (uint32_t i = 0; i < TREE_STARS; i++) {
+            id.push_back(std::to_string(i));
+            pos.emplace_back(i * SPACING, 0.0, 0.0);
+        }
+        Bodies bodies(std::move(id), std::vector<double>(TREE_STARS, body_mass), std::move(pos),
+                std::vector<Vector>(TREE_STARS, Vector(0.0, 1.0, 0.0)));
+        const std::unique_ptr<Simulation> sim =
+                create_sim(sim_config(simtype, 1.0, 1'000'000'000), bodies, {});
+        std::vector<double> steps(TREE_STARS, 0.0);
+        uint32_t out_of_place = 0, advances = 0;
+        sim->run();
+        for (int poll = 0; poll < POLLS; poll++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            bool advanced = false;
+            for (uint32_t i = 0; i < TREE_STARS; i++) {
+                const Vector at = bodies.pos(i);
+                out_of_place += !(std::abs(at.x - i * SPACING) < 1e-3 && std::abs(at.z) < 1e-3
+                                  && std::abs(at.y - std::round(at.y)) < 1e-3
+                                  && at.y >= steps[i] - 1e-3);
+                advanced |= at.y > steps[i] + 0.5;
+                steps[i] = std::max(steps[i], at.y);
+            }
+            advances += advanced;
+        }
+        sim->pause();
+        sim->rethrow_error();
+        // Paused, they are all at the same step
+        for (uint32_t i = 0; i < TREE_STARS; i++) {
+            out_of_place += !(std::abs(bodies.pos(i).y - bodies.pos(0).y) < 1e-3
+                              && bodies.pos(i).y >= steps[i] - 1e-3);
+        }
+        fmt::println("Bodies of {} kg polled {} times while running: {} out of place, {} polls "
+                "found them further on, {:.0f} steps in all", body_mass, POLLS, out_of_place,
+                advances, bodies.pos(0).y);
+        CHECK(out_of_place == 0);
+        CHECK(advances >= POLLS / 2);
+    }
 }
 
 // The realism options decide what of the Bodies section acts: with both off a run is the same,
@@ -499,7 +643,7 @@ void test_cadence(SimType simtype) {
 }
 
 // No bodies or a single one, massless bodies, bodies in the same place, on a line or in a plane,
-// without softening
+// without softening: each in a universe of TREE_STARS too, of which the GPU builds its tree.
 void test_degenerate(SimType simtype) {
     const Config::Simulation cfg = sim_config(simtype, 1e4, 20);
 
@@ -512,15 +656,17 @@ void test_degenerate(SimType simtype) {
     CHECK_NEAR(single.pos(0).z, 3e11 - 3e3 * 1e4 * 20, 1e-3);
 
     // A star with two planets in the same place, a massless body on the star and two more in the
-    // same place
-    Bodies system({"star", "planet-a", "planet-b", "dust-a", "dust-b", "dust-c"},
+    // same place: alone, and among stars
+    const Bodies alone({"star", "planet-a", "planet-b", "dust-a", "dust-b", "dust-c"},
             {SOLAR_MASS, 6e24, 6e24, 0.0, 0.0, 0.0},
             {{0.0, 0.0, 0.0}, {1.5e11, 0.0, 1e9}, {1.5e11, 0.0, 1e9}, {0.0, 0.0, 0.0},
                     {-1e11, 5e10, -2e10}, {-1e11, 5e10, -2e10}},
             {{0.0, 0.0, 0.0}, {0.0, 3e4, 1e3}, {0.0, 3e4, 1e3}, {0.0, 0.0, 0.0},
                     {1e4, 3e4, 2e3}, {1e4, 3e4, 2e3}});
-    simulate(cfg, system);
-    CHECK(all_finite(system));
+    for (Bodies system : {alone, joined(alone, random_bodies(TREE_STARS, 9))}) {
+        simulate(cfg, system);
+        CHECK(all_finite(system));
+    }
 
     // Massless bodies don't pull each other
     Bodies massless({"a", "b", "c"}, {0.0, 0.0, 0.0},
@@ -533,40 +679,54 @@ void test_degenerate(SimType simtype) {
         CHECK(massless.vel(i) == massless_initial.vel(i));
     }
 
-    // Neither do bodies in the same place, which stay there
-    Bodies coincident({"a", "b", "c"}, {SOLAR_MASS, SOLAR_MASS, 0.0},
-            {{1e11, -1e11, 3e10}, {1e11, -1e11, 3e10}, {1e11, -1e11, 3e10}},
-            {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}});
-    const Bodies coincident_initial = coincident;
-    simulate(cfg, coincident);
-    for (uint64_t i = 0; i < coincident.n; i++) {
-        CHECK(coincident.pos(i) == coincident_initial.pos(i));
-        CHECK(coincident.vel(i) == coincident_initial.vel(i));
+    // Neither do bodies in the same place, which stay there: stars, and a massless body
+    for (const uint32_t stars : {2u, TREE_STARS}) {
+        std::vector<std::string> id;
+        for (uint32_t i = 0; i <= stars; i++) {
+            id.push_back(std::to_string(i));
+        }
+        std::vector<double> mass(stars + 1, SOLAR_MASS);
+        mass.back() = 0.0;
+        Bodies coincident(std::move(id), std::move(mass),
+                std::vector<Vector>(stars + 1, Vector(1e11, -1e11, 3e10)),
+                std::vector<Vector>(stars + 1));
+        const Bodies coincident_initial = coincident;
+        simulate(cfg, coincident);
+        for (uint64_t i = 0; i < coincident.n; i++) {
+            CHECK(coincident.pos(i) == coincident_initial.pos(i));
+            CHECK(coincident.vel(i) == coincident_initial.vel(i));
+        }
     }
 
-    // Stars on the z axis stay exactly on it, their bounding box being a line
-    Bodies line = random_bodies(10, 3);
-    for (uint64_t i = 0; i < line.n; i++) {
-        line.pos(i).x = line.pos(i).y = line.vel(i).x = line.vel(i).y = 0.0;
-    }
-    simulate(cfg, line);
-    CHECK(all_finite(line));
-    for (uint64_t i = 0; i < line.n; i++) {
-        CHECK(line.pos(i).x == 0.0 && line.pos(i).y == 0.0);
-        CHECK(line.vel(i).x == 0.0 && line.vel(i).y == 0.0);
+    // Stars on the z axis stay exactly on it, their bounding box being a line: ten, and many as
+    // far apart
+    for (const uint32_t stars : {10u, TREE_STARS}) {
+        Bodies line = random_bodies(stars, 3);
+        for (uint64_t i = 0; i < line.n; i++) {
+            line.pos(i) = Vector(0.0, 0.0, line.pos(i).z * (stars / 10));
+            line.vel(i).x = line.vel(i).y = 0.0;
+        }
+        simulate(cfg, line);
+        CHECK(all_finite(line));
+        for (uint64_t i = 0; i < line.n; i++) {
+            CHECK(line.pos(i).x == 0.0 && line.pos(i).y == 0.0);
+            CHECK(line.vel(i).x == 0.0 && line.vel(i).y == 0.0);
+        }
     }
 
     // Stars in the plane z = 3e10 m stay in it, their bounding box being flat. To rounding: the
     // CPU tree's centers of mass may be an ulp out of it.
-    Bodies plane = random_bodies(50, 4);
-    for (uint64_t i = 0; i < plane.n; i++) {
-        plane.pos(i).z = 3e10;
-        plane.vel(i).z = 0.0;
-    }
-    simulate(cfg, plane);
-    CHECK(all_finite(plane));
-    for (uint64_t i = 0; i < plane.n; i++) {
-        CHECK_NEAR(plane.pos(i).z, 3e10, 1e-3);
+    for (const uint32_t stars : {50u, TREE_STARS}) {
+        Bodies plane = random_bodies(stars, 4);
+        for (uint64_t i = 0; i < plane.n; i++) {
+            plane.pos(i).z = 3e10;
+            plane.vel(i).z = 0.0;
+        }
+        simulate(cfg, plane);
+        CHECK(all_finite(plane));
+        for (uint64_t i = 0; i < plane.n; i++) {
+            CHECK_NEAR(plane.pos(i).z, 3e10, 1e-3);
+        }
     }
 }
 
@@ -619,29 +779,35 @@ void test_accuracy(SimType simtype) {
 }
 
 // Moons close to their planets in a sparse system, without softening: theta = 0 gives every pull
-// to rounding, in single precision relative to the separation on the GPU, although its groups of
-// consecutive bodies span the system (their separations relative to the group's size put the
-// moons' pulls 3e-2 out). One step of a microsecond from rest, which moves no body by more than
-// 1e-12 m (a millisecond's moved some by an ulp of their positions, 3e-12 out).
+// to rounding. One step of a microsecond from rest, which moves no body by more than 1e-12 m (a
+// millisecond's moved some by an ulp of their positions, 3e-12 out). The GPU sums ten planets'
+// system (41 bodies) directly, in double precision, and builds its tree of TREE_PLANETS': in
+// single precision relative to the separation, although its groups of consecutive bodies span the
+// system (their separations relative to the group's size put the moons' pulls 3e-2 out).
 void test_moons(SimType simtype) {
-    const Bodies initial = moon_system(7);
-    Config::Simulation cfg = sim_config(simtype, 1e-6, 1);
-    cfg.theta = 0.0;
-    Bodies bodies = initial;
-    simulate(cfg, bodies);
-
-    const double max_error = force_errors(initial, bodies, cfg.timestep, 0.0).back();
+    const auto largest_error = [simtype](const Bodies& initial) {
+        Config::Simulation cfg = sim_config(simtype, 1e-6, 1);
+        cfg.theta = 0.0;
+        Bodies bodies = initial;
+        simulate(cfg, bodies);
+        CHECK(all_finite(bodies));
+        return force_errors(initial, bodies, cfg.timestep, 0.0).back();
+    };
+    const double few = largest_error(moon_system(7));
+    const double many = largest_error(moon_system(7, 0, TREE_PLANETS));
     const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-5 : 1e-12;
-    fmt::println("Largest force error: {:.3g} (tolerance {:g})", max_error, tolerance);
-    CHECK(all_finite(bodies));
-    CHECK(max_error < tolerance);
+    fmt::println("Largest force error: {:.3g} (tolerance 1e-12), with {} planets {:.3g} "
+            "(tolerance {:g})", few, TREE_PLANETS, many, tolerance);
+    CHECK(few < 1e-12);
+    CHECK(many < tolerance);
 }
 
 // Massless particles pull nothing, so the trees skip their cells. At theta = 0 every body still
 // feels exactly the pulls of the star, the planets, the moons and the asteroids among them (down to
-// 5e-16 of the star's mass). One step of a microsecond from rest, as in test_moons().
+// 5e-16 of the star's mass). One step of a microsecond from rest, as in test_moons(), with as many
+// planets as the GPU builds its tree of.
 void test_particles(SimType simtype) {
-    const Bodies initial = moon_system(8, 5000);
+    const Bodies initial = moon_system(8, 5000, TREE_PLANETS);
     Config::Simulation cfg = sim_config(simtype, 1e-6, 1);
     cfg.theta = 0.0;
     cfg.threads = 2;
@@ -649,15 +815,151 @@ void test_particles(SimType simtype) {
     simulate(cfg, bodies);
 
     const double max_error = force_errors(initial, bodies, cfg.timestep, 0.0).back();
-    // On the GPU a moon among the particles is 2e-5 out: its group of consecutive bodies, a few
+    // On the GPU a moon among the particles is 6e-4 out: its group of consecutive bodies, a few
     // hundred times wider than the moon's distance from its planet, isn't spread out enough to be
-    // retried (see test_moons()). Leaving out the moons' pulls makes 3e-2 to 1, the asteroids'
-    // alone 7e-8.
-    const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 1e-4 : 1e-12;
+    // retried (see test_moons()), so its separation keeps single precision relative to the group
+    // only (with ten planets, which the GPU then summed through its tree too, 2e-5). Leaving out
+    // the moons' pulls makes 3e-2 to 1, the asteroids' alone 7e-8.
+    const double tolerance = simtype == SimType::BARNES_HUT_GPU ? 2e-3 : 1e-12;
     fmt::println("Largest force error: {:.3g} (tolerance {:g})", max_error, tolerance);
     CHECK(all_finite(bodies));
     CHECK(max_error < tolerance);
 }
+
+#ifdef NBODY_CUDA
+// The GPU sums the pulls of a universe's bodies with a mass directly, without its tree, while
+// they are few (BarnesHutCuda::DIRECT_MASSIVE_MAX), however many bodies without one: on each
+// other in double precision, as the CPU does, whatever theta, and on those without a mass in
+// single precision relative to each separation.
+void test_direct(SimType simtype) {
+    if (simtype != SimType::BARNES_HUT_GPU) {
+        throw std::runtime_error("Only Barnes-Hut GPU sums directly");
+    }
+    // Ten planets' system among 5,000 particles (moon_system()) with only its star and planets
+    // left with a mass, one step of a microsecond from rest against exact sums: its moons, a
+    // millionth of the system from their planets, are among the bodies without one
+    Bodies particles = moon_system(9, 5000);
+    for (uint64_t i = 0; i < particles.n; i++) {
+        if (particles.id(i).starts_with("moon") || particles.id(i).starts_with("particle")) {
+            particles.mass(i) = 0.0;
+        }
+    }
+    const Config::Simulation step_cfg = sim_config(simtype, 1e-6, 1);
+    Bodies kicked = particles;
+    simulate(step_cfg, kicked);
+    CHECK(all_finite(kicked));
+    double massive_error = 0.0, massless_error = 0.0;
+    for (uint64_t i = 0; i < particles.n; i++) {
+        double& error = particles.mass(i) > 0.0 ? massive_error : massless_error;
+        error = std::max(error, force_error(particles, kicked, step_cfg.timestep, 0.0, i));
+    }
+
+    // extra_force_system() with its asteroids massless, the star, the planet and its moons left
+    // with a mass and put after half of the asteroids, softened by a tenth of the innermost
+    // asteroids' distance from the star, and its extra forces: against All Pairs, as in
+    // test_agreement(), and its momentum, as in test_reactions()
+    constexpr uint64_t MASSIVE = 5, BEFORE = 500;
+    const auto [with_asteroids, entries] = extra_force_system();
+    const auto [system, body_data] = first_last(without_masses(with_asteroids, MASSIVE), entries,
+            with_asteroids.n - BEFORE);
+    Config::Simulation cfg = sim_config(simtype, 20.0, 200);
+    cfg.softening_length_m = 3e7;
+    Bodies reference = system;
+    Config::Simulation reference_cfg = cfg;
+    reference_cfg.simtype = SimType::ALL_PAIRS;
+    simulate(reference_cfg, reference, body_data);
+    Bodies bodies = system;
+    simulate(cfg, bodies, body_data);
+    CHECK(all_finite(bodies));
+    const double massive_difference =
+            relative_difference(system, reference, bodies, BEFORE, BEFORE + MASSIVE);
+    const double difference = relative_difference(system, reference, bodies);
+    const auto [before, scale] = momentum(system);
+    const double momentum_change = (momentum(bodies).first - before).length() / scale;
+
+    // Paused, as in test_pause(): the bodies with a mass differ from an uninterrupted run's by
+    // rounding. Those without one differ by their single precision pulls' noise, which the two
+    // runs sample apart from the first rounding that falls the other way (6e-6 to 4e-5 after
+    // these 3,000 steps, the innermost asteroids' 67 orbits).
+    Config::Simulation long_cfg = cfg;
+    long_cfg.iterations = 3000;
+    Bodies uninterrupted = system;
+    simulate(long_cfg, uninterrupted, body_data);
+    Bodies paused = system;
+    const uint32_t pauses = simulate_paused(long_cfg, paused, body_data);
+    CHECK(all_finite(paused));
+    const double massive_pause_difference =
+            relative_difference(system, uninterrupted, paused, BEFORE, BEFORE + MASSIVE);
+    const double pause_difference = relative_difference(system, uninterrupted, paused);
+
+    // The bodies with a mass pull each other, and note where they are, before any body moves,
+    // and they move while most of the others are still to sum their pulls, from where they were:
+    // a star moving along at the orbital speed, 300,000 probes on a circular orbit round it and
+    // after them a planet too light to disturb them, on orbits that are circular again after two
+    // (see test_orbit()). Pulled from where the star has moved to, they would be 2e-2 eccentric.
+    constexpr uint32_t PROBES = 300'000;
+    constexpr double RADIUS = 1.5e11, PLANET = 1e9;
+    constexpr uint64_t STEPS_PER_ORBIT = 300, ORBITS = 2;
+    const double speed = std::sqrt(G * SOLAR_MASS / RADIUS);
+    const double period = 2 * std::numbers::pi * RADIUS / speed;
+    std::vector<std::string> id = {"star"};
+    std::vector<double> mass = {SOLAR_MASS};
+    std::vector<Vector> pos = {{}}, vel = {{speed, 0.0, 0.0}};
+    for (uint32_t k = 0; k <= PROBES; k++) {
+        const double phase = 2 * std::numbers::pi * k / (PROBES + 1);
+        id.push_back(k < PROBES ? "probe-" + std::to_string(k) : "planet");
+        mass.push_back(k < PROBES ? 0.0 : PLANET);
+        pos.push_back(RADIUS * Vector(std::cos(phase), std::sin(phase), 0.0));
+        vel.push_back(speed * Vector(1.0 - std::sin(phase), std::cos(phase), 0.0));
+    }
+    Bodies ring(std::move(id), std::move(mass), std::move(pos), std::move(vel));
+    simulate(sim_config(simtype, period / STEPS_PER_ORBIT, STEPS_PER_ORBIT * ORBITS), ring);
+    double probe_eccentricity = 0.0, planet_eccentricity = 0.0;
+    for (uint64_t i = 1; i < ring.n; i++) {
+        const Vector r = ring.pos(i) - ring.pos(0);
+        const Vector v = ring.vel(i) - ring.vel(0);
+        const double e = (v.cross(r.cross(v)) / (G * SOLAR_MASS) - r / r.length()).length();
+        double& eccentricity = ring.mass(i) > 0.0 ? planet_eccentricity : probe_eccentricity;
+        eccentricity = std::max(eccentricity, e);
+    }
+
+    // As many stars as it sums directly, and one more, which go through the tree
+    const auto largest_error = [simtype](uint32_t stars) {
+        const Bodies initial = plummer_sphere(stars, 10);
+        Config::Simulation one_step = sim_config(simtype, 1.0, 1);
+        one_step.theta = 0.0;
+        one_step.softening_length_m = SOFTENING;
+        Bodies stepped = initial;
+        simulate(one_step, stepped);
+        return force_errors(initial, stepped, one_step.timestep, SOFTENING).back();
+    };
+    const double most_error = largest_error(BarnesHutCuda::DIRECT_MASSIVE_MAX);
+    const double tree_error = largest_error(BarnesHutCuda::DIRECT_MASSIVE_MAX + 1);
+
+    fmt::println("Largest force error of the bodies with a mass: {:.3g}, without: {:.3g}; "
+            "difference to All Pairs with extra forces every {} steps: {:.3g}, {:.3g}; momentum "
+            "change: {:.3g}; after {} pauses: {:.3g}, {:.3g}; eccentricity of a planet after {} "
+            "probes: {:.3g}, of the probes: {:.3g}; {} stars: {:.3g}, one more: {:.3g}",
+            massive_error, massless_error, extra_force_interval, massive_difference, difference,
+            momentum_change, pauses, massive_pause_difference, pause_difference, PROBES,
+            planet_eccentricity, probe_eccentricity, BarnesHutCuda::DIRECT_MASSIVE_MAX,
+            most_error, tree_error);
+    // Measured: 4e-16 and 5e-7; 5e-15 and 2e-6; 2e-15
+    CHECK(massive_error < 1e-12);
+    CHECK(massless_error < 1e-5);
+    CHECK(massive_difference < 1e-9);
+    CHECK(difference < 1e-5);
+    CHECK(momentum_change < 1e-13);
+    CHECK(pauses >= 10);
+    CHECK(massive_pause_difference < 1e-9);
+    CHECK(pause_difference < 1e-3);
+    CHECK(planet_eccentricity < 1e-5);
+    CHECK(probe_eccentricity < 1e-5);
+    // 1.5e-14, and 1.6e-6 in the tree's single precision
+    CHECK(most_error < 1e-12);
+    CHECK(tree_error > 1e-10 && tree_error < 1e-5);
+}
+#endif
 
 // The extra forces' tests: a relativistic or oblate body's entry of the Bodies section, the only
 // one of the universe's (its first body's, at index 0)
@@ -943,18 +1245,25 @@ void test_oblateness(SimType simtype) {
 // (5.7e-4 with the fourth-order integrator). A velocity takes the Newtonian and the extra kicks
 // summed: taking them one after the other rounded the extra kicks by up to a tenth, of a sign
 // that the orbit's phase sets, which made 0.036 (0.088) here, and the J2's effect 3% (5%) too
-// large. The GPU's single precision pulls differ between such runs by more (0.076).
+// large. On the GPU a massless probe's single precision pulls differ between such runs by more
+// (0.1), so its probe has Mercury's mass: among few bodies with a mass it takes the pulls in
+// double precision and both kicks summed, as on the CPU, in a quarter of the steps (4 s there:
+// 1.2e-4, and 1.0e-2 with the kicks one after the other; All Pairs makes 1.2e-4 of them too).
 void test_tiny_kicks(SimType simtype) {
     constexpr double RADIUS = 7e8, J2 = 2.2e-7, AXIS = 5.8e10, ECCENTRICITY = 0.2;
     constexpr double INCLINATION = 7.0 * std::numbers::pi / 180.0;  // about the x axis
+    constexpr double MERCURY = 3.3e23;  // kg
+    const bool gpu = simtype == SimType::BARNES_HUT_GPU;
+    const uint64_t steps = gpu ? 100'000 : 400'000;
     const double mu = G * SOLAR_MASS;
     const double periapsis = AXIS * (1.0 - ECCENTRICITY);
     const double speed = std::sqrt(mu * (1.0 + ECCENTRICITY) / periapsis);
-    const Bodies initial({"sun", "probe"}, {SOLAR_MASS, 0.0}, {{}, {periapsis, 0.0, 0.0}},
+    const Bodies initial({"sun", "probe"}, {SOLAR_MASS, gpu ? MERCURY : 0.0},
+            {{}, {periapsis, 0.0, 0.0}},
             {{}, {0.0, speed * std::cos(INCLINATION), speed * std::sin(INCLINATION)}});
     const auto run = [&](double j2) {
         Bodies bodies = initial;
-        simulate(sim_config(simtype, 12.0, 400'000), bodies,
+        simulate(sim_config(simtype, 12.0, steps), bodies,
                 body_data({.radius_m = RADIUS, .relativistic = false, .zonal = {j2},
                         .pole = Vector(0.0, 0.0, 1.0)}));
         return bodies.pos(1) - bodies.pos(0);
@@ -976,15 +1285,6 @@ void test_tiny_kicks(SimType simtype) {
 // precision masses made 6e-9).
 void test_reactions(SimType simtype) {
     const auto [initial, body_data] = extra_force_system();
-    const auto momentum = [](const Bodies& bodies) {
-        Vector total;
-        double scale = 0.0;  // the sum of the momenta's sizes
-        for (uint64_t k = 0; k < bodies.n; k++) {
-            total += bodies.mass(k) * bodies.vel(k);
-            scale += bodies.mass(k) * bodies.vel(k).length();
-        }
-        return std::pair(total, scale);
-    };
     Config::Simulation cfg = sim_config(simtype, 20.0, 200);
     cfg.theta = 0.0;
     cfg.threads = 2;
@@ -1771,7 +2071,7 @@ void test_precessing_poles(SimType simtype) {
 // integrator of `order` 2 (the leapfrog, by default) or 4
 int main(int argc, const char* argv[]) {
     Log::verbosity = Log::Verbosity::WARNING;
-    const std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
+    std::map<std::string_view, void (*)(SimType)> tests = {{"orbit", test_orbit},
             {"agreement", test_agreement}, {"pause", test_pause},
             {"degenerate", test_degenerate}, {"planar", test_planar},
             {"accuracy", test_accuracy}, {"moons", test_moons}, {"particles", test_particles},
@@ -1780,7 +2080,10 @@ int main(int argc, const char* argv[]) {
             {"integrator", test_integrator}, {"all-pairs-relativity", test_all_pairs_relativity},
             {"tiny-kicks", test_tiny_kicks}, {"tesseral", test_tesseral},
             {"tides", test_tides}, {"precessing-poles", test_precessing_poles},
-            {"stats", test_stats}};
+            {"stats", test_stats}, {"live", test_live}};
+#ifdef NBODY_CUDA
+    tests.emplace("direct", test_direct);
+#endif
     Config::Simulation algorithm{};
     algorithm.simtype_str = argc >= 3 ? argv[2] : "";
     const uint64_t interval = argc >= 4 ? std::strtoull(argv[3], nullptr, 10) : 1;
@@ -1789,7 +2092,8 @@ int main(int argc, const char* argv[]) {
             || !(interval >= 1 && interval <= 1000) || !(order == "2" || order == "4")) {
         fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles|"
                 "relativity|oblateness|reactions|realism|cadence|integrator|all-pairs-relativity|"
-                "tiny-kicks|tesseral|tides|precessing-poles <algorithm> [interval [2|4]]",
+                "tiny-kicks|tesseral|tides|precessing-poles|stats|live|direct <algorithm> "
+                "[interval [2|4]]",
                 argv[0]);
         return 2;
     }
