@@ -466,13 +466,14 @@ void test_stats(SimType simtype) {
 // While the simulation runs, `bodies` follows it: the window draws the positions it finds there,
 // read without locking. TREE_STARS bodies a thousand kilometres apart along x, moving along y at
 // 1 m/s in steps of a second, so that a body's y is the steps its position has made: polled every
-// 2 ms, every body is where it started but for a whole number of steps along y, no fewer than at
-// the poll before, and they advance. With masses of a kilogram, which move them by nothing that
-// shows (the GPU builds its tree of them, and copies them back from its sorted order), and
-// without (it sums directly).
+// 2 ms until ADVANCES polls have found them further on (at most POLLS_MAX: under
+// compute-sanitizer a GPU step takes tens of milliseconds, and most polls find none), every body
+// is where it started but for a whole number of steps along y, no fewer than at the poll before.
+// With masses of a kilogram, which move them by nothing that shows (the GPU builds its tree of
+// them, and copies them back from its sorted order), and without (it sums directly).
 void test_live(SimType simtype) {
     constexpr double SPACING = 1e6;
-    constexpr int POLLS = 50;
+    constexpr uint32_t ADVANCES = 25, POLLS_MAX = 5000;
     for (const double body_mass : {1.0, 0.0}) {
         std::vector<std::string> id;
         std::vector<Vector> pos;
@@ -485,10 +486,11 @@ void test_live(SimType simtype) {
         const std::unique_ptr<Simulation> sim =
                 create_sim(sim_config(simtype, 1.0, 1'000'000'000), bodies, {});
         std::vector<double> steps(TREE_STARS, 0.0);
-        uint32_t out_of_place = 0, advances = 0;
+        uint32_t out_of_place = 0, advances = 0, polls = 0;
         sim->run();
-        for (int poll = 0; poll < POLLS; poll++) {
+        while (advances < ADVANCES && polls < POLLS_MAX) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            polls++;
             bool advanced = false;
             for (uint32_t i = 0; i < TREE_STARS; i++) {
                 const Vector at = bodies.pos(i);
@@ -508,10 +510,10 @@ void test_live(SimType simtype) {
                               && bodies.pos(i).y >= steps[i] - 1e-3);
         }
         fmt::println("Bodies of {} kg polled {} times while running: {} out of place, {} polls "
-                "found them further on, {:.0f} steps in all", body_mass, POLLS, out_of_place,
+                "found them further on, {:.0f} steps in all", body_mass, polls, out_of_place,
                 advances, bodies.pos(0).y);
         CHECK(out_of_place == 0);
-        CHECK(advances >= POLLS / 2);
+        CHECK(advances >= ADVANCES);
     }
 }
 
