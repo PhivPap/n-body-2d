@@ -205,14 +205,6 @@ std::pair<Bodies, std::vector<Config::IndexedBodyData>> extra_force_system() {
                                          .pole = Vector(0.1, 0.4, 1.0)}}}};
 }
 
-// `bodies` with those from index `first` on without a mass
-Bodies without_masses(Bodies bodies, uint64_t first) {
-    for (uint64_t i = first; i < bodies.n; i++) {
-        bodies.mass(i) = 0.0;
-    }
-    return bodies;
-}
-
 // `bodies` and `others` in one universe
 Bodies joined(const Bodies& bodies, const Bodies& others) {
     std::vector<std::string> id;
@@ -227,26 +219,6 @@ Bodies joined(const Bodies& bodies, const Bodies& others) {
         }
     }
     return Bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel));
-}
-
-// `bodies` with its first `count` after the others, and their entries of the Bodies section
-std::pair<Bodies, std::vector<Config::IndexedBodyData>> first_last(const Bodies& bodies,
-        std::vector<Config::IndexedBodyData> body_data, uint64_t count) {
-    std::vector<std::string> id;
-    std::vector<double> mass;
-    std::vector<Vector> pos, vel;
-    for (uint64_t k = 0; k < bodies.n; k++) {
-        const uint64_t i = (k + count) % bodies.n;
-        id.push_back(bodies.id(i));
-        mass.push_back(bodies.mass(i));
-        pos.push_back(bodies.pos(i));
-        vel.push_back(bodies.vel(i));
-    }
-    for (Config::IndexedBodyData& entry : body_data) {
-        entry.index = (entry.index + bodies.n - count) % bodies.n;
-    }
-    return {Bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel)),
-            std::move(body_data)};
 }
 
 // The total momentum, and the sum of the momenta's sizes
@@ -827,6 +799,34 @@ void test_particles(SimType simtype) {
 }
 
 #ifdef NBODY_CUDA
+// `bodies` with those from index `first` on without a mass
+Bodies without_masses(Bodies bodies, uint64_t first) {
+    for (uint64_t i = first; i < bodies.n; i++) {
+        bodies.mass(i) = 0.0;
+    }
+    return bodies;
+}
+
+// `bodies` with its first `count` after the others, and their entries of the Bodies section
+std::pair<Bodies, std::vector<Config::IndexedBodyData>> first_last(const Bodies& bodies,
+        std::vector<Config::IndexedBodyData> body_data, uint64_t count) {
+    std::vector<std::string> id;
+    std::vector<double> mass;
+    std::vector<Vector> pos, vel;
+    for (uint64_t k = 0; k < bodies.n; k++) {
+        const uint64_t i = (k + count) % bodies.n;
+        id.push_back(bodies.id(i));
+        mass.push_back(bodies.mass(i));
+        pos.push_back(bodies.pos(i));
+        vel.push_back(bodies.vel(i));
+    }
+    for (Config::IndexedBodyData& entry : body_data) {
+        entry.index = (entry.index + bodies.n - count) % bodies.n;
+    }
+    return {Bodies(std::move(id), std::move(mass), std::move(pos), std::move(vel)),
+            std::move(body_data)};
+}
+
 // The GPU sums the pulls of a universe's bodies with a mass directly, without its tree, while
 // they are few (BarnesHutCuda::DIRECT_MASSIVE_MAX), however many bodies without one: on each
 // other in double precision, as the CPU does, whatever theta, and on those without a mass in
