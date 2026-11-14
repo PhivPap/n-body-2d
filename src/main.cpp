@@ -148,7 +148,7 @@ int main(int argc, const char* argv[]) {
                     session->graphics.emplace(session->cfg, session->bodies, session->body_data,
                             session->scenario ? session->scenario->epoch : std::nullopt,
                             session->scenario ? session->scenario->timestep_max_s : std::nullopt,
-                            *window);
+                            session->sim->uses_tree(), *window);
                 }
             }
             catch (const std::exception& e) {

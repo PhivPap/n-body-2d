@@ -411,6 +411,10 @@ void Simulation::rethrow_error() const {
     }
 }
 
+bool Simulation::uses_tree() const {
+    return sim_cfg.simtype != Config::Simulation::SimType::ALL_PAIRS;
+}
+
 void Simulation::simulate() {
     timestep = requested_timestep.load(std::memory_order::relaxed);
     const std::span<const double> sub_steps =

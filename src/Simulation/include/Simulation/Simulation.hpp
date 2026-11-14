@@ -41,6 +41,9 @@ public:
     double get_timestep() const;
     // Rethrows the exception that stopped the simulation thread, if any (after pause())
     void rethrow_error() const;
+    // Whether its pulls go through a tree, which theta opens: the trees', but the GPU's while it
+    // sums the pulls of few bodies with a mass directly (BarnesHutCuda::DIRECT_MASSIVE_MAX)
+    virtual bool uses_tree() const;
     // `body_data`, the entries that the simulation started with, as they are now (paused): the
     // poles that precessed and the spin rates that tides changed, and every prime meridian turned
     // by its spin rate since the start, so that a run continuing from the bodies takes them

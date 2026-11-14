@@ -26,3 +26,7 @@ BarnesHutCuda::~BarnesHutCuda() {
     }
     release_device_resources();
 }
+
+bool BarnesHutCuda::uses_tree() const {
+    return !direct;
+}

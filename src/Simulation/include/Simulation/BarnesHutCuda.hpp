@@ -33,6 +33,7 @@ public:
     BarnesHutCuda(const Config::Simulation& sim_cfg, Bodies& bodies,
             const std::vector<Config::IndexedBodyData>& body_data);
     ~BarnesHutCuda() override;
+    bool uses_tree() const override;
 
 private:
     const uint32_t n;

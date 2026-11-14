@@ -23,12 +23,15 @@ void ConfigPanel::draw_contents() {
     if (d.show_theta) {  // the trees'
         Ui::row("Theta", fmt::format("{}", d.theta));
     }
-    // As configured: a length or a factor
+    // As configured: a length or a factor, or none
     if (d.softening_length_m) {
-        Ui::row("Softening", Log::Distance::from(*d.softening_length_m).to_string());
+        Ui::row("Softening", *d.softening_length_m > 0.0
+                                     ? Log::Distance::from(*d.softening_length_m).to_string()
+                                     : "None");
     }
     else {
-        Ui::row("Softening factor", fmt::format("{:.5f}", d.softening_factor.value_or(0.0)));
+        const double factor = d.softening_factor.value_or(0.0);
+        Ui::row("Softening factor", factor > 0.0 ? fmt::format("{:.5f}", factor) : "None");
     }
     if (d.show_threads) {  // the CPU tree's
         Ui::row("Threads", fmt::format("{}", d.threads));

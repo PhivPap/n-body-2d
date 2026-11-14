@@ -167,6 +167,9 @@ K the moons' loops around the planet.
   realism options (see Configuration)
   instead of its own, without changing the file.
   The config panel (F2) shows the options a run has.
+- The stats panel (F3) says "Paused" while the simulation is, and the config panel (F2) says
+  "Barnes-Hut GPU (direct)" for a GPU run that sums its few massive bodies' pulls directly,
+  without a tree (see Good to know), and "None" for no softening.
 - `--verbosity INFO` (or `WARNING`, `ERROR`) prints less; the default is `DEBUG`.
 
 ## Controls

@@ -180,7 +180,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
  Graphics::Graphics(const Config& cfg, const Bodies& bodies,
         std::span<const Config::IndexedBodyData> body_data,
         std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
-        sf::RenderWindow& window)
+        bool uses_tree, sf::RenderWindow& window)
         : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
           window(window),
@@ -240,9 +240,13 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
         ConfigDisplayedData& data = config_panel.data();
         data.timestep_s = cfg.sim.timestep;
         data.timestep_max_s = timestep_max_s;
+        // A tree's theta, unless the GPU sums the pulls of few bodies with a mass directly
         data.algorithm = cfg.sim.simtype_str;
+        if (cfg.sim.simtype != Config::Simulation::SimType::ALL_PAIRS && !uses_tree) {
+            data.algorithm += " (direct)";
+        }
         data.theta = cfg.sim.theta;
-        data.show_theta = cfg.sim.simtype != Config::Simulation::SimType::ALL_PAIRS;
+        data.show_theta = uses_tree;
         data.softening_factor = cfg.sim.softening_factor;
         data.softening_length_m = cfg.sim.softening_length_m;
         data.threads = cfg.sim.threads;
@@ -1961,11 +1965,13 @@ void Graphics::set_cursor_in_window(bool in_window) {
 
 void Graphics::notify_paused() {
     paused = true;
+    stats_panel.data().paused = true;
     action_log.log("Simulation paused");
 }
 
 void Graphics::notify_resumed() {
     paused = false;
+    stats_panel.data().paused = false;
     action_log.log("Simulation resumed");
 }
 
