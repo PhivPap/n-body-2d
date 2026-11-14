@@ -1402,12 +1402,13 @@ void Graphics::draw_ui() {
     draw_selection_overlay();
     draw_hover_ring();
     panel_manager.draw(sf::Vector2f(window.getSize()));
+    // Selected only, as a click selects it: going there (Z) would also make a camera that
+    // follows other bodies follow it, so that one body couldn't be followed and another tracked
     if (const auto item = finder.draw(window.getSize())) {
         const uint32_t index = finder_bodies[*item];
         selector.select_body(index);
         action_log.log(fmt::format("Selected {}", bodies.id(index)));
         selection_changed();
-        frame_selection();
     }
     draw_tooltip();
 }
@@ -1906,14 +1907,17 @@ void Graphics::show_all_groups() {
     }
 }
 
-// A go-to takes the camera to the selection for good: if it follows other bodies, it follows the
-// selection from now on, and if it tracks other bodies, it stops, since the selection is what it
-// is to look at. What is left of a drag, or a flight's coasting, would stop it at once.
+// A go-to takes the camera to the selection for good: it follows the selection from now on, as Y
+// would make it, and if it tracks other bodies, it stops, since the selection is what it is to
+// look at. Only a camera that followed other bodies had followed the selection after a go-to: at a
+// fast playback the selection left the view the moment the glide ended, and Y then followed it
+// from the empty place it had left (the Earth at 142 days a second, 1.9 AU away within a second).
+// What is left of a drag, or a flight's coasting, would stop it at once.
 void Graphics::go_to_selection(double distance_m) {
     go_to.emplace(camera, cached_selection_stats->center_of_mass, distance_m);
     drag.clear();
     flight.stop();
-    if (followed && !is_selection(followed)) {
+    if (!followed || !is_selection(followed)) {
         followed = selected_anchor();
         action_log.log(fmt::format("Following {}", anchor_name(*followed)));
         if (trails_frame == Config::Graphics::TrailsFrame::FOLLOWED) {

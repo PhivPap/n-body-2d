@@ -79,8 +79,8 @@ public:
     void grab_select(sf::Vector2i position);
     void release_select(sf::Vector2i position);
     // The body finder (Enter) over the named bodies that are shown, heaviest first, each with what
-    // it orbits: the one picked is selected, as a click selects it, and framed. Without such
-    // bodies it says so and doesn't open. While it is open the caller keeps the app's keys from it.
+    // it orbits: the one picked is selected, as a click selects it. Without such bodies it says so
+    // and doesn't open. While it is open the caller keeps the app's keys from it.
     void open_finder();
     void close_finder();
     bool is_finding() const;

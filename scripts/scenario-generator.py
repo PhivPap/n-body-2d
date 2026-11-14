@@ -2280,8 +2280,8 @@ def solar_system(rng, scale):
             "checked against JPL.", View(0.8 * a_jup, elevation=30),
             show_period=orbital_period(G * M_SUN, a_jup), show_seconds=30, pairs=pairs,
             trails=3, check_time=2 * orbital_period(G * M_SUN, a_jup),
-            tips=["Right-drag around a planet to select it with its moons, press Y to follow it "
-                    "and C to centre it, then zoom in with the mouse wheel; K shows the "
+            tips=["Right-drag around a planet to select it with its moons and press C to centre "
+                    "it, which follows it, then zoom in with the mouse wheel; K shows the "
                     "moons' loops around it.",
                     "Slow time down (Left arrow) to watch the moons; the speed-up limit "
                     "(timestep_max_s) is set by Phobos. Following the Earth from close by, "
@@ -2402,8 +2402,8 @@ def solar_system_1976(rng, scale):
                     "The scenario generator's --verify compares the end with JPL Horizons' "
                     "states of 2026-10-23, and the moons after a year with those of 1977; "
                     "output.bodies.json has the poles that precessed.",
-                    "Right-drag around a planet to select it with its moons, Y to follow it, C to "
-                    "centre it, then zoom in; K shows the moons' loops around it."],
+                    "Right-drag around a planet to select it with its moons and press C to centre "
+                    "it, which follows it, then zoom in; K shows the moons' loops around it."],
             styles=PLANET_STYLES, body_data=solar_system_data(EPOCH_1976),
             reference_radius=SOLAR_SYSTEM_REFERENCE_RADIUS,
             realism=SOLAR_SYSTEM_1976_REALISM,
@@ -3176,7 +3176,7 @@ def solar_system_full(rng, scale):
                             "Saturn", floor=0.001 * DEG),
                     bound_fraction_check("main-belt asteroids and Hildas",
                             ids_with_prefix("mainbelt-"), "Sun", required=0.98)),
-            tips=["Right-click Saturn, press Z to frame it and Y to follow it: its rings, "
+            tips=["Right-click Saturn and press Z to frame it, which follows it: its rings, "
                     "and the moons out to Titan. Uranus' rings stand almost upright, round its "
                     "equator.",
                     "Tab flies: the wheel sets the speed, which slows down enough to fly through "

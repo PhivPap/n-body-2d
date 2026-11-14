@@ -99,7 +99,7 @@ std::optional<uint32_t> Finder::BodyFinder::draw(sf::Vector2u window_size) {
             Ui::text("No body by that name", Ui::fonts().text, DIM_TEXT);
         }
         ImGui::Spacing();
-        Ui::text("Enter: select and frame it · Esc: close", Ui::fonts().text, DIM_TEXT);
+        Ui::text("Enter: select it, then Z: go to it · Esc: close", Ui::fonts().text, DIM_TEXT);
     }
     ImGui::End();
     ImGui::PopStyleColor();

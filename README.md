@@ -148,8 +148,8 @@ config).
 
 The repository includes one scenario: the Solar System at J2000, with the planets and 26 of their
 moons, dwarf planets, large asteroids and Halley's comet where JPL Horizons puts them, in 3D. To
-look at a planet's moons, right-drag a box around the planet and press Z to frame it, then
-Y to follow it; zoom in further with the mouse wheel. The trails show the paths through space, and
+look at a planet's moons, right-drag a box around the planet and press Z to frame it, which
+follows it from then on; zoom in further with the mouse wheel. The trails show the paths through space, and
 K the moons' loops around the planet.
 
 - The simulation starts right away. Close the window (or press Ctrl+C in the terminal) to stop.
@@ -178,7 +178,7 @@ K the moons' loops around the planet.
 | Input               | Action                                                     |
 | ------------------- | ---------------------------------------------------------- |
 | Esc                 | Open or close the scenario hub                             |
-| Enter               | Find a named body by its name (below)                      |
+| Enter               | Find a named body by its name and select it (below)        |
 | Space               | Pause or resume                                            |
 | Left / Right        | Decrease / increase the timestep by 10%, up to the scenario's largest |
 | Ctrl + Left / Right | Shorter / longer trails                                    |
@@ -255,14 +255,16 @@ first, each with what it orbits (but those of groups hidden from the legend, whi
 selected either). Typing narrows them down: the name itself first, then the names
 that start with what you typed, those with a word that is it ("16" finds Kepler-16b), those with a
 word that starts with it, and those that hold it anywhere. Up and Down move along them, and
-`Enter` or a click selects the body and frames it, as `Z` does. While it is open, keys type into
-it; `Esc` or a click beside it closes it.
+`Enter` or a click selects the body, as right-clicking it would: `Z` then goes to it and follows
+it, and `T` tracks it. So `Enter`, "earth", `Enter`, `Z`, then `Enter`, "moon", `Enter`, `T` rides
+with the Earth and keeps the Moon in view. While the box is open, keys type into it; `Esc`
+or a click beside it closes it.
 
 **Going to the selection.** `C` glides the view onto the selection's centre of mass over half a
-second, following it if it moves meanwhile; `Z` also zooms so that the selection's
-bounding sphere fills most of the window (a single body with a radius in the `Bodies` section,
-like the Solar System's planets, fills it; one without keeps the distance). Any other camera
-input stops the glide where it is.
+second, following it if it moves meanwhile, and on from then (below); `Z` also zooms so that the
+selection's bounding sphere fills most of the window (a single body with a radius in the `Bodies`
+section, like the Solar System's planets, fills it; one without keeps the distance). Any other
+camera input stops the glide where it is.
 
 **Following and tracking.** `Y` makes the camera follow what is selected at that moment: it moves
 with those bodies' centre of mass from then on, keeping the view exactly where it is relative to
@@ -277,8 +279,8 @@ with other bodies selected it moves on to those. While tracking, the point the c
 around is the tracked bodies' centre: turning swings the eye around them and the wheel moves it
 towards them or away (in flight the distance, and with it the speed, stays yours, and looking
 around takes the view off them, which ends the tracking). Going to the selection (`C`, `Z`) takes
-the camera to it for good: a camera that followed other bodies follows the selection from then
-on, and one that tracked other bodies stops tracking them. Resetting the view (`Backspace`) ends
+the camera to it for good: the camera follows the selection from then on, as `Y` makes it (`Y`
+then stops it), and one that tracked other bodies stops tracking them. Resetting the view (`Backspace`) ends
 both. The trails stay fixed in space while the camera follows, unless `K` makes them move with
 the followed bodies (see Trails below).
 
