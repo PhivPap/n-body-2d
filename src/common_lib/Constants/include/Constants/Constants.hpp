@@ -158,6 +158,10 @@ constexpr float HOVER_RADIUS_PX = 6.f;
 constexpr float HOVER_MARGIN_PX = 3.f;
 constexpr uint64_t HOVER_CHUNK_SIZE = 64;
 constexpr sf::Color HOVER_COLOR(255, 220, 0, 220);
+// The hovered body's ring has the corners that keep it within HOVER_RING_ERROR_PX of a circle,
+// within HOVER_RING_CORNERS: around a disc hundreds of pixels wide, 30 corners show
+constexpr float HOVER_RING_ERROR_PX = 0.1f;
+constexpr Range<float> HOVER_RING_CORNERS = {30.f, 4096.f};
 constexpr float CLICK_MAX_DRAG_PX = 3.f;
 // Bodies' window positions stop OFF_SCREEN_PX out along x and y, where those the projection can't
 // show (behind the near plane) go too: never drawn, hovered, selected or labelled, and too far for
@@ -384,6 +388,9 @@ static_assert(NAMED_MARKER_MIN_EXTRA_PX > 0);
 static_assert(NAMED_MARKER_MIN_EXTRA_PX <= NAMED_MARKER_MAX_EXTRA_PX);
 static_assert(NAMED_MARKER_MASS_DECADES > 0);
 static_assert(HOVER_CHUNK_SIZE > 0);
+static_assert(HOVER_RING_ERROR_PX > 0.f);
+static_assert(HOVER_RING_CORNERS.first >= 3.f);
+static_assert(HOVER_RING_CORNERS.first <= HOVER_RING_CORNERS.second);
 static_assert(OFF_SCREEN_PX > SEGMENT_GUARD_PX);
 static_assert(LABEL_MAX_CHARS > 3);  // room for the "..." of a truncated id
 static_assert(ORBIT_DASH_PX > 0 && ORBIT_GAP_PX > 0);

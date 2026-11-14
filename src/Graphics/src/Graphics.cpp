@@ -1339,12 +1339,17 @@ void Graphics::draw_hover_ring() {
         centre = sf::Vector2f(0.5 * (disc->lo + disc->hi));
         diameter = std::max(diameter, 2.f * static_cast<float>(std::max(half.x, half.y)));
     }
-    const float radius = diameter / 2.f + Constants::Graphics::HOVER_MARGIN_PX;
-    sf::CircleShape ring(radius);
+    using namespace Constants::Graphics;
+    const float radius = diameter / 2.f + HOVER_MARGIN_PX;
+    // A polygon of n corners is r (1 - cos(pi / n)), about r pi^2 / (2 n^2), from its circle
+    const float corners = std::numbers::pi_v<float>
+            * std::sqrt(radius / (2.f * HOVER_RING_ERROR_PX));
+    sf::CircleShape ring(radius, static_cast<size_t>(std::clamp(corners, HOVER_RING_CORNERS.first,
+            HOVER_RING_CORNERS.second)));
     ring.setOrigin({radius, radius});
     ring.setPosition(centre);
     ring.setFillColor(sf::Color::Transparent);
-    ring.setOutlineColor(Constants::Graphics::HOVER_COLOR);
+    ring.setOutlineColor(HOVER_COLOR);
     ring.setOutlineThickness(1.5f);
     window.draw(ring);
 }

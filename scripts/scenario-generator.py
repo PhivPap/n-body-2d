@@ -1675,6 +1675,10 @@ def maxwell_ring(rng, unstable):
             dt_max=PERIAPSIS_STEP_FRACTION * periapsis_time_scale(2 * G * m, eps),
             softening=eps, pairs=pairs, trails=1.5, check_time=(30 if unstable else 10) * P,
             check=ring_check, styles={"moonlet": style("#e8dcc0"), "Saturn": style("#ead39a")},
+            # A moonlet is a body of 400 km, which shows Saturn's disc at 0.7 of its colour beside
+            # them (as bodies of the Sun's radius, the default, they left it black)
+            reference_radius=400 * KM,
+            body_data={"Saturn": {"radius_m": ZONAL_HARMONICS["Saturn"][0] * KM}},
             tips=["The instability needs a few orbits to grow." if unstable else
                     "Compare with maxwell-ring-unstable."])
 
