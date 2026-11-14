@@ -17,6 +17,7 @@ enum class Action : uint8_t {
     HUB,
     PAUSE,
     FLIGHT,
+    FIND,
     GRID,
     SELECTION_HIGHLIGHT,
     SELECTION_CENTER_OF_MASS,
@@ -102,6 +103,8 @@ constexpr Press press(sf::Keyboard::Scancode code, bool control) {
         return {Action::PAUSE};
     case Scan::Tab:
         return {Action::FLIGHT};
+    case Scan::Enter:
+        return {Action::FIND};
     case Scan::G:
         return {Action::GRID};
     case Scan::H:

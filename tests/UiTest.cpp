@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "Check.hpp"
+#include "Finder/Match.hpp"
 #include "Panel/ConfigPanel.hpp"
 #include "Ui/Format.hpp"
 #include "Ui/Layout.hpp"
@@ -119,7 +120,44 @@ void test_timestep_warning() {
     CHECK(!data.timestep_limited());
 }
 
+// The finder's matches: the name itself, then those starting with it, those with a word that is
+// it, those with a word starting with it, then those holding it; each kind in the names' order
+void test_find() {
+    const std::vector<std::string_view> names = {"Sun", "Jupiter", "Saturn", "Earth", "Moon",
+            "Titan", "Titania", "Kepler-16b", "S2", "S29", "Mars", "Phobos", "Halley", "S2a"};
+    const auto found = [&names](std::string_view query, size_t limit = 20) {
+        std::vector<std::string_view> result;
+        for (const uint32_t i : Finder::matches(names, query, limit)) {
+            result.push_back(names[i]);
+        }
+        return result;
+    };
+    using Names = std::vector<std::string_view>;
+    // Every name in order, as many as the limit
+    CHECK(found("").size() == names.size());
+    CHECK((found("", 3) == Names{"Sun", "Jupiter", "Saturn"}));
+    CHECK((found("  ", 2) == Names{"Sun", "Jupiter"}));
+    // The name before the names that start with it, in either case, spaces around left out
+    CHECK((found("titan") == Names{"Titan", "Titania"}));
+    CHECK((found(" TiTaN  ") == Names{"Titan", "Titania"}));
+    CHECK((found("S2") == Names{"S2", "S29", "S2a"}));
+    CHECK((found("s2", 2) == Names{"S2", "S29"}));
+    // Words: runs of letters or of digits
+    CHECK((found("16") == Names{"Kepler-16b"}));
+    CHECK((found("16b") == Names{"Kepler-16b"}));
+    CHECK((found("b") == Names{"Kepler-16b", "Phobos"}));  // a word, then inside a word
+    CHECK((found("a") == Names{"S2a", "Saturn", "Earth", "Titan", "Titania", "Mars", "Halley"}));
+    CHECK((found("an") == Names{"Titan", "Titania"}));
+    CHECK((found("ar") == Names{"Earth", "Mars"}));
+    CHECK((found("Kepler-") == Names{"Kepler-16b"}));
+    // None
+    CHECK(found("Pluto").empty());
+    CHECK(found("Titanium").empty());
+    CHECK(Finder::matches({}, "Moon", 5).empty());
+}
+
 int main() {
+    test_find();
     test_timestep_warning();
     test_stacking();
     test_bottom_stacks();

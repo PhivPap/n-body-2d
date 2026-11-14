@@ -1402,6 +1402,14 @@ void Graphics::draw_ui() {
     draw_selection_overlay();
     draw_hover_ring();
     panel_manager.draw(sf::Vector2f(window.getSize()));
+    // Its items are the named bodies by rank
+    if (const auto rank = finder.draw(window.getSize())) {
+        const uint32_t index = named_bodies.indices()[*rank];
+        selector.select_body(index);
+        action_log.log(fmt::format("Selected {}", bodies.id(index)));
+        selection_changed();
+        frame_selection();
+    }
     draw_tooltip();
 }
 
@@ -1596,6 +1604,10 @@ void Graphics::release_select(sf::Vector2i position) {
             action_log.log("Cleared selection");
         }
     }
+    selection_changed();
+}
+
+void Graphics::selection_changed() {
     cached_selection_stats = selector.has_selection() ? std::optional(selector.compute_stats())
                                                       : std::nullopt;
     go_to.reset();  // it went to the old selection
@@ -1604,6 +1616,31 @@ void Graphics::release_select(sf::Vector2i position) {
     inspector_update_pending = true;
     update_tracked_bodies();
     restart_paused_trails();
+}
+
+void Graphics::open_finder() {
+    const std::vector<uint32_t>& named = named_bodies.indices();
+    if (named.empty()) {
+        action_log.log("Find: no named bodies here");
+        return;
+    }
+    update_primaries();
+    std::vector<Finder::Item> items;
+    items.reserve(named.size());
+    for (size_t rank = 0; rank < named.size(); rank++) {
+        const int32_t primary = primaries[rank];
+        items.push_back({bodies.id(named[rank]),
+                primary >= 0 ? std::string_view(bodies.id(named[primary])) : std::string_view()});
+    }
+    finder.open(std::move(items));
+}
+
+void Graphics::close_finder() {
+    finder.close();
+}
+
+bool Graphics::is_finding() const {
+    return finder.is_open();
 }
 
 void Graphics::body_size_increase() {

@@ -12,6 +12,7 @@
 #include "Camera/Camera.hpp"
 #include "Camera/Motion.hpp"
 #include "Camera/Projection.hpp"
+#include "Finder/BodyFinder.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "NamedBodies/NamedBodies.hpp"
@@ -77,6 +78,12 @@ public:
     // `position`: the event's.
     void grab_select(sf::Vector2i position);
     void release_select(sf::Vector2i position);
+    // The body finder (Enter) over the named bodies, heaviest first, each with what it orbits:
+    // the one picked is selected, as a click selects it, and framed. Without named bodies it
+    // says so and doesn't open. While it is open the caller keeps the app's keys from it.
+    void open_finder();
+    void close_finder();
+    bool is_finding() const;
     void body_size_increase();
     void body_size_decrease();
     void trails_length_increase();
@@ -267,6 +274,7 @@ private:
     ActionLogPanel action_log_panel{Constants::Graphics::COMMANDS_PANEL_WIDTH};
     LegendPanel legend_panel{Constants::Graphics::LEGEND_PANEL_WIDTH};
     ActionLog action_log{};
+    Finder::BodyFinder finder{};
     BufferedMeanCalculator<float, 60> fps_calculator{};
     Stats stats{};
     RLCaller stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
@@ -277,6 +285,8 @@ private:
     void update_select_drag();
     bool is_box_selecting() const;
     void cancel_select();
+    // What follows a change of the selection: its stats, orbit, inspector, world trails
+    void selection_changed();
     void update_hover_cursor();
     void snapshot_velocities();
     void update_tracked_bodies();

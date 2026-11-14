@@ -107,6 +107,7 @@ void test_keys() {
     CHECK(Keys::press(Scan::Z, false).action == Action::FRAME);
     CHECK(Keys::press(Scan::Backspace, false).action == Action::RESET_VIEW);
     CHECK(Keys::press(Scan::Tab, true).action == Action::FLIGHT);
+    CHECK(Keys::press(Scan::Enter, false).action == Action::FIND);
 }
 }  // namespace
 

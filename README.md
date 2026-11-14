@@ -97,7 +97,8 @@ inclinations to its planets' equators), orbits traced through perspective and or
 and their dashes, which stay as many as the screen holds at any zoom and know their depths, named
 bodies, labels and the
 order markers are drawn in (far to near), the keys' timestep and a scenario's limit to it, the
-keys themselves (flight's do nothing else, and every action has its key), and
+keys themselves (flight's do nothing else, and every action has its key), the body
+finder's matching, and
 the renderer: its colours, tone curve, grid, depth
 and size cues (their codes, and a body's light wherever it is), bodies at
 their real size (when a body becomes a disc, its silhouette against points on its outline, where
@@ -177,6 +178,7 @@ K the moons' loops around the planet.
 | Input               | Action                                                     |
 | ------------------- | ---------------------------------------------------------- |
 | Esc                 | Open or close the scenario hub                             |
+| Enter               | Find a named body by its name (below)                      |
 | Space               | Pause or resume                                            |
 | Left / Right        | Decrease / increase the timestep by 10%, up to the scenario's largest |
 | Ctrl + Left / Right | Shorter / longer trails                                    |
@@ -247,6 +249,13 @@ top view (`U`) and the reset (`Backspace`) level it again.
 **Dragging is smoothed.** A drag that turns, pans or looks around is taken in over a few
 hundredths of a second rather than at once, so that the small jumps of a hand on a mouse don't
 show in the view, which comes to rest just after the button is released.
+
+**Finding a body.** `Enter` opens a box over the view that lists the named bodies, heaviest
+first, each with what it orbits. Typing narrows them down: the name itself first, then the names
+that start with what you typed, those with a word that is it ("16" finds Kepler-16b), those with a
+word that starts with it, and those that hold it anywhere. Up and Down move along them, and
+`Enter` or a click selects the body and frames it, as `Z` does. While it is open, keys type into
+it; `Esc` or a click beside it closes it.
 
 **Going to the selection.** `C` glides the view onto the selection's centre of mass over half a
 second, following it if it moves meanwhile; `Z` also zooms so that the selection's

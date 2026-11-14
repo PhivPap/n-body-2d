@@ -500,6 +500,11 @@ constexpr float INTRO_CARD_WIDTH_PX = 680.f;
 constexpr float INTRO_CARD_WIDTH_SHARE = 0.7f;
 constexpr float INTRO_CARD_CENTRE = 0.4f;
 constexpr sf::Vector2f INTRO_CARD_PADDING(24.f, 20.f);
+// The body finder (Enter): FINDER_WIDTH_PX wide at most, and HUB_SIZE_SHARE of the window, its top
+// at FINDER_TOP of its height, with the FINDER_ROWS best matches
+constexpr float FINDER_WIDTH_PX = 420.f;
+constexpr float FINDER_TOP = 0.15f;
+constexpr uint32_t FINDER_ROWS = 8;
 
 static_assert(MONO_FONT_SIZE > 0 && SMALL_FONT_SIZE > 0 && SMALL_FONT_SIZE <= MONO_FONT_SIZE);
 static_assert(TEXT_FONT_SIZE >= MONO_FONT_SIZE);  // other fonts sit on the text's baseline
@@ -510,5 +515,6 @@ static_assert(MESSAGE_FADE_TIME.count() > 0);
 static_assert(INTRO_CARD_FADE_TIME.count() > 0);
 static_assert(INTRO_CARD_WIDTH_SHARE > 0 && INTRO_CARD_WIDTH_SHARE <= 1);
 static_assert(INTRO_CARD_CENTRE > 0 && INTRO_CARD_CENTRE < 1);
+static_assert(FINDER_TOP >= 0 && FINDER_TOP < 1 && FINDER_ROWS > 0);
 }  // namespace Ui
 }  // namespace Constants

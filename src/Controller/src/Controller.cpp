@@ -70,6 +70,7 @@ void Controller::handle_events(sf::RenderWindow& window) {
             if (over_ui) {
                 continue;
             }
+            graphics.close_finder();  // a press beside it
             if (mouse_clicked->button == sf::Mouse::Button::Left && !view_button) {
                 const bool shift = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift)
                                    || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RShift);
@@ -108,11 +109,16 @@ void Controller::handle_events(sf::RenderWindow& window) {
             using Action = Keys::Action;
             const Keys::Press press = Keys::press(key_pressed->scancode, key_pressed->control);
             if (press.action == Action::HUB) {
-                hub.is_open() ? hub.close() : hub.open(config_path);
+                if (graphics.is_finding()) {
+                    graphics.close_finder();
+                }
+                else {
+                    hub.is_open() ? hub.close() : hub.open(config_path);
+                }
                 continue;
             }
-            if (hub.is_open()) {
-                continue;  // typed into the hub
+            if (hub.is_open() || graphics.is_finding()) {
+                continue;  // typed into the hub or the finder
             }
             if (const auto key = Keys::flight_key(key_pressed->scancode)) {
                 graphics.set_flight_key(*key, true);
@@ -124,6 +130,9 @@ void Controller::handle_events(sf::RenderWindow& window) {
                     graphics.toggle_flight();
                 }
                 tab_held = true;
+                break;
+            case Action::FIND:
+                graphics.open_finder();
                 break;
             case Action::PAUSE:
                 if (sim.get_state() == Simulation::State::PAUSED) {
