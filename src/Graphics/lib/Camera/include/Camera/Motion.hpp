@@ -62,20 +62,26 @@ private:
 
 // Looking at a point that may move, as a tracked body does, from wherever the eye is, which may
 // move too: the view turns about the eye from where it looked when the tracking started onto the
-// point, in GO_TO_TIME, eased in and out, and stays on it
+// point, in GO_TO_TIME, eased in and out, and stays on it. A camera looking straight down or up
+// (within CAMERA_POLE_RAD) slides onto the point instead, as following would move it, at its
+// distance and angles: a turn there takes its yaw from where the point is around the pole,
+// whatever the yaw was, so that turning onto a body a pixel from the centre of a top view spun
+// the picture, by half a turn for one on the far side, and on with it as it went round.
 class Track {
 public:
     explicit Track(const Camera& camera);
     // Aims `camera` `dt_s` seconds after the last frame. `to_point`: its target goes onto the
     // point too, the distance from what it was to the point's by equal factors, so that the
     // camera turns around the point and zooms in on it; else the distance stays as it is (in
-    // flight, where it sets the speed). With the eye at the point, the camera stays as it is.
+    // flight, where it sets the speed), and a slide only brings the point onto the view's axis.
+    // With the eye at the point, the camera stays as it is.
     void advance(Camera& camera, Projection::Vec point, double dt_s, bool to_point);
 
 private:
     Projection::Vec start_forward;
     double start_distance_m;
     double elapsed_s = 0.0;
+    double share = 0.0;  // of the way there, eased, as of the last frame
 };
 
 // A drag of the view taken in gradually: each frame it gives out the share
@@ -93,16 +99,16 @@ private:
     sf::Vector2<double> held_px{};
 };
 
-// Whether a camera that follows bodies is steady enough for the trails on screen. They were drawn
-// from where the camera was, so once it has moved they are no longer where trails fixed in space
-// would be. But while it moves at most FOLLOW_STILL_PX.first pixels in the time a trail takes to
-// fade, both are the same picture: Saturn among its rings drifts a hundredth of a pixel in their
-// trails' 0.4 s, and restarted every frame its ring particles had no trails at all. From .second
-// on they don't hold; in between it is as the frame before, so that a drift near the limit
-// doesn't make them come and go.
+// Whether a camera that follows or tracks bodies is steady enough for the trails on screen. They
+// were drawn from where the camera was, so once it has moved they are no longer where the bodies'
+// trails would be. But while the picture moves at most FOLLOW_STILL_PX.first pixels in the time a
+// trail takes to fade, both are the same picture: Saturn among its rings drifts a hundredth of a
+// pixel in their trails' 0.4 s, and restarted every frame its ring particles had no trails at
+// all. From .second on they don't hold; in between it is as the frame before, so that a drift
+// near the limit doesn't make them come and go.
 class Steady {
 public:
-    // Whether the trails on screen still hold: the camera moved `shift_px` at its target's depth
+    // Whether the trails on screen still hold: the picture moved `shift_px` (Camera::shift_px())
     // in the `dt_s` since the last frame, and trails fade in `fade_s`
     bool holds(double shift_px, double fade_s, double dt_s);
 

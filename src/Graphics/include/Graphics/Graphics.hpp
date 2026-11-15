@@ -217,7 +217,8 @@ private:
     bool flying = false;
     Flight flight;
     Drag drag;  // the grabbed view's, taken in gradually
-    Steady follow_steady;  // whether following leaves the trails on screen
+    // Whether following, and turning onto the tracked bodies, leave the trails on screen
+    Steady follow_steady, track_steady;
     // To the selection, while it goes: any other camera input stops it where it is
     std::optional<GoTo> go_to{};
     // What the camera follows (it moves with them) and what it tracks (it looks at them): the

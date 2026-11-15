@@ -96,6 +96,28 @@ double Camera::framing_distance(double radius_m) const {
     return std::clamp(distance_m, CAMERA_DISTANCE_RANGE.first, CAMERA_DISTANCE_RANGE.second);
 }
 
+double Camera::shift_px(const Camera& from) const {
+    const Projection before = from.projection(), after = projection();
+    const sf::Vector2<double> half = 0.5 * from.size;
+    const double per_px = 1.0 / from.target_scale();
+    double shift = std::hypot(half.x, half.y)
+                   * std::abs(current.distance_m / from.current.distance_m - 1.0);
+    for (const sf::Vector2<double> corner : {sf::Vector2<double>(0.0, 0.0), {-1.0, -1.0},
+                 {1.0, -1.0}, {-1.0, 1.0}, {1.0, 1.0}}) {
+        const Vec point = from.current.target + (corner.x * half.x * per_px) * before.right
+                          + (corner.y * half.y * per_px) * before.down;
+        if (!after.in_front(point)) {
+            return std::numeric_limits<double>::infinity();
+        }
+        const Vec was = before.to_window(point), is = after.to_window(point);
+        const double moved = std::hypot(is.x - was.x, is.y - was.y);
+        if (!(moved <= shift)) {  // a NaN too
+            shift = moved;
+        }
+    }
+    return shift;
+}
+
 // Right moves the eye towards window left around the target, so that what is in front of it
 // follows the cursor, and down raises it: the view turns right and down. The drag is along the
 // window's axes, which a roll turns from the level ones that the yaw and the pitch turn about.

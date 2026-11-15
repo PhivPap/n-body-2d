@@ -45,6 +45,12 @@ public:
     // The distance at which a sphere of `radius_m` around the target spans FRAME_FILL of the
     // window's smaller side (its outline in perspective), within CAMERA_DISTANCE_RANGE
     double framing_distance(double radius_m) const;
+    // How far, at most, the picture moved from the camera `from` to this one [px]: what `from`
+    // showed at its target's depth at the window's centre and in its corners, and a corner as if
+    // the distance's change had zoomed the picture (as it does in orthographic; about the eye in
+    // perspective it changes nothing on screen, but the bodies' light is relative to it).
+    // Infinite if one of those points is behind the near plane now.
+    double shift_px(const Camera& from) const;
 
     // Turns the camera around the target by a drag of the cursor (px), CAMERA_TURN_RAD_PER_PX a
     // pixel: what is in front of the target follows it, and the pitch stops at the poles. A rolled

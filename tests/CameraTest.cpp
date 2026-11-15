@@ -1009,6 +1009,61 @@ void test_track() {
             CHECK_VEC(camera.projection().forward, wanted(), 1e-15);
         }
     }
+    // Looking straight down or up, the view slides onto the point, as following would move it,
+    // and nothing turns: a turn's yaw would be the point's place around the pole
+    for (const Kind kind : KINDS) {
+        for (const double pitch_deg : {90.0, -90.0}) {
+            for (const bool to_point : {true, false}) {
+                const Vec target(1e11, -2e11, 3e9);
+                Camera camera(view(kind, target, 4e10, -90.0, pitch_deg), WINDOW);
+                const Camera::View start = camera.view();
+                Vec point = target + Vec(-3e9, 5e9, 1e9);
+                const sf::Vector2<double> centre = WINDOW / 2.0;
+                const sf::Vector2<double> off = window_of(camera, point) - centre;
+                const Vec offset = camera.target_offset(point);
+                Track track(camera);
+                // Halfway through, half of the way is left
+                for (int frame = 0; frame < 25; frame++) {
+                    track.advance(camera, point, 0.01, to_point);
+                }
+                if (to_point) {
+                    CHECK_VEC(camera.target_offset(point), 0.5 * offset, 1e-9 * offset.length());
+                }
+                else {
+                    const sf::Vector2<double> left = window_of(camera, point) - centre;
+                    CHECK_NEAR((left - 0.5 * off).length(), 0.0, 1e-9 * off.length());
+                }
+                // The time up: on the point, also as it moves on
+                const Vec velocity(2e9, 1e9, -5e8);  // a second
+                for (int frame = 25; frame < 80; frame++) {
+                    if (frame >= 50) {
+                        point += 0.01 * velocity;
+                    }
+                    track.advance(camera, point, 0.01, to_point);
+                    if (frame >= 50 && to_point) {
+                        CHECK(camera.target_offset(point).length() < 1e-5);
+                    }
+                    if (frame >= 50) {
+                        CHECK_NEAR((window_of(camera, point) - centre).length(), 0.0, 1e-9);
+                    }
+                }
+                // The angles and the distance as they were, to the bit
+                CHECK(camera.view().yaw_rad == start.yaw_rad);
+                CHECK(camera.view().pitch_rad == start.pitch_rad);
+                CHECK(camera.view().roll_rad == start.roll_rad);
+                CHECK(camera.view().distance_m == start.distance_m);
+                // Turned off the pole by a drag, the camera tracks by turning about its eye again
+                camera.orbit({0.0, pitch_deg > 0.0 ? -60.0 : 60.0});
+                CHECK(std::abs(camera.view().pitch_rad) < 89.0 * DEG);
+                const Vec eye = camera.eye_offset(target);
+                point += Vec(4e9, -2e9, 1e9);
+                track.advance(camera, point, 0.01, to_point);
+                const Vec to = -camera.eye_offset(point);
+                CHECK_VEC(camera.projection().forward, to / to.length(), 1e-15);
+                CHECK_VEC(camera.eye_offset(target), eye, 1e-4);
+            }
+        }
+    }
     // Straight behind: no way round is the shorter, so the view stays, then looks at it
     const Vec target(1e9, 2e9, 3e9);
     Camera camera(view(Kind::PERSPECTIVE, target, 1e8, 0.0, 0.0), WINDOW);
@@ -1085,8 +1140,76 @@ void test_drag() {
     CHECK(small.take(0.01) == Px());
 }
 
-// A camera that follows bodies keeps the trails on screen while it barely moves: by its drift
-// over the time they fade in
+// How far a camera's move shifts the picture: what it showed at its target's depth, at the
+// window's centre and corners, and a change of the distance as the zoom it is in orthographic
+void test_shift() {
+    const double half_diagonal = std::hypot(WINDOW.x, WINDOW.y) / 2.0;
+    for (const Camera& camera : assorted_cameras()) {
+        const Projection p = camera.projection();
+        const double distance = camera.view().distance_m, scale = camera.target_scale();
+        const bool perspective = camera.view().kind == Kind::PERSPECTIVE;
+        CHECK(camera.shift_px(camera) == 0.0);
+        // Following: across the view, every point at the target's depth moves alike
+        for (const double pixels : {1e-3, 0.4, 25.0}) {
+            Camera moved = camera;
+            moved.move_target((pixels / scale) * (0.6 * p.right - 0.8 * p.down));
+            CHECK_NEAR(moved.shift_px(camera), pixels, 1e-6 * pixels + 1e-9);
+            CHECK_NEAR(camera.shift_px(moved), pixels, 1e-6 * pixels + 1e-9);
+        }
+        // Along it: in perspective the corners spread out, an orthographic view shows the same
+        Camera nearer = camera;
+        nearer.move_target(0.01 * distance * p.forward);
+        CHECK_NEAR(nearer.shift_px(camera), perspective ? half_diagonal * 0.01 / 0.99 : 0.0, 1e-6);
+        // Turned about the eye onto a point beside the target, as tracking turns it: the target's
+        // old place moves from the centre by the focal length times the angle's tangent, the
+        // corners farther in perspective (by 1 / cos^2 of their angle from the axis at most), and
+        // with the horizon kept level the picture also rolls by the angle times the pitch's
+        // tangent
+        const double angle = 1e-3, focal = scale * distance;
+        const double pitch = camera.view().pitch_rad;
+        Camera turned = camera;
+        turned.aim(std::cos(angle) * p.forward + std::sin(angle) * p.right, distance);
+        const double centre = focal * (perspective ? std::tan(angle) : std::sin(angle));
+        if (std::abs(std::cos(pitch)) > 0.1) {
+            const double corners = perspective ? 1.0 + std::pow(half_diagonal / focal, 2) : 1.0;
+            CHECK(turned.shift_px(camera) >= centre - 1e-6);
+            CHECK(turned.shift_px(camera)
+                    <= corners * centre + half_diagonal * angle * std::abs(std::tan(pitch)) + 0.02);
+        }
+        else {
+            // From straight above or below the yaw comes from where the new direction is around
+            // the pole, whatever it was: the picture spins (which is why Track slides there)
+            CHECK(turned.shift_px(camera) > 100.0);
+        }
+        // The distance alone, about the eye: nothing moves in perspective, but it counts as the
+        // zoom it is in orthographic, the corner's move
+        Camera scaled = camera;
+        CHECK(scaled.scale_distance(1.002));
+        CHECK_NEAR(scaled.shift_px(camera), half_diagonal * 0.002, perspective ? 1e-6 : 1e-3);
+        // Turned away: what it showed is behind it, in perspective
+        Camera away = camera;
+        away.aim(-1.0 * p.forward, distance);
+        CHECK(!perspective || std::isinf(away.shift_px(camera)));
+        CHECK(away.shift_px(camera) > 1e3);
+    }
+    // Next to a body far from the origin: a nanometre's move at 100 um, a hundredth of a pixel,
+    // of points that the coordinates' rounding there (30 um) puts up to a third nearer the eye
+    for (const Kind kind : KINDS) {
+        const Camera camera(view(kind, {1.4e11, -3e10, 2e9}, 1e-4, 30.0, 40.0), WINDOW);
+        Camera moved = camera;
+        moved.move_target(1e-9 * camera.projection().right);
+        const double pixels = 1e-9 * camera.target_scale();
+        CHECK(moved.shift_px(camera) >= 0.999 * pixels && moved.shift_px(camera) <= 1.5 * pixels);
+    }
+    // A camera gone non-finite has moved without bounds
+    Camera broken(view(Kind::ORTHOGRAPHIC, {}, 1e9, 30.0, 40.0), WINDOW);
+    const Camera whole = broken;
+    broken.move_target({std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0});
+    CHECK(!(broken.shift_px(whole) <= 1e300));
+}
+
+// A camera that follows or tracks bodies keeps the trails on screen while it barely moves: by its
+// drift over the time they fade in
 void test_steady() {
     using namespace Constants::Graphics;
     const auto [still, moving] = FOLLOW_STILL_PX;
@@ -1306,6 +1429,7 @@ int main() {
     test_flight_roll();
     test_track();
     test_drag();
+    test_shift();
     test_steady();
     test_go_to();
     return Check::result();

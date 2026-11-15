@@ -1154,11 +1154,12 @@ void Graphics::update_camera_anchors() {
             world_trails.shift(moved);
         }
         if (!go_to) {
+            const Camera before = camera;
             camera.move_target(moved);
             // In space, the trails on screen are wrong once the camera has moved, but for a move
             // too small to show in them
-            const double shift_px = moved.length() * camera.target_scale();
-            if (in_space && !follow_steady.holds(shift_px, trails_fade.count(), frame_time_s)) {
+            if (in_space && !follow_steady.holds(camera.shift_px(before), trails_fade.count(),
+                                frame_time_s)) {
                 reset_trails();
             }
         }
@@ -1179,11 +1180,11 @@ void Graphics::update_camera_anchors() {
             track.emplace(camera);
         }
         else {
-            const Camera::View before = camera.view();
+            const Camera before = camera;
             track->advance(camera, tracked->at.pos, frame_time_s, !flying);
-            const Camera::View& now = camera.view();
-            if (now.target != before.target || now.distance_m != before.distance_m
-                    || now.yaw_rad != before.yaw_rad || now.pitch_rad != before.pitch_rad) {
+            // The trails on screen are wrong once the view has turned, but for a turn too small
+            // to show in them: onto bodies that barely move
+            if (!track_steady.holds(camera.shift_px(before), trails_fade.count(), frame_time_s)) {
                 reset_trails();
             }
         }

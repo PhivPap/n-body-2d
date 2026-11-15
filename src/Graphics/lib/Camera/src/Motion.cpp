@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 #include "Constants/Constants.hpp"
 
@@ -134,12 +135,23 @@ Track::Track(const Camera& camera)
         : start_forward(camera.projection().forward), start_distance_m(camera.view().distance_m) {}
 
 void Track::advance(Camera& camera, Vec point, double dt_s, bool to_point) {
+    const double share_before = share;
     elapsed_s += dt_s;
     const double t = go_to_share(elapsed_s);
     const double s = smoothstep(t);
+    share = s;
     const Vec to = -camera.eye_offset(point);
     const double length_m = to.length();
     if (!(length_m > 0.0)) {
+        return;
+    }
+    if (std::abs(std::abs(camera.view().pitch_rad) - std::numbers::pi / 2.0)
+            < Constants::Graphics::CAMERA_POLE_RAD) {
+        // The slide that would centre the point, of which the share left shrinks as 1 - s does
+        const Vec forward = camera.projection().forward;
+        const Vec slide = to_point ? -camera.target_offset(point) : to - to.dot(forward) * forward;
+        const double left = s < 1.0 ? (1.0 - s) / (1.0 - share_before) : 0.0;
+        camera.move_target((1.0 - left) * slide);
         return;
     }
     const Vec wanted = to / length_m;

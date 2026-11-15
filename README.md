@@ -264,19 +264,20 @@ camera input stops the glide where it is.
 with those bodies' centre of mass from then on, keeping the view exactly where it is relative to
 them at any zoom, whatever you select afterwards. `T` makes it track what is selected: the camera
 turns about its eye to keep those bodies at the window's centre, gliding onto them over half a
-second. The two are independent, so the camera can ride with one body and watch another: select
-the Earth and press `C`, which goes to it and follows it, and zoom in; then right-click the Moon
-and press `T`, and the Moon stays in the middle of the view as it goes round, seen from the
-Earth. The config panel shows what is followed and what is tracked, by the heaviest body's name
-("Jupiter +4" for Jupiter and four moons). `Y` or `T` again, with the same bodies still selected
-or with nothing selected, stops; with other bodies selected it moves on to those. While tracking,
-the point the camera turns around is the tracked bodies' centre: turning swings the eye around
-them and the wheel moves it towards them or away (in flight the distance, and with it the speed,
-stays yours, and looking around takes the view off them, which ends the tracking). Going to the
-selection (`C`, `Z`) takes the camera to it for good: the camera follows the selection from then
-on, as `Y` makes it (`Y` then stops it), and one that tracked other bodies stops tracking them.
-Resetting the view (`Backspace`) ends both. The trails stay fixed in space while the camera
-follows, unless `K` makes them move with the followed bodies (see Trails below).
+second (looking straight down or up, as in the top view, it slides onto them instead, as following
+does: a turn there would spin the picture about the pole). The two are independent, so the camera
+can ride with one body and watch another: select the Earth and press `C`, which goes to it and
+follows it, and zoom in; then right-click the Moon and press `T`, and the Moon stays in the middle
+of the view as it goes round, seen from the Earth. The config panel shows what is followed and what
+is tracked, by the heaviest body's name ("Jupiter +4" for Jupiter and four moons). `Y` or `T` again,
+with the same bodies still selected or with nothing selected, stops; with other bodies selected it
+moves on to those. While tracking, the point the camera turns around is the tracked bodies' centre:
+turning swings the eye around them and the wheel moves it towards them or away (in flight the
+distance, and with it the speed, stays yours, and looking around takes the view off them, which ends
+the tracking). Going to the selection (`C`, `Z`) takes the camera to it for good: the camera follows
+the selection from then on, as `Y` makes it (`Y` then stops it), and one that tracked other bodies
+stops tracking them. Resetting the view (`Backspace`) ends both. The trails stay fixed in space
+while the camera follows, unless `K` makes them move with the followed bodies (see Trails below).
 
 ## Colours, exposure and trails
 
@@ -392,9 +393,9 @@ only light fainter than the grid's lines lets them show through. A body drawn at
   body, its trail shows its path through space behind it. `K` makes them move with the followed
   bodies instead (`"Followed"`): they then show motion relative to them, such as a moon's loops
   around its planet, and following keeps every body's trail, so the rings of a followed planet stay
-  smooth. Following a body that barely moves on screen keeps them in space too: under a pixel in the
-  time they fade in, as Saturn among its own rings, the two are the same picture. Switching while
-  following starts every trail anew.
+  smooth. Following or tracking a body that barely moves on screen keeps them in space too: under a
+  pixel in the time they fade in, as Saturn among its own rings, the two are the same picture.
+  Switching while following starts every trail anew.
 - **Bloom** (`B`) adds a soft glow around light the white point overexposes, as a camera does,
   such as galaxy cores, dense clusters and the stars of a lit scene, from at most 16 times the
   white point a place; a surface at the white point keeps its shading, and a body glows the same

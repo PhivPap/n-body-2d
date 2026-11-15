@@ -72,6 +72,9 @@ constexpr Range<double> CAMERA_YAW_DEG_RANGE = {-360.0, 360.0};
 constexpr Range<double> CAMERA_PITCH_DEG_RANGE = {-90.0, 90.0};
 constexpr double CAMERA_TURN_RAD_PER_PX = 0.005;
 constexpr double CAMERA_NEAR_FRACTION = 1e-3;
+// A camera within this angle of looking straight down or up is at a pole, where its yaw only
+// turns the picture: tracking slides it there instead of turning it
+constexpr double CAMERA_POLE_RAD = 1e-9;
 constexpr double ZOOM_FACTOR = 1.08;
 // The camera's eye is placed in world coordinates while their rounding moves what is at its
 // target's depth by at most CAMERA_ROUNDING_MAX_PX, and relative to its target closer in
@@ -99,9 +102,9 @@ constexpr double FRAME_FILL = 0.8;
 // jitter of a hand's small movements, and what is left of it under DRAG_REST_PX at once
 constexpr auto DRAG_EASE_TIME = std::chrono::milliseconds(25);
 constexpr double DRAG_REST_PX = 0.01;
-// A camera that follows bodies keeps the trails on screen while it moves at most
-// FOLLOW_STILL_PX.first pixels at its target's depth in the time they take to fade, and restarts
-// them every frame from .second on (in between, as it did the frame before)
+// A camera that follows or tracks bodies keeps the trails on screen while its picture moves at
+// most FOLLOW_STILL_PX.first pixels in the time they take to fade, and restarts them every frame
+// from .second on (in between, as it did the frame before)
 constexpr Range<double> FOLLOW_STILL_PX = {1.0, 2.0};
 // The reference grid: lines in the world's x-y plane at the multiples of powers of
 // GRID_SPACING_FACTOR metres, which fade in from GRID_MIN_SPACING_PX apart on screen to
@@ -352,6 +355,7 @@ static_assert(CAMERA_FOV_DEG_RANGE.first > 0 && CAMERA_FOV_DEG_RANGE.second < 18
 static_assert(CAMERA_PITCH_DEG_RANGE.first >= -90 && CAMERA_PITCH_DEG_RANGE.second <= 90);
 static_assert(CAMERA_TURN_RAD_PER_PX > 0);
 static_assert(CAMERA_NEAR_FRACTION > 0 && CAMERA_NEAR_FRACTION < 1);
+static_assert(CAMERA_POLE_RAD > 0 && CAMERA_POLE_RAD < 1e-3);
 static_assert(CAMERA_ROUNDING_MAX_PX > 0);
 static_assert(FLIGHT_SPEED > 0 && FLIGHT_FAST_FACTOR >= 1 && FLIGHT_EASE_TIME.count() > 0);
 static_assert(FLIGHT_ROLL_RATE > 0 && FLIGHT_LEVEL_RATE > 0);
