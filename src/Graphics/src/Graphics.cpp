@@ -1155,7 +1155,10 @@ void Graphics::update_camera_anchors() {
         }
         if (!go_to) {
             camera.move_target(moved);
-            if (in_space && moved != Vec()) {
+            // In space, the trails on screen are wrong once the camera has moved, but for a move
+            // too small to show in them
+            const double shift_px = moved.length() * camera.target_scale();
+            if (in_space && !follow_steady.holds(shift_px, trails_fade.count(), frame_time_s)) {
                 reset_trails();
             }
         }

@@ -99,6 +99,10 @@ constexpr double FRAME_FILL = 0.8;
 // jitter of a hand's small movements, and what is left of it under DRAG_REST_PX at once
 constexpr auto DRAG_EASE_TIME = std::chrono::milliseconds(25);
 constexpr double DRAG_REST_PX = 0.01;
+// A camera that follows bodies keeps the trails on screen while it moves at most
+// FOLLOW_STILL_PX.first pixels at its target's depth in the time they take to fade, and restarts
+// them every frame from .second on (in between, as it did the frame before)
+constexpr Range<double> FOLLOW_STILL_PX = {1.0, 2.0};
 // The reference grid: lines in the world's x-y plane at the multiples of powers of
 // GRID_SPACING_FACTOR metres, which fade in from GRID_MIN_SPACING_PX apart on screen to
 // GRID_FULL_SPACING_PX, in GRID_COLOR: a pixel takes GRID_LEVELS levels from the finest that fades
@@ -355,6 +359,7 @@ static_assert(FLIGHT_SPEED_STEP > 1);
 static_assert(FLIGHT_STOP_FRACTION > 0 && FLIGHT_STOP_FRACTION < 1);
 static_assert(GO_TO_TIME.count() > 0 && FRAME_FILL > 0 && FRAME_FILL <= 1);
 static_assert(DRAG_EASE_TIME.count() > 0 && DRAG_REST_PX > 0);
+static_assert(FOLLOW_STILL_PX.first >= 0 && FOLLOW_STILL_PX.first <= FOLLOW_STILL_PX.second);
 static_assert(ZOOM_FACTOR > 1.0);
 // A whole factor: a coarser level's lines are lines of every finer level
 static_assert(GRID_SPACING_FACTOR >= 2.0

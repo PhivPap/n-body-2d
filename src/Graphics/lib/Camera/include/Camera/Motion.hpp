@@ -92,3 +92,20 @@ public:
 private:
     sf::Vector2<double> held_px{};
 };
+
+// Whether a camera that follows bodies is steady enough for the trails on screen. They were drawn
+// from where the camera was, so once it has moved they are no longer where trails fixed in space
+// would be. But while it moves at most FOLLOW_STILL_PX.first pixels in the time a trail takes to
+// fade, both are the same picture: Saturn among its rings drifts a hundredth of a pixel in their
+// trails' 0.4 s, and restarted every frame its ring particles had no trails at all. From .second
+// on they don't hold; in between it is as the frame before, so that a drift near the limit
+// doesn't make them come and go.
+class Steady {
+public:
+    // Whether the trails on screen still hold: the camera moved `shift_px` at its target's depth
+    // in the `dt_s` since the last frame, and trails fade in `fade_s`
+    bool holds(double shift_px, double fade_s, double dt_s);
+
+private:
+    bool held = false;
+};

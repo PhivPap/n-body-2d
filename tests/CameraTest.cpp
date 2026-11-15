@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <vector>
 
@@ -1084,6 +1085,46 @@ void test_drag() {
     CHECK(small.take(0.01) == Px());
 }
 
+// A camera that follows bodies keeps the trails on screen while it barely moves: by its drift
+// over the time they fade in
+void test_steady() {
+    using namespace Constants::Graphics;
+    const auto [still, moving] = FOLLOW_STILL_PX;
+    const double fade = 0.4, dt = 0.01;
+    // The shift a frame that makes a drift over the fade time
+    const auto shift = [&](double drift_px) { return drift_px * dt / fade; };
+    Steady steady;
+    CHECK(steady.holds(shift(0.01), fade, dt));  // Saturn among its rings
+    CHECK(steady.holds(shift(0.99 * still), fade, dt));
+    // Between the limits, as the frame before: holding
+    CHECK(steady.holds(shift(0.5 * (still + moving)), fade, dt));
+    CHECK(steady.holds(shift(0.99 * moving), fade, dt));
+    CHECK(!steady.holds(shift(1.01 * moving), fade, dt));
+    // and not holding, down to the lower limit
+    CHECK(!steady.holds(shift(0.5 * (still + moving)), fade, dt));
+    CHECK(!steady.holds(shift(1.01 * still), fade, dt));
+    CHECK(steady.holds(shift(0.99 * still), fade, dt));
+    // A fresh one starts from the lower limit
+    Steady fresh;
+    CHECK(!fresh.holds(shift(0.5 * (still + moving)), fade, dt));
+    // The same drift at any frame rate: the shift a frame over the frame's time
+    for (const double frame : {0.002, 0.01, 0.05}) {
+        Steady paced;
+        CHECK(paced.holds(0.99 * still * frame / fade, fade, frame));
+        CHECK(!Steady().holds(1.01 * still * frame / fade, fade, frame));
+    }
+    // Longer trails take a slower camera
+    CHECK(Steady().holds(shift(0.9 * still), fade, dt));
+    CHECK(!Steady().holds(shift(0.9 * still), 2.0 * fade, dt));
+    // No move holds whatever the times, and so do trails that are off; a move in no time doesn't
+    CHECK(Steady().holds(0.0, fade, dt) && Steady().holds(0.0, fade, 0.0));
+    CHECK(Steady().holds(0.0, 0.0, 0.0));
+    CHECK(Steady().holds(100.0, 0.0, dt));
+    CHECK(!Steady().holds(1e-9, fade, 0.0));
+    // A body gone non-finite moves the camera nowhere it can show: the trails restart
+    CHECK(!Steady().holds(std::numeric_limits<double>::quiet_NaN(), fade, dt));
+}
+
 // Going to a point that moves meanwhile: eased from where the target was relative to it onto it,
 // the distance by equal factors, at rest at both ends, and there exactly after GO_TO_TIME
 void test_go_to() {
@@ -1265,6 +1306,7 @@ int main() {
     test_flight_roll();
     test_track();
     test_drag();
+    test_steady();
     test_go_to();
     return Check::result();
 }

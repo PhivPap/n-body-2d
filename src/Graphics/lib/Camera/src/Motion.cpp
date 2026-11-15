@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 
 #include "Constants/Constants.hpp"
 
@@ -166,4 +167,15 @@ sf::Vector2<double> Drag::take(double dt_s) {
 
 void Drag::clear() {
     held_px = {};
+}
+
+bool Steady::holds(double shift_px, double fade_s, double dt_s) {
+    using namespace Constants::Graphics;
+    // The camera's drift over a trail's life, at this frame's pace. A shift in no time has no
+    // pace to go by, and counts as a move.
+    const double drift_px = shift_px == 0.0 ? 0.0
+                            : dt_s > 0.0  ? shift_px * fade_s / dt_s
+                                          : std::numeric_limits<double>::infinity();
+    held = drift_px <= (held ? FOLLOW_STILL_PX.second : FOLLOW_STILL_PX.first);
+    return held;
 }

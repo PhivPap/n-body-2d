@@ -379,22 +379,22 @@ only light fainter than the grid's lines lets them show through. A body drawn at
   shows only that one, and `0` shows them all. Hidden bodies can't be hovered or selected. In
   `galaxy-collision`, `3` and `4` hide the faint violet haze of the dark-matter halos.
 - **Trails** are a phosphor: each pixel keeps the brightest light it saw lately, and every trail
-  fades evenly from its body to nothing in `trails_fade_time_s`, however bright it is. A trail is
-  as wide as its body and continuous at any speed (a disc's as wide as the disc), and where a
-  body's trail runs over another body's, the newer one is on top. Selected bodies' trails keep the
-  selection colour until they fade. A disc hides the trails passing behind it.
-  Trails freeze while the simulation is paused, but start anew when what they show changes
-  (selecting, the body size, the colours, a group shown or hidden, the light), so that the change
-  shows at once. When the camera moves (turning, panning, zooming,
-  flying, following, tracking, `P`, `U`, `Backspace`, `C`, resizing), the trails of the named
-  bodies and of a
-  selection of up to 1,024 bodies, or of every body of a universe of up to 2,048, stay, drawn from
-  where the bodies were in space, while every other body's trail starts anew.
-  Trails are fixed in space (`trails_frame` `"World"`): following a body, its trail shows its
-  path through space behind it. `K` makes them move with the followed bodies instead
-  (`"Followed"`): they then show motion relative to them, such as a moon's loops around its
-  planet, and following keeps every body's trail. Switching while following starts every trail
-  anew.
+  fades evenly from its body to nothing in `trails_fade_time_s`, however bright it is. A trail is as
+  wide as its body and continuous at any speed (a disc's as wide as the disc), and where a body's
+  trail runs over another body's, the newer one is on top. Selected bodies' trails keep the
+  selection colour until they fade. A disc hides the trails passing behind it. Trails freeze while
+  the simulation is paused, but start anew when what they show changes (selecting, the body size,
+  the colours, a group shown or hidden, the light), so that the change shows at once. When the
+  camera moves (turning, panning, zooming, flying, following, tracking, `P`, `U`, `Backspace`, `C`,
+  resizing), the trails of the named bodies and of a selection of up to 1,024 bodies, or of every
+  body of a universe of up to 2,048, stay, drawn from where the bodies were in space, while every
+  other body's trail starts anew. Trails are fixed in space (`trails_frame` `"World"`): following a
+  body, its trail shows its path through space behind it. `K` makes them move with the followed
+  bodies instead (`"Followed"`): they then show motion relative to them, such as a moon's loops
+  around its planet, and following keeps every body's trail, so the rings of a followed planet stay
+  smooth. Following a body that barely moves on screen keeps them in space too: under a pixel in the
+  time they fade in, as Saturn among its own rings, the two are the same picture. Switching while
+  following starts every trail anew.
 - **Bloom** (`B`) adds a soft glow around light the white point overexposes, as a camera does,
   such as galaxy cores, dense clusters and the stars of a lit scene, from at most 16 times the
   white point a place; a surface at the white point keeps its shading, and a body glows the same

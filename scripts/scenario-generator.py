@@ -3181,8 +3181,8 @@ def solar_system_full(rng, scale):
                     bound_fraction_check("main-belt asteroids and Hildas",
                             ids_with_prefix("mainbelt-"), "Sun", required=0.98)),
             tips=["Right-click Saturn and press Z to frame it, which follows it: its rings, "
-                    "and the moons out to Titan. Uranus' rings stand almost upright, round its "
-                    "equator.",
+                    "and the moons out to Titan (K draws the trails around it, which smooths "
+                    "the rings). Uranus' rings stand almost upright, round its equator.",
                     "Tab flies: the wheel sets the speed, which slows down enough to fly through "
                     "the rings. The grid (G) is the ecliptic.",
                     "Uranus' rings are dark threads, and Jupiter's and Neptune's faint ones, "
