@@ -809,12 +809,13 @@ void main() {
 )glsl";
 // The image onto the window: an asinh stretch to the white point, the pixel's hue at full
 // brightness turning white near it, or in Density mode the luminance through the colormap, and the
-// selected bodies in the selection colour at full brightness. With trails and bodies with a radius
-// (WORLD), whose light the phosphor leaves out, that light adds to its trails (a ring's particles
-// before their planet), and the world trails go with them, the brighter of each. With discs
-// (DISCS), a pixel keeps its hue by as much as the nearest disc covers it: a disc is a surface,
-// which turns white no more than a lit planet does when it sets the white point. It covers the grid
-// as much as it is bright: entirely from the grid's own brightness up.
+// selected bodies in the selection colour at full brightness. Only this frame's light turns white:
+// trails keep their bodies' colour, however bright. With trails and bodies with a radius (WORLD),
+// whose light the phosphor leaves out, that light adds to its trails (a ring's particles before
+// their planet), and the world trails go with them, the brighter of each. With discs (DISCS), a
+// pixel keeps its hue by as much as the nearest disc covers it: a disc is a surface, which turns
+// white no more than a lit planet does when it sets the white point. It covers the grid as much as
+// it is bright: entirely from the grid's own brightness up.
 constexpr std::string_view tonemap_fragment_shader = R"glsl(
 uniform sampler2D image;
 uniform bool trails;                        // the image is the trails, see the trail pass
@@ -860,7 +861,9 @@ void main() {
     float A = tone_asinh(max(white, 1e-30) / beta);
     float shown = 1.0;  // a trail's share of its display level, by its age
     bool selected = false;
+    vec3 now = c;  // this frame's light, without its trails
     if (trails) {  // the light shown at that share, keeping its hue
+        now = texture2D(highlights, uv).rgb;
         selected = pixel.a < 0.0;
         shown = max(0.0, 1.0 - (selected ? -1.0 - pixel.a : pixel.a) / fade_time);
         float I = dot(c, LUMA);
@@ -873,7 +876,9 @@ void main() {
 #endif
     }
     if (bloom) {
-        c += bloom_strength * texture2D(bloom_image, uv).rgb;
+        vec3 glow = bloom_strength * texture2D(bloom_image, uv).rgb;
+        c += glow;
+        now += glow;
     }
     float I = dot(c, LUMA);
     float d = I > 0.0 ? tone_asinh(I / beta) / A : 0.0;
@@ -890,7 +895,8 @@ void main() {
         }
         else {  // the hue at full brightness, scaled; near white, towards white
             vec3 hue = encode(c / max(c.r, max(c.g, c.b)));
-            float whiten = clamp((d - (1.0 - desaturation)) / desaturation, 0.0, 1.0);
+            float lit = trails ? tone_asinh(dot(now, LUMA) / beta) / A : d;
+            float whiten = clamp((lit - (1.0 - desaturation)) / desaturation, 0.0, 1.0);
 #ifdef DISCS
             whiten *= 1.0 - texture2D(nearest, uv).g;
 #endif

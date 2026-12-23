@@ -1120,18 +1120,22 @@ void test_sized_with_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
         CHECK(shows(110, 96, 3.f) && shows(110, 98, 1.5f)
                 && shows(128, 96, distance < 10.0 ? 3.f : disc_px) && shows(128, 100, disc_px));
     }
-    // All of their light is metered and glows, once: a disc partly before another, one selected,
-    // and points beside them, before one and behind it
-    const auto point = [&](sf::Vector2f pos, double distance) {
-        return Body{.pos = pos, .depth = depth.code({0.0, 0.0, distance})};
+    // All of their light is metered and glows, once, and turns white near the white point as
+    // without trails: a disc partly before another, one selected, and points beside them, before
+    // one and behind it
+    const auto point = [&](sf::Vector2f pos, double distance, float size_log2 = 0.f) {
+        return Body{.pos = pos, .depth = depth.code({0.0, 0.0, distance}),
+                .size = Cue::size_code(size_log2)};
     };
     DiscScene crowd;
     crowd.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 0, false, Cue::size_code(12.f));
     crowd.add(perspective, depth, {0.9, 0.0, 8.0}, 0.5, 0, false, Cue::size_code(9.f));
     crowd.add(perspective, depth, {-4.0, 1.0, 10.0}, 0.6, 0, true, Cue::size_code(10.f));
-    crowd.bodies.push_back(point({200.5f, 40.5f}, 10.0));
+    crowd.bodies.push_back(point({200.5f, 40.5f}, 10.0, 4.f));
     crowd.batch.points = vertices({point({124.5f, 96.5f}, 5.0), point({124.5f, 92.5f}, 20.0),
-            point({60.5f, 150.5f}, 10.0)});
+            point({60.5f, 150.5f}, 10.0, 3.f)});
+    renderer.set_groups(std::vector{group(sf::Color(255, 120, 40))});
+    trails.color_mode = ColorMode::GROUPS;
     trails.locked_white.reset();
     trails.exposure_ev = 2.0;  // the white point is the light of the brightest: nothing would glow
     trails.bloom = true;
@@ -1988,6 +1992,24 @@ void test_tonemap(HdrRenderer& renderer, sf::RenderTexture& window) {
     image = window.getTexture().copyToImage();
     CHECK(std::abs(shown(28, 30).r - 128) <= 2 && std::abs(shown(50, 30).r - 128) <= 2
             && shown(50, 30).g <= 1);
+    // At the white point a body turns white, but its trail keeps its hue, the phosphor's and the
+    // world's
+    trails.frame_time_s = 0.0;
+    renderer.reset_trails();
+    Body moving{.pos = {60.5f, 60.5f}, .group = 1, .size = Cue::size_code(4.f)};
+    renderer.draw(window, vertices({moving}), trails);
+    moving.pos.x = 90.5f;
+    sf::VertexArray line(sf::PrimitiveType::Lines);
+    append_world_line(line, {60.5f, 80.5f}, {90.5f, 80.5f}, 0.f, 1, false, Cue::DEPTH_NEUTRAL,
+            Cue::SIZE_NEUTRAL, 0.5f, 16.f);
+    window.clear(sf::Color::Black);
+    renderer.draw(window, vertices({moving}), trails, line);
+    window.display();
+    image = window.getTexture().copyToImage();
+    CHECK(shown(90, 60).r >= 254 && shown(90, 60).g >= 254);
+    for (const uint32_t y : {60u, 80u}) {
+        CHECK(shown(75, y).r >= 254 && shown(75, y).g <= 1 && shown(75, y).b <= 1);
+    }
     // Selected bodies: the selection colour at full brightness in every mode, from a quarter of a
     // pixel (a body on the corner of four)
     const std::vector<Body> selected = {{.pos = {50.5f, 30.5f}, .highlight = true},
