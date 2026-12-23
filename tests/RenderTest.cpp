@@ -295,6 +295,29 @@ void test_discs() {
             2.0 * PI * (1.0 - std::cos(PI / 6.0)) * 1e4 + PI / 12.0, 1e-8);
     CHECK_NEAR(Disc::area_px(persp, {0.0, 0.5, 0.0}, 1.0), 2.0 * PI * 1e4 + PI / 12.0, 1e-8);
     CHECK_NEAR(Disc::area_px(ortho, {0.0, 0.0, 5.0}, 2.0), PI * (400.0 + 1.0 / 12.0), 1e-9);
+    // Its light a pixel over its splat's: spread over that area, all that the splat gives, which
+    // is what its anti-aliased disc's coverages add up to, or a tent's 1. As much a pixel as the
+    // splat where it turns into it (a tent's 5% apart), whatever the splats' size, and
+    // (r_splat / r)^2 of it far above.
+    for (const double diameter_px : {1.0, 2.0, 5.0, 50.0}) {
+        const Disc::View view = disc_look(ortho, diameter_px);
+        double sum = 0.0;  // over the pixels around a splat, at 16 places on them
+        for (int k = 0; k < 16; k++) {
+            for (int y = -27; y <= 27; y++) {
+                for (int x = -27; x <= 27; x++) {
+                    const double d = std::hypot(x + 0.25 * (k % 4), y + 0.25 * (k / 4));
+                    sum += std::clamp(0.5 * diameter_px + 0.5 - d, 0.0, 1.0) / 16.0;
+                }
+            }
+        }
+        CHECK_NEAR(Disc::splat_area_px(view) / (diameter_px == 1.0 ? 1.0 : sum), 1.0, 0.01);
+        const double at_splat_m = 0.05 * diameter_px;  // 10 px/m
+        CHECK_NEAR(Disc::light_per_px(view, {0.0, 0.0, 5.0}, at_splat_m), 1.0,
+                diameter_px == 1.0 ? 0.05 : 1e-12);
+        CHECK_NEAR(Disc::light_per_px(view, {0.0, 0.0, 5.0}, 1e4 * at_splat_m)
+                           * Disc::area_px(ortho, {0.0, 0.0, 5.0}, 1e4 * at_splat_m),
+                Disc::splat_area_px(view), 1e-9);
+    }
 
     // Its bounds: on the axis the circle's; off it those of the outline (where the lines from the
     // eye touch the sphere), sampled
@@ -302,7 +325,11 @@ void test_discs() {
     CHECK(centred && centred->index == 7 && std::abs(centred->radius_px - r_px) < 1e-12
             && std::abs(centred->lo.x - (400.0 - r_px)) < 1e-9
             && std::abs(centred->hi.y - (300.0 + r_px)) < 1e-9
-            && centred->area_px == Disc::area_px(persp, {0.0, 0.0, 10.0}, 1.0));
+            && centred->light_per_px == 1.0 / Disc::area_px(persp, {0.0, 0.0, 10.0}, 1.0));
+    const std::optional<Disc::Disc> among_big = Disc::make(disc_look(persp, 5.0), 7,
+            {0.0, 0.0, 10.0}, 1.0, window);
+    CHECK_NEAR(among_big->light_per_px / centred->light_per_px,
+            Disc::splat_area_px(disc_look(persp, 5.0)), 1e-12);
     const Vec c(4.0, -2.5, 6.0);
     const double radius = 1.5;
     const std::optional<Disc::Disc> off = Disc::make(plain, 0, c, radius, window);
@@ -412,11 +439,11 @@ void test_discs() {
     };
     CHECK(batch.data.size() == 3 * Disc::DATA_TEXELS
             && same(batch.data[0], vec4(0.0, 0.0, 1.0, std::asin(0.1)))
-            && same(batch.data[1], vec4(1.0, 0.1, 1.0 / centred->area_px, r_px))
+            && same(batch.data[1], vec4(1.0, 0.1, centred->light_per_px, r_px))
             && same(batch.data[2], vec4(400.0, 300.0, 100.0, 0.0))
             && same(batch.data[3], vec4(0.0, 0.0, 1.0, 0.0))
             && same(batch.data[8], vec4(430.0, 280.0, 10.0, 0.0))
-            && same(batch.data[9], vec4(0.5, 0.1, 1.0 / flat->area_px, 10.0))
+            && same(batch.data[9], vec4(0.5, 0.1, flat->light_per_px, 10.0))
             && same(batch.data[10], vec4(400.0, 300.0, 10.0, 1.0))
             && same(batch.data[11], vec4(0.3, -0.2, 5.0, 1.0)));
     batch.clear();

@@ -318,13 +318,14 @@ struct DiscScene {
     Disc::Batch batch;
     std::vector<Disc::Disc> discs;
 
-    // A sphere at camera coordinates `centre`, its body of `group` last in `bodies`
+    // A sphere at camera coordinates `centre`, its body of `group` last in `bodies`, among splats
+    // `body_diameter_px` wide
     void add(const Projection& projection, const Cue::Depth& depth, Projection::Vec centre,
             double radius_m, uint8_t group = 0, bool highlight = false,
-            uint8_t size = Cue::SIZE_NEUTRAL, bool lit = false) {
+            uint8_t size = Cue::SIZE_NEUTRAL, bool lit = false, double body_diameter_px = 1.0) {
         const sf::Vector2<double> window_size(SIZE);
         const std::optional<Disc::Disc> disc =
-                Disc::make({.projection = projection, .body_diameter_px = 1.0},
+                Disc::make({.projection = projection, .body_diameter_px = body_diameter_px},
                         static_cast<uint32_t>(bodies.size()), centre, radius_m, window_size);
         CHECK(disc.has_value());
         const Projection::Vec w = projection.camera_to_window(centre);
@@ -360,7 +361,7 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     DiscScene one;
     one.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0);
     renderer.draw(window, vertices(one.bodies), plain, no_lines, one.batch);
-    const auto per_px = static_cast<float>(1.0 / one.discs[0].area_px);
+    const auto per_px = static_cast<float>(one.discs[0].light_per_px);
     const double r_px = 100.0 / std::sqrt(99.0);
     CHECK(std::abs(one.discs[0].radius_px - r_px) < 1e-9);
     float worst = 0.f;
@@ -377,6 +378,30 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     const double t = *Disc::hit(one.discs[0], perspective, {128.5, 96.5});
     CHECK(std::abs(nearest[0] - 2.0 * std::log2(t / 10.0)) < 1e-4 && nearest[1] == 1.f
             && nearest[2] == 0.f);
+
+    // As bright as its splat where it turns into it, a pixel and on the whole, at any size of the
+    // splats: a disc 1% wider than one, over places on a pixel (the anti-aliased coverages of one
+    // a pixel wide add up to 0.9 to 1.1 of its area by where it sits)
+    for (const uint8_t diameter_px : {1, 5, 12}) {
+        HdrRenderer::Frame sized = plain;
+        sized.body_diameter_px = diameter_px;
+        float disc_light = 0.f, splat_light = 0.f;
+        for (int k = 0; k < 16; k++) {
+            const sf::Vector2f offset(0.25f * static_cast<float>(k % 4),
+                    0.25f * static_cast<float>(k / 4));
+            DiscScene just;
+            just.add(perspective, depth, {0.1 * offset.x, 0.1 * offset.y, 10.0},
+                    0.0505 * diameter_px, 0, false, Cue::SIZE_NEUTRAL, false, diameter_px);
+            renderer.draw(window, vertices(just.bodies), sized, no_lines, just.batch);
+            disc_light += luminance_around(renderer, 128, 96, 9);
+            const float disc_px = pixel(renderer, 128, 96).x;
+            renderer.draw(window, vertices({{.pos = sf::Vector2f(128.f, 96.f) + offset}}), sized);
+            splat_light += luminance_around(renderer, 128, 96, 9);
+            CHECK(diameter_px == 1
+                    || std::abs(disc_px / pixel(renderer, 128, 96).x - 1.f) < 0.03f);
+        }
+        CHECK(std::abs(disc_light / splat_light - 1.f) < 0.03f);
+    }
 
     // Off the axis an ellipse: every pixel whose centre and neighbours' centres the line of sight
     // through meets the sphere (Disc::hit()) wholly covered at that depth, none where none does
@@ -555,7 +580,7 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices(swept.bodies), trails, no_lines, swept.batch);
     DiscScene moved;
     moved.add(perspective, depth, {2.0, 0.0, 10.0}, 1.0);
-    const auto moved_px = static_cast<float>(1.0 / moved.discs[0].area_px);
+    const auto moved_px = static_cast<float>(moved.discs[0].light_per_px);
     renderer.draw(window, vertices(moved.bodies), trails, no_lines, moved.batch);
     CHECK(std::abs(pixel(renderer, 138, 87).x - moved_px) < 1e-6f
             && pixel(renderer, 138, 84).x == 0.f);
@@ -1733,7 +1758,7 @@ void test_disc_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
         return renderer.read_white_point();
     };
     const DiscScene faint = scene(Cue::SIZE_NEUTRAL, -20.f);
-    const auto per_px = static_cast<float>(1.0 / faint.discs[0].area_px);
+    const auto per_px = static_cast<float>(faint.discs[0].light_per_px);
     const float points = std::exp2(-20.f);
     CHECK(faint.bodies.size() > 700 && per_px > 4096.f * points);
     // No share: the points', whose blocks outnumber the disc's fifty to one; all of it: the

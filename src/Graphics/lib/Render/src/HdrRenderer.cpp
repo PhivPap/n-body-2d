@@ -252,11 +252,11 @@ void main() {
 // its distance from the eye, or orthographic of its depth behind the front plane, as depth codes
 // measure them (Cue.hpp). DISC_DEPTH keeps the nearest disc of every pixel: its depth's log2, its
 // coverage and its index, by a depth test. Then each disc's light, spread over its area
-// (Disc::area_px()), covers its pixels, as much as the nearest disc leaves of them if it is behind
-// it; and a selected disc's alpha marks its rim, SELECT_RIM_PX wide, which the tonemap shows in the
-// selection colour. A disc's trail segment (SWEEP: the capsule it swept since the last frame, as
-// wide as it is on screen) carries that light too, all of it the selection's if it is selected,
-// as segments do, but where a nearer disc hides its centre's depth.
+// (Disc::light_per_px()), covers its pixels, as much as the nearest disc leaves of them if it is
+// behind it; and a selected disc's alpha marks its rim, SELECT_RIM_PX wide, which the tonemap shows
+// in the selection colour. A disc's trail segment (SWEEP: the capsule it swept since the last
+// frame, as wide as it is on screen) carries that light too, all of it the selection's if it is
+// selected, as segments do, but where a nearer disc hides its centre's depth.
 // Shadows on a lit disc (Shadow.hpp, which this mirrors), from its texels after its data: each
 // star's light times the share of the star's disc that the casters between them leave in view
 // from the pixel's place on the sphere (star_visible()), and times what the disc's ring lets by
@@ -268,7 +268,7 @@ in float selected;
 flat in vec4 sphere;  // perspective: its centre's direction, its angular radius; orthographic: its
                       // centre and radius in pixels
 flat in vec4 depths;  // perspective: its distance / d_t; orthographic: its depth behind the front
-                      // plane and its radius / d_t; 1 / its area
+                      // plane; its radius / d_t; its light a pixel over its splat's
 flat in vec4 view;    // where the view's axis meets the window, the focal length or the scale,
                       // 1 in orthographic
 flat in vec4 lighting;  // its centre's camera coordinates over d_t, and 1 if stars light it

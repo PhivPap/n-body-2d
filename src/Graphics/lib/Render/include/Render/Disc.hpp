@@ -14,12 +14,12 @@
 // Bodies at their real size. A body with a radius whose disc on screen is wider than its splat is
 // drawn as an opaque, evenly lit disc: its sphere's exact silhouette, ray cast in the renderer's
 // shaders (an ellipse off the view's axis in perspective), which hides what is behind it. Its
-// light, the cue factor's (Cue.hpp), is spread over its solid angle in pixels at the view's axis
-// (f^2 per steradian; orthographic: its area), so that it looks as bright wherever it is on screen
-// and however near (its area on screen grows without bound as the eye nears its surface, its
-// solid angle doesn't), and a small one on the axis carries its splat's light. With the eye inside
-// a body, it isn't drawn at all. Pure, in double precision; the shaders' arithmetic is in
-// HdrRenderer.cpp.
+// light, all that its splat would give (the cue factor's (Cue.hpp) on each of its pixels), is
+// spread over its solid angle in pixels at the view's axis (f^2 per steradian; orthographic: its
+// area), so that it looks as bright wherever it is on screen and however near (its area on screen
+// grows without bound as the eye nears its surface, its solid angle doesn't), and a small one on
+// the axis as its splat. With the eye inside a body, it isn't drawn at all. Pure, in double
+// precision; the shaders' arithmetic is in HdrRenderer.cpp.
 namespace Disc {
 using Vec = Projection::Vec;
 
@@ -50,6 +50,15 @@ Look look(const View& view, Vec centre, double radius_m);
 // coverages add
 double area_px(const Projection& projection, Vec centre, double radius_m);
 
+// What a splat's light is spread over likewise: its area and pi / 12, or 1 for a splat 1 px wide,
+// a tent
+double splat_area_px(const View& view);
+
+// A disc's light on each of its pixels, over its splat's on each of the splat's: as much in all
+// (splat_area_px() / area_px()). Drawn as one or as the other, a body then gives the same light
+// at any size of the splats, and on each pixel too where the one turns into the other.
+double light_per_px(const View& view, Vec centre, double radius_m);
+
 // A body drawn as a disc this frame
 struct Disc {
     uint32_t index;        // the body's
@@ -58,7 +67,7 @@ struct Disc {
     double radius_px;      // see radius_px()
     sf::Vector2<double> lo, hi;  // its silhouette's bounds in the window; infinite where it is
                                  // unbounded, reaching the eye's plane
-    double area_px;        // see area_px()
+    double light_per_px;   // see light_per_px()
 };
 
 // The disc of a body that looks like one (look()), if it shows in a window of `window_size`
@@ -84,7 +93,7 @@ bool hides(const Disc& disc, const Projection& projection, Vec point);
 // of `data` for its shaders: its sphere (perspective: the unit direction of its centre from the eye
 // and its angular radius; orthographic: its centre and radius in window pixels), its depths
 // (perspective: its centre's distance over d_t; orthographic: its centre's depth behind the front
-// plane; and its radius over d_t), 1 / area_px() and radius_px(), the view (where its axis meets
+// plane; and its radius over d_t), light_per_px() and radius_px(), the view (where its axis meets
 // the window, the focal length or the scale, and 1 in orthographic), and its light (its centre's
 // camera coordinates over d_t, 1 if stars light it: Lighting.hpp). `shadows`: none, or
 // Shadow::DISC_TEXELS a disc (Shadow::Frame::append_disc()).

@@ -89,6 +89,18 @@ double area_px(const Projection& projection, Vec centre, double radius_m) {
     return solid_angle * projection.scale * projection.scale + PI / 12.0;
 }
 
+double splat_area_px(const View& view) {
+    if (view.body_diameter_px <= 1.0) {
+        return 1.0;
+    }
+    const double r = splat_radius_px(view);
+    return std::numbers::pi * (r * r + 1.0 / 12.0);
+}
+
+double light_per_px(const View& view, Vec centre, double radius_m) {
+    return splat_area_px(view) / area_px(view.projection, centre, radius_m);
+}
+
 std::optional<Disc> make(const View& view, uint32_t index, Vec centre, double radius_m,
         sf::Vector2<double> window_size) {
     const Projection& projection = view.projection;
@@ -118,7 +130,7 @@ std::optional<Disc> make(const View& view, uint32_t index, Vec centre, double ra
     }
     return Disc{.index = index, .centre = centre, .radius_m = radius_m,
             .radius_px = radius_px(projection, centre, radius_m), .lo = lo, .hi = hi,
-            .area_px = area_px(projection, centre, radius_m)};
+            .light_per_px = light_per_px(view, centre, radius_m)};
 }
 
 double distance(const Projection& projection, Vec point) {
@@ -174,14 +186,14 @@ void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projec
         batch.quads.append(corner);
     }
     const Vec c = disc.centre;
-    const auto inverse_area = static_cast<float>(1.0 / disc.area_px);
+    const auto light = static_cast<float>(disc.light_per_px);
     const auto radius_px = static_cast<float>(disc.radius_px);
     if (orthographic(projection)) {
         const Vec w = projection.camera_to_window(c);
         batch.data.emplace_back(static_cast<float>(w.x), static_cast<float>(w.y),
                 static_cast<float>(disc.radius_px), 0.f);
         batch.data.emplace_back(static_cast<float>((c.z - depth.front_m) * depth.inverse_target),
-                static_cast<float>(disc.radius_m * depth.inverse_target), inverse_area, radius_px);
+                static_cast<float>(disc.radius_m * depth.inverse_target), light, radius_px);
     }
     else {
         const double d = std::sqrt(c.dot(c));
@@ -189,7 +201,7 @@ void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projec
         batch.data.emplace_back(static_cast<float>(u.x), static_cast<float>(u.y),
                 static_cast<float>(u.z), static_cast<float>(std::asin(disc.radius_m / d)));
         batch.data.emplace_back(static_cast<float>(d * depth.inverse_target),
-                static_cast<float>(disc.radius_m * depth.inverse_target), inverse_area, radius_px);
+                static_cast<float>(disc.radius_m * depth.inverse_target), light, radius_px);
     }
     batch.data.emplace_back(static_cast<float>(projection.axis_px.x),
             static_cast<float>(projection.axis_px.y), static_cast<float>(projection.scale),

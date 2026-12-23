@@ -161,8 +161,8 @@ void WorldTrails::build(const sf::VertexArray& vertices, const Disc::View& discs
                 size_code = Disc::look(discs, c, radius_m) == Disc::Look::POINT
                                     ? Cue::size_code(light_log2)
                                     : Cue::size_code(light_log2
-                                                     - static_cast<float>(std::log2(
-                                                             Disc::area_px(projection, c,
+                                                     + static_cast<float>(std::log2(
+                                                             Disc::light_per_px(discs, c,
                                                                      radius_m))));
             }
             projected.push_back({c, {w.x, w.y}, in_front,
