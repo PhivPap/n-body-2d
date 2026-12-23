@@ -269,6 +269,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
         data.selection_show_orbit = selection_show_orbit;
         data.show_labels = show_labels;
         data.show_named_orbits = show_named_orbits;
+        data.body_diameter_px = body_diameter_pixels;
         data.scale_named_by_mass = scale_named_by_mass;
     }
     update_camera_panel();
@@ -1676,6 +1677,7 @@ void Graphics::body_size_increase() {
         restart_paused_trails();
     }
     body_diameter_pixels = new_body_diameter_pixels;
+    config_panel.data().body_diameter_px = body_diameter_pixels;
 }
 
 void Graphics::body_size_decrease() {
@@ -1689,6 +1691,7 @@ void Graphics::body_size_decrease() {
         restart_paused_trails();
     }
     body_diameter_pixels = new_body_diameter_pixels;
+    config_panel.data().body_diameter_px = body_diameter_pixels;
 }
 
 void Graphics::trails_length_increase() {

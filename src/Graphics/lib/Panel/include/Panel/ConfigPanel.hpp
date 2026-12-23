@@ -38,6 +38,7 @@ struct ConfigDisplayedData {
     bool selection_show_orbit;
     bool show_labels;
     bool show_named_orbits;
+    uint32_t body_diameter_px;
     bool scale_named_by_mass;
 
     bool timestep_limited() const {

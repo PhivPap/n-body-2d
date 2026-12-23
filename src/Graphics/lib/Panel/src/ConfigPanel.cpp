@@ -65,7 +65,9 @@ void ConfigPanel::draw_contents() {
     Ui::flag_row("Orbit", d.selection_show_orbit);
     Ui::gap_row();
     Ui::flag_row("Labels", d.show_labels);
-    Ui::flag_row("Mass sizes", d.scale_named_by_mass);
+    // One row, as for the frame rate
+    Ui::row("Body size", fmt::format("{} px{}", d.body_diameter_px,
+                                 d.scale_named_by_mass ? ", markers by mass" : ""));
     Ui::flag_row("Named orbits", d.show_named_orbits);
     Ui::end_rows();
 }
