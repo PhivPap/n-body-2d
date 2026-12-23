@@ -56,19 +56,20 @@ sf::VertexArray vertices(const std::vector<Body>& bodies) {
     return array;
 }
 
-// A world trail's line from `from` to `to`, `age_s` old, as WorldTrails::segments() gives it
-// outside Doppler
+// A world trail's line from `from` to `to`, `age_s` old, `half_width` px to each side with `light`
+// on a pixel, as WorldTrails::segments() gives it outside Doppler
 void append_world_line(sf::VertexArray& lines, sf::Vector2f from, sf::Vector2f to, float age_s,
         uint8_t group = 0, bool highlight = false, uint16_t depth = Cue::DEPTH_NEUTRAL,
-        uint8_t size = Cue::SIZE_NEUTRAL) {
+        uint8_t size = Cue::SIZE_NEUTRAL, float half_width = 0.5f, float light = 1.f) {
     sf::Vertex vertex;
     BodyVertex::set_group(vertex, group);
     BodyVertex::set_highlight(vertex, highlight);
     BodyVertex::set_depth(vertex, depth);
     BodyVertex::set_size(vertex, size);
-    vertex.texCoords = {0.f, age_s};
+    vertex.texCoords = {half_width, light};
     vertex.position = from;
     lines.append(vertex);
+    vertex.texCoords = {0.f, age_s};
     vertex.position = to;
     lines.append(vertex);
 }
@@ -331,7 +332,7 @@ struct DiscScene {
         const Projection::Vec w = projection.camera_to_window(centre);
         bodies.push_back({.pos = {static_cast<float>(w.x), static_cast<float>(w.y)},
                 .group = group, .highlight = highlight,
-                .depth = static_cast<uint16_t>(depth.code(centre, radius_m) | BodyVertex::DISC),
+                .depth = static_cast<uint16_t>(depth.code(centre, radius_m) | BodyVertex::SIZED),
                 .size = size});
         Disc::append(batch, *disc, vertices({bodies.back()})[0], projection, depth, window_size,
                 lit);
@@ -342,7 +343,7 @@ struct DiscScene {
 // Bodies at their real size: a disc's size, light and depths; its silhouette as Disc::hit() has it
 // off the axis; bodies behind it hidden, in front added; a dark one's no light; discs hiding each
 // other; orthographic; the selection's rim; trail segments and world trails behind it hidden, in
-// front shown; its sweep; its hue kept at the white point; the exposure following a dim one down
+// front shown; its hue kept at the white point; the exposure following a dim one down
 void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     using namespace Constants::Graphics;
     using Kind = Projection::Kind;
@@ -480,9 +481,9 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(luminance_around(renderer, 128, 96, 14) == 0.f
             && pixel(renderer, 30, 30) == sf::Vector3f());
 
-    // A body drawn as a disc, or not at all with the eye inside it (BodyVertex::DISC), has no point
+    // A body with a radius (BodyVertex::SIZED) has no point among the others'
     Body eye_inside = point({128.5f, 96.5f}, 0.5);
-    eye_inside.depth |= BodyVertex::DISC;
+    eye_inside.depth |= BodyVertex::SIZED;
     renderer.draw(window, vertices({eye_inside, point({30.5f, 30.5f}, 50.0)}), plain);
     CHECK(pixel(renderer, 128, 96) == sf::Vector3f() && pixel(renderer, 30, 30).x == 1.f);
 
@@ -583,7 +584,7 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
         renderer.draw(window, vertices(moving.bodies), trails, no_lines, moving.batch);
         const float over = pixel(renderer, 128, 96).x;
         CHECK(near(pixel(renderer, 110, 96), {1.f, 1.f, 1.f}, 1e-4f)
-                && (distance > 10.0 ? std::abs(over - per_px) < 1e-6f : over > 0.99f));
+                && (distance > 10.0 ? over == 0.f : std::abs(over - 1.f) < 1e-4f));
         sf::VertexArray lines(sf::PrimitiveType::Lines);
         append_world_line(lines, {100.5f, 140.5f}, {156.5f, 140.5f}, 0.f, 0, false,
                 depth.code(Vec(0.0, 0.0, distance)));
@@ -595,33 +596,6 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
                 && (distance > 10.0 ? world_pixel(renderer, 128, 96).x == 0.f
                                     : world_pixel(renderer, 128, 96).x > 0.f));
     }
-    // A disc moved since the last frame: its trail segment is the capsule it swept, its light
-    DiscScene swept = one;
-    renderer.reset_trails();
-    renderer.draw(window, vertices(swept.bodies), trails, no_lines, swept.batch);
-    DiscScene moved;
-    moved.add(perspective, depth, {2.0, 0.0, 10.0}, 1.0);
-    const auto moved_px = static_cast<float>(moved.discs[0].light_per_px);
-    renderer.draw(window, vertices(moved.bodies), trails, no_lines, moved.batch);
-    CHECK(std::abs(pixel(renderer, 138, 87).x - moved_px) < 1e-6f
-            && pixel(renderer, 138, 84).x == 0.f);
-    // Lit, its sweep carries the light the star gives it on the whole: (R / r)^2 Phi
-    HdrRenderer::Frame lit_trails = trails;
-    lit_trails.light_count = 1;
-    lit_trails.lights[0] = {10.f, 0.f, 1.f, 1.f};
-    DiscScene lit_before, lit_moved;
-    lit_before.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
-    lit_moved.add(perspective, depth, {2.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
-    renderer.reset_trails();
-    renderer.draw(window, vertices(lit_before.bodies), lit_trails, no_lines, lit_before.batch);
-    renderer.draw(window, vertices(lit_moved.bodies), lit_trails, no_lines, lit_moved.batch);
-    const Vec centre(0.2, 0.0, 1.0), to_light = Vec(10.0, 0.0, 1.0) - centre;
-    const double r = std::sqrt(to_light.dot(to_light));
-    const auto share = static_cast<float>(
-            Lighting::lambert_phase(-to_light.dot(centre) / (r * std::sqrt(centre.dot(centre))))
-            / (r * r));
-    CHECK(std::abs(pixel(renderer, 138, 87).x / (moved_px * share) - 1.f) < 1e-3f);
-
     // At the white point a disc keeps its hue at full brightness, where a body turns white
     HdrRenderer::Frame white = frame();
     white.locked_white = per_px;
@@ -907,11 +881,7 @@ void test_segments(HdrRenderer& renderer, sf::RenderTexture& window) {
         band &= row(20, 60, y, 1.f);
     }
     CHECK(band);
-    // Two bodies moving together leave their light added up all along, as at their heads; a body
-    // entering a crowd brings none of the crowd's light out of it
-    moved({{.pos = {20.5f, 140.5f}}, {.pos = {20.5f, 140.5f}}},
-            {{.pos = {60.5f, 140.5f}}, {.pos = {60.5f, 140.5f}}});
-    CHECK(row(20, 60, 140, 2.f));
+    // A body entering a crowd leaves its own light on its way, none of the crowd's
     std::vector<Body> crowd = stack(100, 140, 10);
     crowd.push_back({.pos = {60.5f, 140.5f}});
     std::vector<Body> entered = crowd;
@@ -1008,17 +978,25 @@ void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.draw(window, vertices({}), trails, lines);
     CHECK(near(world_pixel(renderer, 100, 60), shown(unit_orange, 0.2f), 1e-4f));
 
-    // A disc's line: its older end rounded as far as its light reaches (no splat there), fully lit
-    // 2 px before it, not 3 px before
-    HdrRenderer::Frame discs = trails;
-    discs.body_diameter_px = 5;
+    // A wider line, 5 px: its older end rounded as far as its light reaches (no splat there), fully
+    // lit 2 px before it, not 3 px before; as wide and as bright as it says, whatever the splats'
+    // size
     lines.clear();
-    append_world_line(lines, {40.5f, 140.5f}, {80.5f, 140.5f}, 0.0f);
-    renderer.draw(window, vertices({}), discs, lines);
+    append_world_line(lines, {40.5f, 140.5f}, {80.5f, 140.5f}, 0.0f, 0, false, Cue::DEPTH_NEUTRAL,
+            Cue::SIZE_NEUTRAL, 2.5f);
+    append_world_line(lines, {140.5f, 140.5f}, {180.5f, 140.5f}, 0.5f, 0, false, Cue::DEPTH_NEUTRAL,
+            Cue::SIZE_NEUTRAL, 2.8f, 0.125f);
+    HdrRenderer::Frame big = trails;
+    big.body_diameter_px = 9;
+    renderer.draw(window, vertices({}), big, lines);
     CHECK(near(world_pixel(renderer, 38, 140), shown(unit_orange, 0.f), 1e-4f)
             && world_pixel(renderer, 37, 140) == sf::Vector3f()
             && near(world_pixel(renderer, 39, 142),
                     shown((3.f - std::sqrt(5.f)) * unit_orange, 0.f), 1e-4f));
+    CHECK(near(world_pixel(renderer, 160, 140), shown(0.125f * unit_orange, 0.5f), 1e-4f)
+            && near(world_pixel(renderer, 160, 142), shown(0.125f * unit_orange, 0.5f), 1e-4f)
+            && near(world_pixel(renderer, 160, 143), shown(0.0375f * unit_orange, 0.5f), 1e-4f)
+            && world_pixel(renderer, 160, 144) == sf::Vector3f());
 
     // The phosphor as before: a body's light at a world line's pixel, the brighter shown
     lines.clear();
@@ -1040,9 +1018,7 @@ void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
     doppler.color_mode = ColorMode::DOPPLER;
     lines.clear();
     append_world_line(lines, {20.5f, 180.5f}, {60.5f, 180.5f}, 0.f);
-    for (size_t k = 0; k < lines.getVertexCount(); k++) {
-        lines[k].texCoords = {1.5f, 0.f};
-    }
+    lines[1].texCoords = {1.5f, 0.f};
     renderer.draw(window, vertices({}), doppler, lines);
     const sf::Vector3f grey =
             Colors::unit_luminance(Colors::ramp_linear(DOPPLER_STOPS, 0.5f));
@@ -1071,11 +1047,126 @@ void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(image.getPixel({40, 120}) == sf::Color::Black);
 }
 
+// The bodies with a radius and the trails: the phosphor keeps none of their light, as discs or as
+// points, so that nothing of them stays where they were; the window shows them with the trails,
+// their light added to that of the particles' trails before them, as the particles' own is, and
+// their world trails with both, the brighter of each; and before anything has moved, the frame is
+// what it is without trails, its exposure and its bloom too
+void test_sized_with_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
+    const float white = 8.f, beta = ToneMath::beta(ToneMath::softening(1.f), white), fade = 1.f;
+    renderer.set_groups(std::vector{group(sf::Color::White)});
+    HdrRenderer::Frame trails = frame(ColorMode::WHITE);
+    trails.trails_fade_s = fade;
+    trails.frame_time_s = 0.0;
+    trails.locked_white = white;
+    const Projection perspective = disc_projection();
+    const Cue::Depth depth = Cue::depth(10.0, true);
+    sf::Image image;
+    const auto draw = [&](const DiscScene& scene, const sf::VertexArray& lines = {}) {
+        window.clear(sf::Color::Black);
+        renderer.draw(window, vertices(scene.bodies), trails, lines, scene.batch);
+        window.display();
+        image = window.getTexture().copyToImage();
+    };
+    const auto shows = [&](uint32_t x, uint32_t y, float light) {
+        const float level = std::min(ToneMath::level(light, white, beta), 1.f);
+        return std::abs(image.getPixel({x, y}).r - 255.f * level) <= 2.f;
+    };
+    // A disc of 10 px in radius, 2^8 of a body's light over its area, and a point beside it
+    const auto place = [&](double x_m) {
+        DiscScene scene;
+        scene.add(perspective, depth, {x_m, 0.0, 10.0}, 1.0, 0, false, Cue::size_code(8.f));
+        scene.batch.points.append(vertices({{.pos = {static_cast<float>(128.0 + 10.0 * x_m) + 0.5f,
+                                                      150.5f}, .size = Cue::size_code(2.f)}})[0]);
+        return scene;
+    };
+    const DiscScene here = place(0.0);
+    const float disc_px = 256.f * static_cast<float>(here.discs[0].light_per_px);
+    renderer.reset_trails();
+    draw(here);
+    CHECK(disc_px > 0.7f && disc_px < 0.9f && shows(128, 96, disc_px) && shows(128, 150, 4.f));
+    CHECK(pixel(renderer, 128, 96) == sf::Vector3f()
+            && pixel(renderer, 128, 150) == sf::Vector3f());
+    // Moved away: nothing where they were, though nothing fades
+    const DiscScene away = place(5.0);
+    draw(away);
+    CHECK(shows(178, 96, 256.f * static_cast<float>(away.discs[0].light_per_px))
+            && shows(178, 150, 4.f)
+            && image.getPixel({128, 96}) == sf::Color::Black
+            && image.getPixel({128, 150}) == sf::Color::Black
+            && image.getPixel({150, 150}) == sf::Color::Black);
+    // A particle crossing before the disc: its trail over it adds to its light, as it is and half
+    // way through its fade
+    DiscScene crossing = here;
+    crossing.bodies.push_back({.pos = {100.5f, 96.5f}, .depth = depth.code({0.0, 0.0, 5.0})});
+    renderer.reset_trails();
+    draw(crossing);
+    crossing.bodies.back().pos = {156.5f, 96.5f};
+    draw(crossing);
+    CHECK(shows(110, 96, 1.f) && shows(125, 96, disc_px + 1.f) && shows(125, 90, disc_px));
+    trails.frame_time_s = 0.5;
+    draw(here);
+    const float faded = ToneMath::trail_light({1.f, 1.f, 1.f}, 0.5f, fade, white, beta).x;
+    CHECK(faded > 0.2f && faded < 0.6f && shows(110, 96, faded) && shows(125, 96, disc_px + faded));
+    // Their world trails: a line of 3 bodies' light a pixel beside the disc, and before it, where
+    // the brighter shows; behind it none
+    trails.frame_time_s = 0.0;
+    for (const double distance : {5.0, 20.0}) {
+        sf::VertexArray lines(sf::PrimitiveType::Lines);
+        append_world_line(lines, {100.5f, 96.5f}, {156.5f, 96.5f}, 0.f, 0, false,
+                depth.code({0.0, 0.0, distance}, 0.0), Cue::SIZE_NEUTRAL, 2.f, 3.f);
+        renderer.reset_trails();
+        draw(here, lines);
+        CHECK(shows(110, 96, 3.f) && shows(110, 98, 1.5f)
+                && shows(128, 96, distance < 10.0 ? 3.f : disc_px) && shows(128, 100, disc_px));
+    }
+    // All of their light is metered and glows, once: a disc partly before another, one selected,
+    // and points beside them, before one and behind it
+    const auto point = [&](sf::Vector2f pos, double distance) {
+        return Body{.pos = pos, .depth = depth.code({0.0, 0.0, distance})};
+    };
+    DiscScene crowd;
+    crowd.add(perspective, depth, {0.0, 0.0, 10.0}, 1.0, 0, false, Cue::size_code(12.f));
+    crowd.add(perspective, depth, {0.9, 0.0, 8.0}, 0.5, 0, false, Cue::size_code(9.f));
+    crowd.add(perspective, depth, {-4.0, 1.0, 10.0}, 0.6, 0, true, Cue::size_code(10.f));
+    crowd.bodies.push_back(point({200.5f, 40.5f}, 10.0));
+    crowd.batch.points = vertices({point({124.5f, 96.5f}, 5.0), point({124.5f, 92.5f}, 20.0),
+            point({60.5f, 150.5f}, 10.0)});
+    trails.locked_white.reset();
+    trails.exposure_ev = 2.0;  // the white point is the light of the brightest: nothing would glow
+    trails.bloom = true;
+    const sf::IntRect half({0, 0}, {static_cast<int>(SIZE.x / 2), static_cast<int>(SIZE.y / 2)});
+    std::array<sf::Image, 2> images;
+    std::array<std::vector<float>, 2> glows;
+    std::array<float, 2> whites{};
+    for (size_t k = 0; k < 2; k++) {
+        trails.trails_fade_s = k ? fade : 0.0;
+        renderer.resize(SIZE);  // the exposure snaps
+        draw(crowd);
+        images[k] = image;
+        glows[k] = renderer.read_bloom(half);
+        whites[k] = renderer.read_white_point();
+    }
+    int image_error = 0;
+    for (uint32_t i = 0; i < SIZE.x * SIZE.y; i++) {
+        const sf::Color a = images[0].getPixel({i % SIZE.x, i / SIZE.x});
+        const sf::Color b = images[1].getPixel({i % SIZE.x, i / SIZE.x});
+        image_error = std::max({image_error, std::abs(a.r - b.r), std::abs(a.g - b.g),
+                std::abs(a.b - b.b)});
+    }
+    float glow_error = 0.f;
+    for (size_t k = 0; k < glows[0].size(); k++) {
+        glow_error = std::max(glow_error, std::abs(glows[0][k] - glows[1][k]));
+    }
+    CHECK(whites[0] > 2.f && std::abs(whites[1] / whites[0] - 1.f) < 1e-3f);
+    CHECK(glows[0][4 * (48 * half.size.x + 64)] > 0.01f && glow_error < 1e-4f);
+    CHECK(image_error <= 2);
+}
+
 // Shadows on lit discs (Shadow.hpp), in both projections: a moon's on its planet pixel by pixel
 // against Shadow::Cone::visible(), with its umbra, its penumbra and the light beside them; a
 // ring's on its planet and the planet seen through it against Shadow::Ring::passes(), the ring
-// in another row of the rings' texture too; a disc that nothing shadows as without; a lit disc's
-// sweep less what shadows take of its light
+// in another row of the rings' texture too; a disc that nothing shadows as without
 void test_shadows(HdrRenderer& renderer, sf::RenderTexture& window) {
     using Kind = Projection::Kind;
     using Vec = Projection::Vec;
@@ -1160,11 +1251,10 @@ void test_shadows(HdrRenderer& renderer, sf::RenderTexture& window) {
             const Vec to_light = stars[0].position - planet;
             return 1.5 * std::max(n.dot(to_light) / to_light.length(), 0.0) * 0.0025;
         };
-        const auto drawn = [&](const Shadow::Frame& shadows, uint32_t body, float lost = 0.f) {
+        const auto drawn = [&](const Shadow::Frame& shadows, uint32_t body) {
             DiscScene lit;
             lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
-            shadows.append_disc(lit.batch.shadows, body, planet, 1.0, projection, inverse_target,
-                    lost);
+            shadows.append_disc(lit.batch.shadows, body, planet, 1.0, projection, inverse_target);
             renderer.draw(window, vertices(lit.bodies), sunlit, no_lines, lit.batch);
             return renderer.read_image(box);
         };
@@ -1202,7 +1292,7 @@ void test_shadows(HdrRenderer& renderer, sf::RenderTexture& window) {
                 lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
                 if (shadowed) {
                     shadows.append_disc(lit.batch.shadows, 1, planet, 1.0, projection,
-                            inverse_target, 0.f);
+                            inverse_target);
                 }
                 renderer.draw(window, vertices(lit.bodies), lit_by, no_lines, lit.batch);
                 images[shadowed] = renderer.read_image(box);
@@ -1268,7 +1358,7 @@ void test_shadows(HdrRenderer& renderer, sf::RenderTexture& window) {
             DiscScene lit;
             lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
             scene.frame(its_positions.data(), two, projection, shown)
-                    .append_disc(lit.batch.shadows, 2, planet, 1.0, projection, inverse_target, 0.f);
+                    .append_disc(lit.batch.shadows, 2, planet, 1.0, projection, inverse_target);
             const sf::Glsl::Vec4 counts = lit.batch.shadows.at(2);
             CHECK(counts.x == 1.f && counts.y == 2.f && counts.z == 0.f && counts.w == 0.f);
             renderer.draw(window, vertices(lit.bodies), lit_by, no_lines, lit.batch);
@@ -1321,8 +1411,7 @@ void test_shadows(HdrRenderer& renderer, sf::RenderTexture& window) {
             renderer.set_rings(texels);
             DiscScene lit;
             lit.add(projection, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
-            ring_frame.append_disc(lit.batch.shadows, 1, planet, 1.0, projection, inverse_target,
-                    0.f);
+            ring_frame.append_disc(lit.batch.shadows, 1, planet, 1.0, projection, inverse_target);
             CHECK(lit.batch.shadows.at(0).w == 1.f);
             lit.batch.shadows[0].w = static_cast<float>(row + 1);
             renderer.draw(window, vertices(lit.bodies), sunlit, no_lines, lit.batch);
@@ -1357,34 +1446,6 @@ void test_shadows(HdrRenderer& renderer, sf::RenderTexture& window) {
         }
         renderer.set_rings(std::vector<float>(4 * RING_BINS));
     }
-
-    // A lit disc's sweep: its light on the whole, less the share that shadows take of it
-    const Projection perspective = disc_projection();
-    const Cue::Depth depth = Cue::depth(10.0, true);
-    HdrRenderer::Frame trails = sunlit;
-    trails.trails_fade_s = 1.0;
-    trails.frame_time_s = 0.0;
-    const Shadow::Frame bare = moon_scene.frame(positions.data(), stars, perspective, shown);
-    float swept[2] = {};
-    for (const int quarter : {0, 1}) {
-        DiscScene before, moved;
-        before.add(perspective, depth, planet, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
-        moved.add(perspective, depth, {2.0, 0.0, 10.0}, 1.0, 0, false, Cue::SIZE_NEUTRAL, true);
-        for (DiscScene* scene : {&before, &moved}) {
-            scene->batch.shadows.resize(Shadow::DISC_TEXELS);
-            scene->batch.shadows[1].z = 0.25f * quarter;
-        }
-        renderer.reset_trails();
-        renderer.draw(window, vertices(before.bodies), trails, no_lines, before.batch);
-        renderer.draw(window, vertices(moved.bodies), trails, no_lines, moved.batch);
-        swept[quarter] = pixel(renderer, 138, 87).x;
-    }
-    CHECK(swept[0] > 0.f && std::abs(swept[1] / swept[0] - 0.75f) < 1e-5f);
-    // append_disc() puts that share there
-    std::vector<sf::Glsl::Vec4> texels;
-    bare.append_disc(texels, 1, planet, 1.0, perspective, inverse_target, 0.25f);
-    CHECK(texels.size() == Shadow::DISC_TEXELS && texels[1].z == 0.25f);
-    renderer.reset_trails();
 }
 
 
@@ -2303,6 +2364,7 @@ int main() {
     test_cues(*renderer, window);
     test_discs(*renderer, window);
     test_lines(*renderer, window);
+    test_sized_with_trails(*renderer, window);
     test_shadows(*renderer, window);
     test_color_modes(*renderer, window);
     test_bloom(*renderer, window);

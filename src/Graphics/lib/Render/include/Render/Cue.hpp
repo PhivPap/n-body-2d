@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <span>
 
 #include "Camera/Projection.hpp"
 #include "Constants/Constants.hpp"
@@ -29,7 +30,7 @@ namespace Cue {
 // The squared distance ratio (d / d_t)^2 as a bfloat16, the float's top 16 bits (an 8-bit
 // exponent, a 7-bit mantissa: within 0.2% of the distance), which the shaders decode
 // arithmetically (GLSL 1.50 has no bit casts) and take the logarithm of; its top bit, a positive
-// float's sign, is free (BodyVertex::DISC). DEPTH_NEUTRAL: at the target's distance. The size
+// float's sign, is free (BodyVertex::SIZED). DEPTH_NEUTRAL: at the target's distance. The size
 // factor's log2 in CUE_SIZE_STEPS_PER_OCTAVE steps, offset by SIZE_NEUTRAL (the reference radius)
 // into 7 bits, from 1: SIZE_DARK, 0, is no light at all (a black hole's).
 constexpr uint16_t DEPTH_NEUTRAL = 0x3f80;
@@ -144,6 +145,13 @@ struct SizedBody {
     double radius_m;
     float light_log2 = 0.f;
 };
+
+// Body `index` in `sized`, which holds them in the order of their indices: null without a radius
+inline const SizedBody* find_sized(std::span<const SizedBody> sized, uint32_t index) {
+    const auto found = std::lower_bound(sized.begin(), sized.end(), index,
+            [](const SizedBody& body, uint32_t at) { return body.index < at; });
+    return found != sized.end() && found->index == index ? &*found : nullptr;
+}
 
 // log2(d_t / d_min) at most: d_min at least CUE_MIN_DISTANCE_FRACTION of d_t
 inline float depth_log2_max() {

@@ -178,11 +178,9 @@ private:
     std::vector<uint8_t> reflected_codes;
     bool sunlit = true;  // not in the config
     // Shadows (Shadow.hpp), in a universe with a star: what may cast them, kept up a few bodies a
-    // frame, this frame's, and by sized body the share of its light that its host's shadow takes
-    // at its centre, which its trail segment loses
+    // frame, and this frame's
     std::optional<Shadow::Scene> shadow_scene;
     Shadow::Frame shadows;
-    std::vector<float> sized_lost;
     // This frame's bodies at their real size, the projection they are seen through, the depth codes
     // (Cue.hpp) and what the renderer draws of them
     std::vector<Disc::Disc> discs;

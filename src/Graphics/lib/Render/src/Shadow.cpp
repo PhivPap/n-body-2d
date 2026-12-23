@@ -664,10 +664,9 @@ bool Frame::shares(uint32_t first, uint32_t count, uint32_t star, const Vec* pos
 }
 
 void Frame::append_disc(std::vector<sf::Glsl::Vec4>& texels, uint32_t body, Vec centre,
-        double radius_m, const Projection& projection, double inverse_target, float lost) const {
+        double radius_m, const Projection& projection, double inverse_target) const {
     const size_t base = texels.size();
     texels.resize(base + DISC_TEXELS);
-    texels[base + 1].z = lost;
     const auto in_camera = [&](Vec v, double w) {
         const Vec c = projection.camera_offset(v);
         return sf::Glsl::Vec4(static_cast<float>(c.x), static_cast<float>(c.y),

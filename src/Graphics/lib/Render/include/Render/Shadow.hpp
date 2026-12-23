@@ -209,13 +209,11 @@ public:
     // A lit disc's shadows as its shaders take them, DISC_TEXELS appended to `texels`, in camera
     // axes over the frame's light distance (`inverse_target`: 1 / d_t): its ring's plane (the
     // normal, and the ring's row + 1, 0 for none), its span (the inner radius squared, bins per
-    // d_t squared) with `lost` (the share of its light that its trail segment loses to shadows),
-    // how many casters each star has, and per caster, by star, its centre from the disc's with
-    // its radius, then the unit axis from the star to it with their distance. `body` at `centre`
-    // (world).
+    // d_t squared), how many casters each star has, and per caster, by star, its centre from the
+    // disc's with its radius, then the unit axis from the star to it with their distance. `body`
+    // at `centre` (world).
     void append_disc(std::vector<sf::Glsl::Vec4>& texels, uint32_t body, Vec centre,
-            double radius_m, const Projection& projection, double inverse_target,
-            float lost) const;
+            double radius_m, const Projection& projection, double inverse_target) const;
     uint32_t star_count() const;
 
 private:

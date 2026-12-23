@@ -7,6 +7,8 @@
 #include <numbers>
 #include <utility>
 
+#include "Constants/Constants.hpp"
+
 
 namespace Disc {
 namespace {
@@ -101,6 +103,11 @@ double light_per_px(const View& view, Vec centre, double radius_m) {
     return splat_area_px(view) / area_px(view.projection, centre, radius_m);
 }
 
+double trail_radius_px(const View& view, double radius_px) {
+    constexpr double most = Constants::Graphics::TRAIL_WIDTH_MAX_PX / 2.0;
+    return std::max(splat_radius_px(view), std::min(radius_px, most));
+}
+
 std::optional<Disc> make(const View& view, uint32_t index, Vec centre, double radius_m,
         sf::Vector2<double> window_size) {
     const Projection& projection = view.projection;
@@ -159,6 +166,7 @@ bool hides(const Disc& disc, const Projection& projection, Vec point) {
 }
 
 void Batch::clear() {
+    points.clear();
     quads.clear();
     indices.clear();
     data.clear();
@@ -187,13 +195,12 @@ void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projec
     }
     const Vec c = disc.centre;
     const auto light = static_cast<float>(disc.light_per_px);
-    const auto radius_px = static_cast<float>(disc.radius_px);
     if (orthographic(projection)) {
         const Vec w = projection.camera_to_window(c);
         batch.data.emplace_back(static_cast<float>(w.x), static_cast<float>(w.y),
                 static_cast<float>(disc.radius_px), 0.f);
         batch.data.emplace_back(static_cast<float>((c.z - depth.front_m) * depth.inverse_target),
-                static_cast<float>(disc.radius_m * depth.inverse_target), light, radius_px);
+                static_cast<float>(disc.radius_m * depth.inverse_target), light, 0.f);
     }
     else {
         const double d = std::sqrt(c.dot(c));
@@ -201,7 +208,7 @@ void append(Batch& batch, const Disc& disc, const sf::Vertex& body, const Projec
         batch.data.emplace_back(static_cast<float>(u.x), static_cast<float>(u.y),
                 static_cast<float>(u.z), static_cast<float>(std::asin(disc.radius_m / d)));
         batch.data.emplace_back(static_cast<float>(d * depth.inverse_target),
-                static_cast<float>(disc.radius_m * depth.inverse_target), light, radius_px);
+                static_cast<float>(disc.radius_m * depth.inverse_target), light, 0.f);
     }
     batch.data.emplace_back(static_cast<float>(projection.axis_px.x),
             static_cast<float>(projection.axis_px.y), static_cast<float>(projection.scale),

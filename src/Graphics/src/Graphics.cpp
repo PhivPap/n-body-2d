@@ -357,7 +357,6 @@ void Graphics::classify_light(std::span<const Config::IndexedBodyData> body_data
 // What may cast shadows where stars light the scene (Shadow.hpp): the bodies with a radius, and
 // as rings the particles of the groups whose style gives them one, each a sphere's cross-section
 void Graphics::make_shadow_scene() {
-    sized_lost.assign(sized_bodies.size(), 0.f);
     if (star_ranks.empty()) {
         return;
     }
@@ -507,8 +506,9 @@ void Graphics::snapshot_velocities() {
     previously_tracked.clear();
 }
 
-// World trails for every body of a universe of at most WORLD_TRAILS_ALL_MAX bodies, else for the
-// named bodies, and for the selected ones if there are at most WORLD_TRAILS_SELECTION_MAX of them
+// World trails for every body of a universe of at most WORLD_TRAILS_ALL_MAX bodies, else for those
+// with a radius, which have no others, for the named bodies, and for the selected ones if there are
+// at most WORLD_TRAILS_SELECTION_MAX of them
 void Graphics::update_tracked_bodies() {
     using namespace Constants::Graphics;
     previously_tracked.insert(previously_tracked.end(), tracked_bodies.begin(),
@@ -520,13 +520,16 @@ void Graphics::update_tracked_bodies() {
         return;
     }
     tracked_bodies = named_bodies.indices();
-    if (selector.num_selected() <= WORLD_TRAILS_SELECTION_MAX) {
-        for (const uint32_t index : selector.selected()) {
-            if (!named_bodies.rank(index)) {
-                tracked_bodies.push_back(index);
-            }
-        }
+    for (const Cue::SizedBody& body : sized_bodies) {
+        tracked_bodies.push_back(body.index);
     }
+    if (selector.num_selected() <= WORLD_TRAILS_SELECTION_MAX) {
+        tracked_bodies.insert(tracked_bodies.end(), selector.selected().begin(),
+                selector.selected().end());
+    }
+    std::sort(tracked_bodies.begin(), tracked_bodies.end());
+    tracked_bodies.erase(std::unique(tracked_bodies.begin(), tracked_bodies.end()),
+            tracked_bodies.end());
     world_trails.track(tracked_bodies);
 }
 
@@ -706,10 +709,9 @@ std::optional<uint32_t> Graphics::transform_bodies() {
 }
 
 // The sized bodies' codes, after transform_bodies() gave every body its own: depths at least their
-// radii away from the eye, flagged where drawn as discs or not at all (BodyVertex::DISC, which
-// leaves their points dark); their light (the size factor's, a lit body's reflected light as a
-// point, less what its host's shadow takes, its albedo as a disc, which the renderer shades and
-// shadows), which the world trails take too
+// radii away from the eye, flagged as drawn apart (BodyVertex::SIZED); their light (the size
+// factor's, a lit body's reflected light as a point, less what its host's shadow takes, its albedo
+// as a disc, which the renderer shades and shadows), which their trails keep (SizedBody)
 void Graphics::update_sized_vertices() {
     const bool lighting = lit();
     for (size_t k = 0; k < sized_bodies.size(); k++) {
@@ -720,8 +722,7 @@ void Graphics::update_sized_vertices() {
             code = depth_codes.code(disc_projection.to_camera(position), body.radius_m);
         }
         sf::Vertex& vertex = body_vertex_array[body.index];
-        BodyVertex::set_depth(vertex,
-                sized_looks[k] == Disc::Look::POINT ? code : code | BodyVertex::DISC);
+        BodyVertex::set_depth(vertex, code | BodyVertex::SIZED);
         uint8_t size = body.size_code;
         body.light_log2 = 0.f;
         if (lighting && sized_light[k] == Light::REFLECTS) {
@@ -729,11 +730,8 @@ void Graphics::update_sized_vertices() {
             for (uint32_t s = 0; s < lights.size(); s++) {
                 seen[s] = shadows.visible(body.index, s, position);
             }
-            const double unshadowed =
-                    Lighting::reflected(position, lights, sized_albedo[k], disc_projection);
             const double light = Lighting::reflected(position, lights, sized_albedo[k],
                     disc_projection, std::span(seen).first(lights.size()));
-            sized_lost[k] = unshadowed > 0.0 ? static_cast<float>(1.0 - light / unshadowed) : 0.f;
             body.light_log2 = light > 0.0 ? static_cast<float>(std::log2(light))
                                           : -std::numeric_limits<float>::infinity();
             size = sized_looks[k] == Disc::Look::POINT
@@ -760,10 +758,8 @@ std::optional<Graphics::DiscHit> Graphics::disc_at(sf::Vector2f point) const {
 // Whether the eye is inside a body with a radius, which then shows nothing of itself: neither
 // its disc nor its point, its marker or its label, and nothing to hover or click
 bool Graphics::eye_inside(uint32_t body) const {
-    const auto sized = std::lower_bound(sized_bodies.begin(), sized_bodies.end(), body,
-            [](const Cue::SizedBody& sized, uint32_t index) { return sized.index < index; });
-    return sized != sized_bodies.end() && sized->index == body
-           && sized_looks[sized - sized_bodies.begin()] == Disc::Look::INSIDE;
+    const Cue::SizedBody* sized = Cue::find_sized(sized_bodies, body);
+    return sized && sized_looks[sized - sized_bodies.data()] == Disc::Look::INSIDE;
 }
 
 // Whether a body is farther along the line of sight than where it meets the disc it hit
@@ -881,9 +877,8 @@ void Graphics::draw_grid() {
 // The bodies as light and their trails, in the renderer's buffers, which draw_frame() shows over
 // the grid. Trails freeze while paused. Speed and Doppler write the bodies' velocities into their
 // vertices, read live like their positions, in a loop of their own so that transform_bodies()
-// stays vectorized. The world trails are sampled every frame and drawn up to the last camera
-// change, clipped beyond the reach of a body's light. The bodies at their real size go with their
-// vertices' colours and velocities.
+// stays vectorized. The world trails are sampled every frame, and clipped beyond the reach of the
+// widest one's light. The bodies with a radius go with their vertices' colours and velocities.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
@@ -902,21 +897,30 @@ void Graphics::draw_bodies() {
     world_trails.update(body_vertex_array,
             {.positions = body_positions_cache.data(), .velocities = body_velocities_cache.data(),
                     .reference = reference_velocity(), .frame_time_s = paused ? 0.0 : frame_time_s,
-                    .fade_s = trails_fade.count()});
-    world_trails.build(body_vertex_array, disc_view(disc_projection),
-            sf::Vector2f(camera.window_size()),
-            body_diameter_pixels / 2.f + 2.f, color_mode,
-            depth_codes, sized_bodies);
-    // The discs, and in a lit scene the shadows on the lit ones, over d_t as the lights are
+                    .fade_s = trails_fade.count(), .sized = sized_bodies});
+    const Disc::View view = disc_view(disc_projection);
+    const double reach_px =
+            Disc::trail_radius_px(view, std::numeric_limits<double>::infinity()) + 2.0;
+    world_trails.build(body_vertex_array, view, sf::Vector2f(camera.window_size()),
+            static_cast<float>(reach_px), color_mode, depth_codes);
+    // The bodies with a radius: those that look like points, and the discs, in a lit scene with
+    // the shadows on the lit ones, over d_t as the lights are
     const double inverse_target = 1.0 / light_distance();
     disc_batch.clear();
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        if (sized_looks[k] == Disc::Look::POINT) {
+            sf::Vertex point = body_vertex_array[sized_bodies[k].index];
+            BodyVertex::set_depth(point, BodyVertex::depth(point) & ~BodyVertex::SIZED);
+            disc_batch.points.append(point);
+        }
+    }
     for (size_t k = 0; k < discs.size(); k++) {
         Disc::append(disc_batch, discs[k], body_vertex_array[discs[k].index], disc_projection,
                 depth_codes, camera.window_size(), disc_lit[k]);
         if (disc_lit[k]) {
             shadows.append_disc(disc_batch.shadows, discs[k].index,
                     body_positions_cache[discs[k].index], discs[k].radius_m, disc_projection,
-                    inverse_target, sized_lost[disc_sized[k]]);
+                    inverse_target);
         }
         else if (lit()) {
             disc_batch.shadows.resize(disc_batch.shadows.size() + Shadow::DISC_TEXELS);
@@ -1440,10 +1444,10 @@ void Graphics::update_camera_panel() {
     data.track = tracked ? anchor_name(*tracked) : "";
 }
 
-// Trails start anew after the camera changes, but for following the selection in its frame: they
-// are drawn on screen, where every body would draw a segment across the jump. The world trails then
-// stand in for the tracked bodies' trails up to this frame. A resize re-creates the renderer's
-// buffers, with raw GL.
+// The phosphor's trails start anew after the camera changes, but for following the selection in its
+// frame: they are drawn on screen, where every body would draw a segment across the jump. The world
+// trails then stand in for those of the tracked bodies up to this frame (the bodies with a radius
+// have no others). A resize re-creates the renderer's buffers, with raw GL.
 void Graphics::reset_trails(bool resize) {
     world_trails.restart();
     if (resize) {
@@ -1455,9 +1459,9 @@ void Graphics::reset_trails(bool resize) {
     }
 }
 
-// While paused, the trails keep every body's light as it was last drawn, and light no brighter
-// doesn't replace it: a change of how the bodies are drawn (the selection, their size, colours,
-// groups or light) would only show once the camera moved. They start anew then, as after a camera
+// While paused, the phosphor keeps the bodies' light as it was last drawn, and light no brighter
+// doesn't replace it: a change of how they are drawn (the selection, their size, colours, groups
+// or light) would only show once the camera moved. The trails start anew then, as after a camera
 // change.
 void Graphics::restart_paused_trails() {
     if (paused) {
@@ -1878,10 +1882,12 @@ void Graphics::stretch_decrease() {
     action_log.log(fmt::format("Stretch: {}", stretch_text(stretch_steps)));
 }
 
-// Sunlit or Camera. Back to Camera, every particle glows again (the sized bodies' codes are
-// written every frame)
+// Sunlit or Camera, for the trails too, whose light would be a billion times brighter or fainter
+// than the bodies' until it faded. Back to Camera, every particle glows again (the sized bodies'
+// codes are written every frame).
 void Graphics::toggle_lighting() {
     sunlit = !sunlit;
+    world_trails.relight();
     if (!sunlit) {
         for (uint32_t i = 0; i < bodies.n; i++) {
             BodyVertex::set_size(body_vertex_array[i], Cue::SIZE_NEUTRAL);

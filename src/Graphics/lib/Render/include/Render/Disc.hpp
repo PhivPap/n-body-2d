@@ -59,6 +59,10 @@ double splat_area_px(const View& view);
 // at any size of the splats, and on each pixel too where the one turns into the other.
 double light_per_px(const View& view, Vec centre, double radius_m);
 
+// Half the width of its trail where its radius on screen is `radius_px`: as wide as the body, but
+// at least as its splat and at most TRAIL_WIDTH_MAX_PX, where its splat isn't wider
+double trail_radius_px(const View& view, double radius_px);
+
 // A body drawn as a disc this frame
 struct Disc {
     uint32_t index;        // the body's
@@ -87,19 +91,21 @@ std::optional<double> hit(const Disc& disc, const Projection& projection,
 // its line of sight, or inside the sphere
 bool hides(const Disc& disc, const Projection& projection, Vec point);
 
-// What the renderer draws of the discs (HdrRenderer::draw()): per disc a quad over its
+// What the renderer draws of the bodies with a radius (HdrRenderer::draw()): `points`, the vertices
+// of those that look like points (not flagged BodyVertex::SIZED), and per disc a quad over its
 // silhouette's bounds, a pixel wider for its anti-aliased edge and clipped to the window, as two
 // triangles of its body's vertex (its codes: BodyVertex), its body's index, and DATA_TEXELS texels
 // of `data` for its shaders: its sphere (perspective: the unit direction of its centre from the eye
 // and its angular radius; orthographic: its centre and radius in window pixels), its depths
 // (perspective: its centre's distance over d_t; orthographic: its centre's depth behind the front
-// plane; and its radius over d_t), light_per_px() and radius_px(), the view (where its axis meets
-// the window, the focal length or the scale, and 1 in orthographic), and its light (its centre's
-// camera coordinates over d_t, 1 if stars light it: Lighting.hpp). `shadows`: none, or
+// plane; and its radius over d_t) and light_per_px(), the view (where its axis meets the window,
+// the focal length or the scale, and 1 in orthographic), and its light (its centre's camera
+// coordinates over d_t, 1 if stars light it: Lighting.hpp). `shadows`: none, or
 // Shadow::DISC_TEXELS a disc (Shadow::Frame::append_disc()).
 constexpr uint32_t DATA_TEXELS = 4;
 
 struct Batch {
+    sf::VertexArray points{sf::PrimitiveType::Points};
     sf::VertexArray quads{sf::PrimitiveType::Triangles};
     std::vector<uint32_t> indices;
     std::vector<sf::Glsl::Vec4> data;

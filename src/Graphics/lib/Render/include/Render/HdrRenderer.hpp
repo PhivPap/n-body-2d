@@ -28,8 +28,8 @@ void write_velocities(sf::VertexArray& bodies, const Projection& projection,
 
 // Trail segments for the bodies of drawn groups (`group_visible`, by group index) that moved
 // SEGMENT_MIN_PX to SEGMENT_MAX_PX since their `previous` positions, both ends within
-// SEGMENT_GUARD_PX of the window's origin, and not drawn at their real size (BodyVertex::DISC: the
-// phosphor keeps their discs): lines appended to `segments`, both ends with the body's colour and
+// SEGMENT_GUARD_PX of the window's origin, but for those with a radius (BodyVertex::SIZED: theirs
+// are the world trails): lines appended to `segments`, both ends with the body's colour and
 // texture coordinates. `previous` then holds every body's position, hidden ones included, so a
 // group shown again draws no line across where it went meanwhile.
 void append_trail_segments(const sf::VertexArray& bodies,
@@ -50,9 +50,10 @@ std::optional<float> velocity_quantile(const sf::VertexArray& bodies,
 // mapped onto the window, with a glow (bloom) around the brightest light. The exposure is only
 // read back when it is locked. While trails run, bodies that moved a pixel or more also sweep
 // their light along the line from where they were (a geometry shader: OpenGL 3.2), so that their
-// trails are as wide as they are and continuous at any speed. World trails (WorldTrails), which
-// survive the camera's moves, are drawn anew every frame from their segments, as wide, at their
-// ages' share of their light, and shown with the phosphor's, the brighter of each. Bodies at
+// trails are as wide as they are and continuous at any speed. World trails (WorldTrails), the only
+// ones of the bodies with a radius, whose light the phosphor leaves out, and which stand in for
+// others' as the camera moves, are drawn anew every frame from their segments, at their ages'
+// share of their light, and shown with the phosphor's, the brighter of each. Bodies at
 // their real size (Disc.hpp) are opaque discs of light: the nearest of each pixel hides what is
 // behind it (other discs, bodies, trail segments and world trails, by their depth codes) by as
 // much as it covers the pixel, and so it hides what is drawn on the window under the light (the
@@ -102,9 +103,10 @@ public:
     void set_rings(std::span<const float> covered);
     // A frame's light, in the renderer's buffers. `bodies`: points at window positions, encoded
     // as BodyVertex describes (their depth codes this frame's view's, at `frame.depth_cue`'s k:
-    // Cue.hpp); with trails, the world trails' `world_segments` too (WorldTrails::segments());
-    // and `discs`, the bodies at their real size (Disc::append(): with them, every depth code is
-    // this frame's).
+    // Cue.hpp), of which those flagged as having a radius (BodyVertex::SIZED) aren't drawn; with
+    // trails, the world trails' `world_segments` too (WorldTrails::segments()); and `discs`, the
+    // bodies with a radius, as points and at their real size (Disc::append(): with discs, every
+    // depth code is this frame's).
     void render(const sf::VertexArray& bodies, const Frame& frame,
             const sf::VertexArray& world_segments, const Disc::Batch& discs);
     // The nearest disc of each pixel of the frame last rendered, for what is drawn behind the
@@ -128,8 +130,8 @@ public:
     void draw_lines(sf::RenderTarget& window, const sf::VertexArray& lines,
             const Projection& projection);
     // Read back, which stalls: the auto white point (bodies/px), and a rectangle of the HDR image
-    // the last frame showed, as read_pixels() gives it: the trails (alpha: their age, see the trail
-    // shader), or without them the deposits (alpha: the selection's coverage)
+    // the last frame showed, as read_pixels() gives it: the phosphor's trails (alpha: their age,
+    // see the trail shader), or without trails the deposits (alpha: the selection's coverage)
     float read_white_point();
     std::vector<float> read_image(sf::IntRect rect);
     // The last frame's bloom at half resolution, read back likewise: what the tone curve adds,
@@ -144,11 +146,12 @@ public:
 
 private:
     sf::RenderTexture deposits;                 // this frame's light
-    sf::RenderTexture swept;                    // this frame's trail segments, which read it
+    // This frame's trail segments, then the light of the bodies with a radius
+    sf::RenderTexture swept;
     std::array<sf::RenderTexture, 2> trails;    // ping-pong: the previous frame's, this frame's
     sf::RenderTexture world_trails;             // with a depth buffer, see the segment shader
     // The nearest disc of each pixel, with a depth buffer: made with the first discs, see the disc
-    // shader. Their data, a row each: Disc::Batch::data's and their sweeps (upload_discs()).
+    // shader. Their data, a row each (upload_discs()).
     sf::RenderTexture nearest_discs;
     sf::Texture disc_data;
     sf::Texture ring_data;                      // the rings' covered shares, a row each
@@ -175,10 +178,11 @@ private:
     std::vector<sf::Vector2f> previous;         // the bodies' positions last frame
     bool previous_valid = false;                // in this view, while trails run
     sf::VertexArray segments{sf::PrimitiveType::Lines};
+    sf::VertexBuffer segment_buffer{sf::PrimitiveType::Lines, sf::VertexBuffer::Usage::Stream};
     sf::VertexArray block_points{sf::PrimitiveType::Points};  // one per block, for the histogram
     // The light shaders: for bodies, as points; for Speed and Doppler; behind discs (DISCS);
-    // likewise for trail segments, as lines, and world trails' segments; for discs, their trail
-    // segments (sweeps), and the nearest disc's depth
+    // likewise for trail segments, as lines, and world trails' segments; for discs, and the nearest
+    // disc's depth
     sf::Shader deposit_shader;
     sf::Shader velocity_deposit_shader;
     sf::Shader occluded_deposit_shader;
@@ -193,8 +197,6 @@ private:
     sf::Shader occluded_velocity_world_shader;
     sf::Shader disc_shader;
     sf::Shader velocity_disc_shader;
-    sf::Shader sweep_shader;
-    sf::Shader velocity_sweep_shader;
     sf::Shader disc_depth_shader;
     sf::Shader trail_shader;
     // The exposure: the blocks' light, but for the stars of a lit scene, with the light on discs,
@@ -209,10 +211,9 @@ private:
     sf::Shader bloom_up_shader;
     sf::Shader line_shader;  // draw_lines()'s, behind discs
 
-    std::array<sf::Shader*, 17> light_shaders();  // the seventeen above
-    void upload_discs(const sf::VertexArray& bodies, const Disc::Batch& discs, const Frame& frame);
+    std::array<sf::Shader*, 15> light_shaders();  // the fifteen above
+    void upload_discs(const Disc::Batch& discs);
     void draw_disc_depths(const Disc::Batch& discs);
-    static void set_lights(sf::Shader& shader, const Frame& frame);
     void draw_world_trails(const sf::VertexArray& world_segments, const Frame& frame,
             float ev_scale, bool discs);
     void update_segments(const sf::VertexArray& bodies, const Frame& frame);
