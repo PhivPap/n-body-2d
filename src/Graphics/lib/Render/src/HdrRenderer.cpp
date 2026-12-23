@@ -698,11 +698,13 @@ void main() {
 // wherever it sits on the pixels (ToneMath::block_light()): as each block's brightest pixel, a
 // body between four pixels counted a quarter of one on a pixel, and the white point of a scene of
 // few bodies went up and down as its brightest one moved.
-// With DISCS (the nearest discs' coverage), a window that touches a disc counts as its mean: a
-// disc is a surface, also at its limb, where little is around it. And where the block's brightest
-// window is wholly on discs, its light goes on in g too, for the discs' own white point: the
-// blocks whose brightest light is a disc's (reading the coverage of every window, to find the
-// brightest one on discs, cost 0.15 ms a frame on NVIDIA at 1600x900).
+// With DISCS (the nearest discs' coverage), a window counts at most as what each of its pixels
+// that discs cover would hold of it: a disc is a surface, also at its limb, where little is around
+// it, and one as small as a splat a point, so that what it counts doesn't jump where it turns into
+// one. And where the block's brightest window is wholly on discs, its light goes on in g too, for
+// the discs' own white point: the blocks whose brightest light is a disc's (reading the coverage
+// of every window, to find the brightest one on discs, cost 0.15 ms a frame on NVIDIA at
+// 1600x900).
 constexpr std::string_view reduce_fragment_shader = R"glsl(
 uniform sampler2D image;
 uniform ivec2 image_size;
@@ -753,34 +755,32 @@ void main() {
                                   + window(brightest + vec2(-1.0, 1.0))
                                   + window(brightest + vec2(1.0, 1.0)));
     float alone = (clamp(m / max(around, 1e-37), 1.0, 4.0) - 1.0) / 3.0;
+    float covered = 0.0;  // of the window's pixels, by discs
     float on_discs = 0.0;
 #ifdef DISCS
     ivec2 first = ivec2(brightest) - 1;
     vec4 cover = vec4(texelFetch(nearest, first, 0).g,
             texelFetch(nearest, first + ivec2(1, 0), 0).g,
             texelFetch(nearest, first + ivec2(0, 1), 0).g, texelFetch(nearest, first + 1, 0).g);
-    if (max(max(cover.x, cover.y), max(cover.z, cover.w)) > 0.0) {
-        alone = 0.0;
-    }
+    covered = dot(cover, vec4(1.0));
     if (min(min(cover.x, cover.y), min(cover.z, cover.w)) > INSIDE) {
         on_discs = m;
     }
 #endif
-    m *= 1.0 + 3.0 * alone * alone;
+    m *= 1.0 + (4.0 / max(covered, 1.0) - 1.0) * alone * alone;
     gl_FragColor = vec4(m, on_discs, 0.0, 0.0);
 }
 )glsl";
 // Where the histogram's bins start, for its shader and the white point's alike: where the last
 // white point centred them (ToneMath::histogram_log2_min(), which it wrote with itself), shifted
-// into this frame's light, or `start_log2` before there was one
+// into this frame's light, or round a body a pixel before there was one
 constexpr std::string_view histogram_window = R"glsl(
 uniform sampler2D previous;   // 1x1: the last white point, and the log2 its bins start at
 uniform float shift;          // log2 of the gain's change since (HdrRenderer::Frame::exposure_gain)
-uniform float start_log2;
 
 float histogram_log2_min() {
     vec2 last = texelFetch(previous, ivec2(0, 0), 0).rg;
-    return last.r > 0.0 ? last.g + shift : start_log2;
+    return last.r > 0.0 ? last.g + shift : -float(HISTOGRAM_BINS) / BINS_PER_OCTAVE / 2.0;
 }
 )glsl";
 // One point per block, added into the bin of its light's log2, of HISTOGRAM_BINS from
@@ -826,7 +826,6 @@ void main() {
 constexpr std::string_view white_fragment_shader = R"glsl(
 uniform sampler2D histogram;
 uniform float quantile;
-uniform float min_white;      // bodies/px
 uniform float adapt;          // 1 - exp(-frame time / adapt time)
 uniform bool snap;            // first frame, resize
 uniform float rescale;        // the previous white point's into this frame's light: the gain's
@@ -857,7 +856,7 @@ float measured(float total, int channel) {
     float log2_min = histogram_log2_min();
     float target = (1.0 - quantile) * total;
     float above = 0.0;
-    float white = min_white;
+    float white = AUTO_WHITE_SMALLEST;
     for (int i = HISTOGRAM_BINS - 4; i >= 0; i -= 4) {
         vec4 counts = vec4(bin(i, channel), bin(i + 1, channel), bin(i + 2, channel),
                 bin(i + 3, channel));
@@ -868,7 +867,7 @@ float measured(float total, int channel) {
             break;
         }
     }
-    return max(white, min_white);
+    return max(white, AUTO_WHITE_SMALLEST);
 }
 
 float total(int channel) {
@@ -884,7 +883,7 @@ float total(int channel) {
 void main() {
     float blocks = total(0);
     float old = texelFetch(previous, ivec2(0, 0), 0).r * rescale;
-    float w = old > 0.0 ? old : min_white;  // nothing visible: the white point stays
+    float w = old > 0.0 ? old : 1.0;  // nothing visible: the white point stays, at first a body's
     if (blocks > 0.0) {
         float white = measured(blocks, 0);
 #ifdef DISCS
@@ -1168,6 +1167,7 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define BLOCK {}\n"
                        "#define HISTOGRAM_BINS {}\n"
                        "#define BINS_PER_OCTAVE {:.6f}\n"
+                       "#define AUTO_WHITE_SMALLEST {:.9e}\n"
                        "#define SELECT_COVERAGE_GAIN {:.6f}\n"
                        "#define TRAIL_TAKEOVER_MIN {:.6f}\n"
                        "#define TRAIL_HUE_TOLERANCE {:.6f}\n"
@@ -1183,7 +1183,8 @@ std::string shader_source(std::string_view body, std::string_view defines = "") 
                        "#define PI 3.14159265\n",
                    defines, MAX_RENDER_GROUPS, MAX_RAMP_STOPS, std::size(DENSITY_STOPS),
                    EXPOSURE_BLOCK_PX, EXPOSURE_HISTOGRAM_BINS, EXPOSURE_BINS_PER_OCTAVE,
-                   SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN, TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
+                   AUTO_WHITE_SMALLEST, SELECT_COVERAGE_GAIN, TRAIL_TAKEOVER_MIN,
+                   TRAIL_HUE_TOLERANCE, static_cast<float>(Cue::SIZE_NEUTRAL),
                    CUE_SIZE_STEPS_PER_OCTAVE,
                    Cue::depth_log2_max(), DISC_SELECT_RIM_PX, Lighting::LIGHTS_MAX,
                    Lighting::UNMETERED_MAX, Disc::DATA_TEXELS + 1, RING_BINS, RING_MU_MIN)
@@ -1884,37 +1885,22 @@ void HdrRenderer::draw_trails(const Frame& frame, float ev_scale) {
 // kept in absolute terms (rescaled by the gain's change: zooming alone doesn't move it). The
 // histogram's bins are centred on the previous white point, so they hold it wherever the light
 // goes, and what is beyond them counts at their ends: light that changed by more than half their
-// range moves the white point there, and the next frame's bins with it. It is AUTO_WHITE_MIN in
-// absolute terms at least, so that a faint body alone isn't stretched to white, but with discs, or
-// in a scene lit by stars (Frame::reflected), nothing floors it: a disc near the eye spreads its
-// light thinly over the window, reflected light is ~1e-9 of a star's, and the exposure follows them
-// down. The stars of a lit scene aren't metered (the unmetered circles): they overexpose, as the
-// sun does in a photograph of what it lights, and so may the brightest of what they light, the
-// blocks above LIT_WHITE_QUANTILE: a planet reflects a million times a small body's light, and
-// metered to AUTO_WHITE_QUANTILE, a handful of planets in view left the belts and rings around them
-// black. A body at its real size is a surface, though, which loses its shading overexposed: with
-// discs the frame meters (Frame::disc_white_share above 0) the light on them has a histogram of its
-// own, and the white point goes that share of the way up to theirs. The points of a belt behind a
-// planet light a thousand times its blocks, and their brightest fiftieth held none of it. Where the
-// white point jumps to the measured one, it is measured EXPOSURE_SNAP_PASSES times, each centred on
-// the last, so that it is there in one frame from anywhere. Uniforms are set only when they change:
+// range moves the white point there, and the next frame's bins with it. Nothing floors it: a disc
+// near the eye spreads its light thinly over the window, reflected light is ~1e-9 of a star's, a
+// body gives less the farther the camera draws back from it, and the exposure follows them down.
+// The stars of a lit scene aren't metered (the unmetered circles): they overexpose, as the sun does
+// in a photograph of what it lights, and so may the brightest of what they light, the blocks above
+// LIT_WHITE_QUANTILE: a planet reflects a million times a small body's light, and metered to
+// AUTO_WHITE_QUANTILE, a handful of planets in view left the belts and rings around them black. A
+// body at its real size is a surface, though, which loses its shading overexposed: with discs the
+// frame meters (Frame::disc_white_share above 0) the light on them has a histogram of its own, and
+// the white point goes that share of the way up to theirs. The points of a belt behind a planet
+// light a thousand times its blocks, and their brightest fiftieth held none of it. Where the white
+// point jumps to the measured one, it is measured EXPOSURE_SNAP_PASSES times, each centred on the
+// last, so that it is there in one frame from anywhere. Uniforms are set only when they change:
 // every setUniform() syncs with NVIDIA's threaded driver.
 void HdrRenderer::measure_exposure(const Frame& frame, bool discs) {
     using namespace Constants::Graphics;
-    const float white_floor = static_cast<float>(
-            discs || frame.reflected
-                    ? AUTO_WHITE_SMALLEST
-                    : std::max(AUTO_WHITE_MIN / frame.exposure_gain,
-                              static_cast<double>(AUTO_WHITE_SMALLEST)));
-    if (white_floor != min_white) {
-        min_white = white_floor;
-        for (size_t k = 0; k < white_shaders.size(); k++) {
-            white_shaders[k].setUniform("min_white", min_white);
-            for (sf::Shader* shader : {&histogram_shaders[k], &white_shaders[k]}) {
-                shader->setUniform("start_log2", ToneMath::histogram_log2_min(min_white));
-            }
-        }
-    }
     const float quantile = frame.reflected ? LIT_WHITE_QUANTILE : AUTO_WHITE_QUANTILE;
     if (quantile != white_quantile) {
         white_quantile = quantile;

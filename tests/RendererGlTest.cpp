@@ -662,9 +662,9 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     bloomed.bloom = true;
     const sf::Color corner = shoot(bloomed).getPixel({10, 10});
     CHECK(corner.r == 0 && corner.g == 0 && corner.b == 0);
-    // A dim disc alone sets the white point far below AUTO_WHITE_MIN (within its bin, up to its
-    // upper edge), where a dim body doesn't
-    CHECK(per_px < AUTO_WHITE_MIN / 256.f);
+    // A dim disc alone sets the white point (within its bin, up to its upper edge), and so does a
+    // dim body
+    CHECK(per_px < 1.f / 256.f);
     renderer.set_groups(std::vector{group(sf::Color::White), group(sf::Color::White, 0.25f)});
     renderer.resize(SIZE);  // the exposure snaps to it
     DiscScene dim;
@@ -675,8 +675,10 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
     Body faint = point({30.5f, 30.5f}, 10.0);
     faint.group = 1;
     renderer.draw(window, vertices({faint}), frame());
-    CHECK(dim_white >= 1.f && dim_white < std::exp2(1.f / EXPOSURE_BINS_PER_OCTAVE) + 1e-3f
-            && renderer.read_white_point() == AUTO_WHITE_MIN);
+    const float faint_white = renderer.read_white_point() / 0.25f;
+    for (const float over : {dim_white, faint_white}) {
+        CHECK(over >= 1.f && over < std::exp2(1.f / EXPOSURE_BINS_PER_OCTAVE) + 1e-3f);
+    }
 }
 
 // A trail pixel of row 10 as the trail pass keeps it: alpha is the age, -1 - age for the selection
@@ -1563,7 +1565,7 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     const float halfway = std::sqrt(measured * 4000.f);
     const auto octaves = [](float a, float b) { return std::abs(std::log2(a / b)); };
     CHECK(octaves(renderer.read_white_point(), halfway) <= 0.5f / EXPOSURE_BINS_PER_OCTAVE);
-    // A resize snaps to the measured value, which is at least AUTO_WHITE_MIN
+    // A resize snaps to the measured value
     renderer.resize(SIZE);
     renderer.draw(window, vertices(blocks_of(bright)), slow);
     CHECK(octaves(renderer.read_white_point(), 4000.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
@@ -1577,7 +1579,7 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.set_groups(std::vector{group(sf::Color::White, 0.1f)});
     renderer.resize(SIZE);
     renderer.draw(window, vertices(stack(50, 50, 3)), frame());
-    CHECK(renderer.read_white_point() == AUTO_WHITE_MIN);
+    CHECK(octaves(renderer.read_white_point(), 0.3f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
     // Cued light far beyond a body's, a body 2^30 times as bright (its size cue)
     renderer.set_groups(std::vector{group(sf::Color::White)});
     renderer.resize(SIZE);
@@ -1585,7 +1587,7 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
             frame());
     CHECK(octaves(renderer.read_white_point(), std::exp2(30.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
     // A lit scene's stars aren't metered: the white point the light they give a body, 2^-20 of
-    // theirs, far below the floor of a scene of glowing bodies
+    // a glowing body's
     const std::vector<Body> lit_scene{{.pos = {50.5f, 50.5f}, .size = Cue::size_code(10.f)},
             {.pos = {150.5f, 100.5f}, .size = Cue::size_code(-20.f)}};
     HdrRenderer::Frame unmetered = frame();
@@ -1600,7 +1602,7 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(octaves(renderer.read_white_point(), std::exp2(10.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
     // Kept in absolute terms: zoomed in, the gain 4 times as much (the frame's light a quarter in
     // absolute terms), the white point it had is a quarter of the frame's light, and it follows on
-    // from there; the floor likewise
+    // from there; a body far beyond the start gives a 64th, and sets it too
     HdrRenderer::Frame zoomed = frame();
     zoomed.frame_time_s = 1e-9;  // no following
     renderer.resize(SIZE);
@@ -1612,7 +1614,7 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.resize(SIZE);  // snaps
     renderer.draw(window, vertices({{.pos = {50.5f, 50.5f}, .size = Cue::size_code(-6.f)}}),
             zoomed);
-    CHECK(octaves(renderer.read_white_point(), AUTO_WHITE_MIN / 4.f) < 1e-3f);
+    CHECK(octaves(renderer.read_white_point(), 1.f / 64.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
     // Zoomed in 2^15 times, the gain 2^30: bodies that far beyond the target give 2^-30 of a
     // body's light at it, far below what the bins held when they started at a fixed level, and
     // the white point is still theirs, 8 bodies' in absolute terms; from a snap, and carried
@@ -1645,14 +1647,12 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
 
     // A body's light is measured the same wherever it is on the pixels, also across a block's
     // edge (pixel 56): all of it, where its brightest pixel holds a quarter to all of it
-    HdrRenderer::Frame alone = frame();
-    alone.reflected = true;  // nothing floors the white point
     float lowest = std::numeric_limits<float>::infinity(), highest = 0.f;
     for (const sf::Vector2f offset : {sf::Vector2f(0.f, 0.f), sf::Vector2f(0.5f, 0.f),
                  sf::Vector2f(0.5f, 0.5f), sf::Vector2f(0.3f, 0.8f), sf::Vector2f(5.4f, 0.5f),
                  sf::Vector2f(5.5f, 5.5f)}) {
         renderer.resize(SIZE);
-        renderer.draw(window, vertices({{.pos = sf::Vector2f(50.5f, 50.5f) + offset}}), alone);
+        renderer.draw(window, vertices({{.pos = sf::Vector2f(50.5f, 50.5f) + offset}}), frame());
         lowest = std::min(lowest, renderer.read_white_point());
         highest = std::max(highest, renderer.read_white_point());
     }
@@ -1735,6 +1735,13 @@ void test_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     renderer.resize(SIZE);
     renderer.draw(window, vertices(lit_scene), unmetered);
     CHECK(octaves(renderer.read_white_point(), std::exp2(-20.f)) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
+    // Nothing visible from the start: a body a pixel, from which it follows what comes
+    HdrRenderer fresh(SIZE);
+    fresh.set_groups(std::vector{group(sf::Color::White)});
+    fresh.draw(window, vertices({}), frame());
+    CHECK(fresh.read_white_point() == 1.f);
+    fresh.draw(window, vertices(stack(50, 50, 8)), at_once);
+    CHECK(octaves(fresh.read_white_point(), 8.f) <= 1.f / EXPOSURE_BINS_PER_OCTAVE);
 }
 
 // The white point with bodies at their real size: up to that of the light on them alone, by the
@@ -1806,6 +1813,26 @@ void test_disc_exposure(HdrRenderer& renderer, sf::RenderTexture& window) {
     DiscScene only;
     only.add(perspective, depth, {-4.0, -1.6, 10.0}, 0.6);
     CHECK(octaves(white(only, 0.f), per_px) <= bin && octaves(white(only, 1.f), per_px) <= bin);
+    // A small disc measured as its surface's light wherever it is on the pixels, or somewhat less
+    // where no window of 2x2 holds all of it, and one that turns into its splat as the splat: a
+    // step of the white point there dimmed or lit up the whole view
+    const auto lone_white = [&](double radius_px, sf::Vector2f offset) {
+        DiscScene lone;
+        lone.add(perspective, depth, {0.1 * offset.x, 0.1 * offset.y, 10.0}, 0.1 * radius_px);
+        renderer.resize(SIZE);
+        renderer.draw(window, vertices(lone.bodies), frame(), no_lines, lone.batch);
+        return renderer.read_white_point() / static_cast<float>(lone.discs[0].light_per_px);
+    };
+    for (const double radius_px : {0.505, 0.7, 1.0, 1.5, 3.0, 8.0}) {
+        float lowest = std::numeric_limits<float>::infinity(), highest = 0.f;
+        for (int k = 0; k < 9; k++) {
+            const float white_px = lone_white(radius_px, {0.4f * (k % 3), 0.4f * (k / 3)});
+            lowest = std::min(lowest, white_px);
+            highest = std::max(highest, white_px);
+        }
+        CHECK(lowest > (radius_px < 0.6 || radius_px > 2.0 ? 0.9f : 0.6f)
+                && highest < std::exp2(bin) + 1e-3f);
+    }
     // Without discs drawn the share does nothing
     DiscScene none = faint;
     none.bodies.erase(none.bodies.begin());

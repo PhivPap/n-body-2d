@@ -205,25 +205,25 @@ constexpr sf::Vector2f APSIS_LABEL_OFFSET_PX(5.f, -8.f);
 // pixel (in absolute terms: Cue.hpp), at most TONE_SOFTENING_SHARE of the white point, so that it
 // is logarithmic over 6 stops at least in scenes of faint light (reflected light is ~1e-9 of a
 // star's; the scenarios' starting views that had 6 stops or more keep their looks), and the auto
-// white point is the AUTO_WHITE_QUANTILE of the brightest light of the non-empty
-// EXPOSURE_BLOCK_PX square blocks (their brightest 2x2 pixels, as one pixel would hold them: a
-// body's light wherever it is on the pixels), at least AUTO_WHITE_MIN bodies per pixel (in absolute
-// terms; AUTO_WHITE_SMALLEST where nothing floors it: with discs or reflected light, which it
-// follows down). In a scene lit by stars it is the LIT_WHITE_QUANTILE: the brightest fiftieth of
-// the view may overexpose, as the stars do, so that a few planets, which reflect a million times
-// the light of the small bodies around them, don't leave belts, rings and disks black. But a body
-// shown at its real size is a surface, whose shading overexposure wipes out: the white point is
-// no lower than that of the light on such bodies alone (the same quantile of their blocks) once
-// the largest of them is DISC_WHITE_RADII_PX.second in radius on screen, as without them up to
-// .first (a small one may overexpose as a point does), and a share of the way between (the Earth
-// 21 px in radius before the main belt, whose points light 660 times as many blocks, was 2^28
-// times overexposed). It comes from a histogram of EXPOSURE_HISTOGRAM_BINS bins,
-// EXPOSURE_BINS_PER_OCTAVE per octave, centred on the last white point, so that it follows the
-// light however bright or faint it gets (the cues make bodies millions of times brighter, a disc
-// near the eye spreads its light thinly, reflected light is ~1e-9 of a star's): bins from a
-// fixed level left the white point at their ends once the light was beyond them, 2^8 times
-// fainter than a body at the camera's target. The shown white point follows it over
-// EXPOSURE_ADAPT_TIME; where it jumps to it (the first frame, a resize) it is measured
+// white point is the AUTO_WHITE_QUANTILE of the brightest light of the non-empty EXPOSURE_BLOCK_PX
+// square blocks (their brightest 2x2 pixels, as one pixel would hold them: a body's light wherever
+// it is on the pixels), however faint that is: AUTO_WHITE_SMALLEST only keeps it a normal float (a
+// floor of a body a pixel, but while discs showed, turned three suns black all at once as the
+// camera drew back, where the last of them shrank from a disc to a point). In a scene lit by stars
+// it is the LIT_WHITE_QUANTILE: the brightest fiftieth of the view may overexpose, as the stars do,
+// so that a few planets, which reflect a million times the light of the small bodies around them,
+// don't leave belts, rings and disks black. But a body shown at its real size is a surface, whose
+// shading overexposure wipes out: the white point is no lower than that of the light on such bodies
+// alone (the same quantile of their blocks) once the largest of them is DISC_WHITE_RADII_PX.second
+// in radius on screen, as without them up to .first (a small one may overexpose as a point does),
+// and a share of the way between (the Earth 21 px in radius before the main belt, whose points
+// light 660 times as many blocks, was 2^28 times overexposed). It comes from a histogram of
+// EXPOSURE_HISTOGRAM_BINS bins, EXPOSURE_BINS_PER_OCTAVE per octave, centred on the last white
+// point, so that it follows the light however bright or faint it gets (the cues make bodies
+// millions of times brighter, a disc near the eye spreads its light thinly, reflected light is
+// ~1e-9 of a star's): bins from a fixed level left the white point at their ends once the light was
+// beyond them, 2^8 times fainter than a body at the camera's target. The shown white point follows
+// it over EXPOSURE_ADAPT_TIME; where it jumps to it (the first frame, a resize) it is measured
 // EXPOSURE_SNAP_PASSES times, each centred on the last, half the bins' range further at most.
 constexpr float TONE_SOFTENING = 2.f;
 constexpr float TONE_SOFTENING_SHARE = 1.f / 64.f;
@@ -269,7 +269,6 @@ constexpr double RING_MU_MIN = 1e-3;
 constexpr double RING_NEAR_RADII = 64.0;
 constexpr float AUTO_WHITE_QUANTILE = 0.999f;
 constexpr float LIT_WHITE_QUANTILE = 0.98f;
-constexpr float AUTO_WHITE_MIN = 1.f;
 constexpr float AUTO_WHITE_SMALLEST = 1e-30f;
 constexpr Range<double> DISC_WHITE_RADII_PX = {4.0, 10.0};
 constexpr uint32_t EXPOSURE_BLOCK_PX = 8;
@@ -413,7 +412,7 @@ static_assert(ORBIT_OPEN_DISTANCE_FACTOR > 1 && ORBIT_OPEN_PERIAPSIS_FACTOR > 1)
 static_assert(EXPOSURE_EV_RANGE.first < 0 && EXPOSURE_EV_RANGE.second > 0);
 static_assert(GROUP_BRIGHTNESS_RANGE.first == 0 && GROUP_BRIGHTNESS_RANGE.second > 0);
 static_assert(TONE_SOFTENING > 0 && TONE_SOFTENING_SHARE > 0 && TONE_SOFTENING_SHARE < 1);
-static_assert(AUTO_WHITE_MIN > 0 && AUTO_WHITE_SMALLEST > 0 && AUTO_WHITE_SMALLEST < AUTO_WHITE_MIN);
+static_assert(AUTO_WHITE_SMALLEST > 0);
 static_assert(LIGHT_DISTANCE_FACTOR_MAX >= 1);
 static_assert(CUE_DEPTH_EXPONENT > 0);
 // Nearer than the near plane, bodies aren't drawn

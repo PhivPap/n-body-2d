@@ -46,8 +46,10 @@ TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selecti
 // luminance `window`, counted as what one pixel would hold of it: once for a smooth field, 4 times
 // for a body alone, whose splat's 2x2 pixels hold all of its light wherever it is on them, and
 // between by how alone it is (the square of how far the window's mean is from 1 to 4 times the
-// mean `around` of the 4x4 pixels around it)
-float block_light(float window, float around);
+// mean `around` of the 4x4 pixels around it). A disc is a surface, whose light is what each of its
+// pixels holds: where discs cover `covered` of the window's 4 pixels, 4 / `covered` times at most,
+// which goes from a surface's to a body's as a disc shrinks to a splat.
+float block_light(float window, float around, float covered = 0.f);
 // How far the white point goes from that of all the light towards that of the light on discs, by
 // the largest disc's radius on screen: 0 up to DISC_WHITE_RADII_PX.first, 1 from .second, smoothly
 // in the radius' logarithm between

@@ -73,9 +73,9 @@ TrailPixel trail_step(const TrailPixel& pixel, sf::Vector3f light, float selecti
     return old_level > 0.f ? aged : TrailPixel{};
 }
 
-float block_light(float window, float around) {
+float block_light(float window, float around, float covered) {
     const float alone = (std::clamp(window / std::max(around, 1e-37f), 1.f, 4.f) - 1.f) / 3.f;
-    return window * (1.f + 3.f * alone * alone);
+    return window * (1.f + (4.f / std::max(covered, 1.f) - 1.f) * alone * alone);
 }
 
 float disc_white_share(double radius_px) {

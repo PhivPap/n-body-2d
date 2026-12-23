@@ -231,8 +231,7 @@ void test_cue() {
         for (const double distance_m : {CAMERA_DISTANCE_RANGE.first, CAMERA_DISTANCE_RANGE.second}) {
             const double ratio = start_m / Cue::light_distance(distance_m, start_m);
             const auto gain = static_cast<float>(ratio * ratio);
-            CHECK(std::isnormal(gain) && std::isnormal(AUTO_WHITE_MIN / gain)
-                    && std::isnormal(TONE_SOFTENING / gain / 256.f));
+            CHECK(std::isnormal(gain) && std::isnormal(TONE_SOFTENING / gain / 256.f));
         }
     }
 }
@@ -1586,6 +1585,15 @@ void test_white_point_light() {
     CHECK_NEAR(ToneMath::block_light(1.f, 0.75f), 1.0 + 3.0 / 81.0, 1e-6);
     CHECK_NEAR(ToneMath::block_light(1.f, 0.5f), 4.0 / 3.0, 1e-6);
     CHECK_NEAR(ToneMath::block_light(1.f, 0.4f), 1.75, 1e-6);
+    // Where discs cover it, at most as much as each covered pixel would hold of it: a window
+    // wholly on one what it holds, one with half of it on a small one twice that, and one with a
+    // pixel's worth or less, a splat's, all of its light, as a body's
+    CHECK(ToneMath::block_light(1.f, 0.25f, 4.f) == 1.f
+            && ToneMath::block_light(0.5f, 0.125f, 2.f) == 1.f
+            && ToneMath::block_light(0.25f, 0.0625f, 1.f) == 1.f
+            && ToneMath::block_light(0.25f, 0.0625f, 0.01f) == 1.f);
+    // ...and a limb across a field as bright, what the field's do
+    CHECK(ToneMath::block_light(1.f, 1.f, 1.f) == 1.f);
 
     // The discs' own white point counts from the largest disc's radius: not at all up to the
     // first, wholly from the second, halfway at their geometric mean, never less for a larger

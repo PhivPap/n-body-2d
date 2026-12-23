@@ -73,15 +73,15 @@ public:
         bool bloom;
         float depth_cue = 0.f;              // k: CUE_DEPTH_EXPONENT, 0 in orthographic
         // The light in absolute terms over this frame's, relative to the camera's target (Cue.hpp):
-        // the auto exposure's memory and floor, and a locked white point given in absolute terms,
-        // are in absolute terms, so that zooming alone changes no body's light
+        // the auto exposure's memory, and a locked white point given in absolute terms, are in
+        // absolute terms, so that zooming alone changes no body's light
         double exposure_gain = 1.0;
         // The stars that light the lit discs (Disc::append()): their camera coordinates and radii
         // over d_t (Lighting.hpp)
         int light_count = 0;
         std::array<sf::Glsl::Vec4, Lighting::LIGHTS_MAX> lights{};
-        // A scene lit by stars, whose light is reflected (the exposure reaches as far down as
-        // with discs), and its stars, which it doesn't meter: circles in window pixels (y down)
+        // A scene lit by stars, whose light is reflected, and its stars, which the exposure
+        // doesn't meter: circles in window pixels (y down)
         bool reflected = false;
         int unmetered_count = 0;
         std::array<sf::Glsl::Vec3, Lighting::UNMETERED_MAX> unmetered{};
@@ -168,7 +168,6 @@ private:
     bool trails_cleared = true;                 // the trails start anew
     bool snap_exposure = true;                  // the white point jumps to the measured one
     double exposure_gain = 1.0;                 // the last frame's
-    float min_white = 0.f;                      // the auto white point's floor last set
     float white_quantile = 0.f;                 // the auto white point's quantile last set
     float disc_share = -1.f;                    // its share of the way to the discs' last set
     uint32_t frame_count = 0;                   // moves the dither
