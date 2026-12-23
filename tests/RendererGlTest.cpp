@@ -400,7 +400,28 @@ void test_discs(HdrRenderer& renderer, sf::RenderTexture& window) {
             CHECK(diameter_px == 1
                     || std::abs(disc_px / pixel(renderer, 128, 96).x - 1.f) < 0.03f);
         }
-        CHECK(std::abs(disc_light / splat_light - 1.f) < 0.03f);
+        CHECK(std::abs(disc_light / splat_light - 1.f) < 0.01f);
+    }
+    // A small disc gives its light wherever it is on the pixels, as nearly as its anti-aliased
+    // coverages add up to its area, in both projections alike
+    for (const Kind kind : {Kind::PERSPECTIVE, Kind::ORTHOGRAPHIC}) {
+        const Projection projection = disc_projection(kind);
+        const Cue::Depth its_depth = kind == Kind::PERSPECTIVE ? depth
+                                                               : Cue::orthographic_depth(10.0, 8.0);
+        for (const double radius_px : {0.505, 0.7, 1.0, 1.5}) {
+            float lowest = std::numeric_limits<float>::infinity(), highest = 0.f, sum = 0.f;
+            for (int k = 0; k < 64; k++) {
+                DiscScene small;
+                small.add(projection, its_depth,
+                        {0.0125 * (k % 8), 0.0125 * (k / 8), 10.0}, 0.1 * radius_px);
+                renderer.draw(window, vertices(small.bodies), plain, no_lines, small.batch);
+                const float light = luminance_around(renderer, 128, 96, 5);
+                lowest = std::min(lowest, light);
+                highest = std::max(highest, light);
+                sum += light;
+            }
+            CHECK(lowest > 0.9f && highest < 1.14f && std::abs(sum / 64.f - 1.f) < 0.01f);
+        }
     }
 
     // Off the axis an ellipse: every pixel whose centre and neighbours' centres the line of sight

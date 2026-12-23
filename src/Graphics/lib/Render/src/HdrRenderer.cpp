@@ -379,11 +379,17 @@ float ring_passes(vec3 from, vec3 direction, float reach, vec4 ring, vec4 span) 
 #endif
 
 void main() {
-    vec3 ray = normalize(vec3((window_px - view.xy) / view.z, 1.0));
+    vec3 through = vec3((window_px - view.xy) / view.z, 1.0);
+    vec3 ray = normalize(through);
     float cos_phi = dot(ray, sphere.xyz);
     float sin_phi = length(cross(ray, sphere.xyz));
     float phi = atan(sin_phi, cos_phi);  // from the sphere's centre
-    float phi_per_px = length(vec2(dFdx(phi), dFdy(phi)));
+    // Its gradient on screen, by how the line of sight turns with the pixel: taken from the pixels
+    // beside (dFdx), it was wrong next to the centre, and so was a disc a pixel or two wide, which
+    // gave 0.4 to 1.3 of its light by where it sat on them. At the centre itself, 0: covered.
+    vec3 aside = sphere.xyz - cos_phi * ray;
+    float phi_per_px = length(aside.xy)
+                       / (max(length(aside), 1e-30) * length(through) * view.z);
     float edge;  // how far inside the silhouette the pixel's centre is, pixels
     float log2_ratio_sq;
     if (view.w > 0.0) {
