@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -25,10 +26,6 @@ void WorldTrails::restart() {
     restarting = true;
 }
 
-void WorldTrails::relight() {
-    relighting = true;
-}
-
 void WorldTrails::shift(sf::Vector3<double> delta) {
     origin += delta;
 }
@@ -47,7 +44,6 @@ void WorldTrails::update(const sf::VertexArray& vertices, const Frame& frame) {
     if (!(frame.fade_s > 0.0)) {  // trails off: they start anew, as the phosphor does
         clear();
         restarting = false;
-        relighting = false;
         fade_s = 0.0;
         return;
     }
@@ -58,26 +54,11 @@ void WorldTrails::update(const sf::VertexArray& vertices, const Frame& frame) {
         fade_s = frame.fade_s;
         resize_rings();
     }
-    const auto light_now = [&](uint32_t body) {
-        const Cue::SizedBody* sized = Cue::find_sized(frame.sized, body);
-        return std::exp2(sized ? sized->size_log2 + sized->light_log2
-                               : Cue::size_log2(BodyVertex::size(vertices[body])));
-    };
     const auto sample_now = [&](uint32_t body) {
         return Sample{.position = frame.positions[body] - origin,
                 .velocity = frame.velocities[body] - frame.reference, .time_s = clock_s,
-                .light = light_now(body), .highlighted = BodyVertex::highlighted(vertices[body])};
+                .highlighted = BodyVertex::highlighted(vertices[body])};
     };
-    if (relighting) {
-        for (Trail& trail : trails) {
-            const float light = light_now(trail.body);
-            for (Sample& sample : trail.ring) {
-                sample.light = light;
-            }
-        }
-        drawn = std::nullopt;
-        relighting = false;
-    }
     if (changed || clock_s - last_tick_s >= interval_s) {
         tick++;
         last_tick_s = clock_s;
@@ -168,35 +149,32 @@ void WorldTrails::append_lines(const sf::VertexArray& vertices, const View& view
     const uint64_t last_tick = sized ? tick : restart_tick;
     // Every sample once, up to that tick, of the trails with a line to show: its camera coordinates
     // and, if in front of the near plane, its window position, its depth code at its distance from
-    // the eye, and the trail's width and light where its body was
+    // the eye, and the trail's width where its body was
     projected.clear();
     shown.clear();
-    uint64_t oldest_tick = UINT64_MAX;  // that lines end at
     const bool perspective = projection.kind == Projection::Kind::PERSPECTIVE;
-    const double splat_px = Disc::splat_radius_px(view.discs);
     for (const Trail& trail : trails) {
         const uint64_t newer = trail.newest_tick > last_tick ? trail.newest_tick - last_tick : 0;
         if ((trail.radius_m > 0.0) != sized || newer + 2 > trail.count) {
             continue;
         }
-        shown.push_back({&trail, projected.size()});
-        oldest_tick = std::min(oldest_tick, trail.newest_tick + 2 - trail.count);
+        const uint8_t size = BodyVertex::size(vertices[trail.body]);
+        const float light =
+                sized ? -told_apart(trail, projection) : std::exp2(Cue::size_log2(size));
+        if (light == 0.f && !sample(trail, 0).highlighted) {  // not told apart, or unlit
+            continue;
+        }
+        shown.push_back({&trail, projected.size(), light});
         for (uint64_t back = trail.count; back-- > newer;) {
             const Sample& at = sample(trail, static_cast<uint32_t>(back));
             const Projection::Vec c = projection.to_camera(at.position + origin);
             const bool in_front = !perspective || c.z >= projection.near_m;
             const Projection::Vec w = in_front ? projection.camera_to_window(c) : c;
-            double radius_px = 0.0, light = at.light;
-            if (sized) {
-                radius_px = Disc::radius_px(projection, c, trail.radius_m);
-                if (radius_px > splat_px) {  // a disc there
-                    light *= Disc::light_per_px(view.discs, c, trail.radius_m);
-                }
-            }
+            const double radius_px =
+                    sized ? Disc::radius_px(projection, c, trail.radius_m) : 0.0;
             projected.push_back({c, {w.x, w.y}, in_front,
                     depth.active ? depth.code(c, trail.radius_m) : Cue::DEPTH_NEUTRAL,
-                    static_cast<float>(Disc::trail_radius_px(view.discs, radius_px)),
-                    static_cast<float>(light)});
+                    static_cast<float>(Disc::trail_radius_px(view.discs, radius_px))});
         }
     }
     const float margin_px = view.margin_px;
@@ -207,13 +185,9 @@ void WorldTrails::append_lines(const sf::VertexArray& vertices, const View& view
     };
     // The line from p0 to p1, ending at `sample` of `body`, `age_s` old: cut at the near plane
     // (camera coordinates) and clipped to the window if they leave it. Its older end has its own
-    // depth code (the cut's at the near plane), which only the discs' occlusion reads. None where
-    // the body was dark (a black hole, or in a shadow), but for the selection's.
+    // depth code (the cut's at the near plane), which only the discs' occlusion reads.
     const auto append = [&](const Projected& p0, const Projected& p1, const Sample& sample,
-                                uint32_t body, double age_s) {
-        if (!(p1.light > 0.f) && !sample.highlighted) {
-            return;
-        }
+                                uint32_t body, float light, double age_s) {
         Point a = p0.window, b = p1.window;
         uint16_t older_depth = p0.depth;
         if (!p0.in_front || !p1.in_front) {
@@ -252,7 +226,7 @@ void WorldTrails::append_lines(const sf::VertexArray& vertices, const View& view
         BodyVertex::set_group(vertex, BodyVertex::group(vertices[body]));
         BodyVertex::set_highlight(vertex, sample.highlighted);
         BodyVertex::set_depth(vertex, older_depth);
-        vertex.texCoords = {p1.half_width_px, p1.light};
+        vertex.texCoords = {p1.half_width_px, light};
         vertex.position = sf::Vector2f(a);
         lines.append(vertex);
         BodyVertex::set_depth(vertex, p1.depth);
@@ -264,22 +238,66 @@ void WorldTrails::append_lines(const sf::VertexArray& vertices, const View& view
         line_times.push_back(sample.time_s);
     };
 
-    // Tick by tick, newest first
-    for (uint64_t at = last_tick; at >= oldest_tick && at > 0; at--) {
-        for (const Shown& its : shown) {
-            const Trail& trail = *its.trail;
-            if (at > trail.newest_tick || trail.newest_tick - at + 1 >= trail.count) {
-                continue;
-            }
-            const auto back = static_cast<uint32_t>(trail.newest_tick - at);
-            const Sample& newer = sample(trail, back);
-            const double age_s = clock_s - newer.time_s;
-            if (age_s < fade_s) {
-                const size_t j = its.first + trail.count - 1 - back;
-                append(projected[j - 1], projected[j], newer, trail.body, age_s);
+    // Those of the bodies with a radius lie under the lines before them: the selection's first,
+    // then the biggest bodies', and those of bodies alike, as all of the others, tick by tick, the
+    // newest first
+    const auto selected = [this](const Shown& its) { return sample(*its.trail, 0).highlighted; };
+    if (sized) {
+        std::stable_partition(shown.begin(), shown.end(), selected);
+    }
+    for (auto first = shown.begin(), last = first; first != shown.end(); first = last) {
+        uint64_t oldest_tick = UINT64_MAX;  // that lines end at
+        while (last != shown.end() && last->trail->radius_m == first->trail->radius_m
+                && (!sized || selected(*last) == selected(*first))) {
+            oldest_tick = std::min(oldest_tick, last->trail->newest_tick + 2 - last->trail->count);
+            ++last;
+        }
+        for (uint64_t at = last_tick; at >= oldest_tick && at > 0; at--) {
+            for (auto its = first; its != last; ++its) {
+                const Trail& trail = *its->trail;
+                if (at > trail.newest_tick || trail.newest_tick - at + 1 >= trail.count) {
+                    continue;
+                }
+                const auto back = static_cast<uint32_t>(trail.newest_tick - at);
+                const Sample& newer = sample(trail, back);
+                const double age_s = clock_s - newer.time_s;
+                if (age_s < fade_s) {
+                    const size_t j = its->first + trail.count - 1 - back;
+                    append(projected[j - 1], projected[j], newer, trail.body, its->light, age_s);
+                }
             }
         }
     }
+}
+
+// How brightly the trail of a body with a radius starts: fully, but for one too close on screen to
+// the bigger body it goes round to be told apart from it (TRAIL_APART_PX), whose trail is left to
+// that one's, unless it's selected. That body is the bigger one that looks the largest from it, as
+// its planet does from a moon, whatever other moons pass by.
+float WorldTrails::told_apart(const Trail& trail, const Projection& projection) const {
+    using Constants::Graphics::TRAIL_APART_PX;
+    const Sample& now = sample(trail, 0);
+    if (now.highlighted) {
+        return 1.f;
+    }
+    double largest = 0.0, apart_sq = std::numeric_limits<double>::infinity();
+    for (const Trail& bigger : trails) {
+        if (&bigger == &trail) {
+            break;
+        }
+        const sf::Vector3<double> offset = sample(bigger, 0).position - now.position;
+        const double d_sq = offset.dot(offset);
+        const double looks = bigger.radius_m * bigger.radius_m / d_sq;
+        if (looks > largest) {
+            largest = looks;
+            apart_sq = d_sq;
+        }
+    }
+    const double px = std::sqrt(apart_sq) * projection.scale_at(now.position + origin);
+    const double t = std::clamp((px - TRAIL_APART_PX.first)
+                                        / (TRAIL_APART_PX.second - TRAIL_APART_PX.first),
+            0.0, 1.0);
+    return static_cast<float>(t * t * (3.0 - 2.0 * t));
 }
 
 const sf::VertexArray& WorldTrails::segments() const {
@@ -319,6 +337,8 @@ bool WorldTrails::reconcile(std::span<const Cue::SizedBody> sized) {
             changed = true;
         }
     }
+    std::stable_sort(trails.begin(), trails.end(),
+            [](const Trail& a, const Trail& b) { return a.radius_m > b.radius_m; });
     return changed;
 }
 

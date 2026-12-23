@@ -5,6 +5,7 @@
 #include <limits>
 #include <numbers>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <string>
 #include <vector>
@@ -1364,9 +1365,9 @@ void test_world_trails() {
 // World trails' cues: every line's newer end with the depth code of its sample's distance from the
 // eye (at least its body's radius away; in orthographic its depth behind the front plane), its
 // older end with its own (neutral codes while they aren't worked out: Cue::Depth::active), and
-// there the line's width and light: a body's without a radius its splat's and its vertex's, one's
-// with a radius as wide as it is on screen within the limits (Disc::trail_radius_px()) and its
-// light, spread over its disc where it would be drawn as one
+// there the line's width and light: a body's without a radius its splat's and its vertex's, none
+// if it's unlit; one's with a radius as wide as it is on screen within the limits
+// (Disc::trail_radius_px()) and at full brightness
 void test_world_trails_cues() {
     using Kind = Projection::Kind;
     const sf::Vector2f window(800.f, 600.f);
@@ -1381,8 +1382,7 @@ void test_world_trails_cues() {
     // Body 0 has a radius of 150 m (the eye inside it, or a disc 150 px in radius in orthographic),
     // body 2 of 0.1 m (a point), body 1 none; they move along x, 100 m below the eye
     const std::vector<Cue::SizedBody> sized{
-            {.index = 0, .size_code = Cue::size_code(4.f), .size_log2 = 4.f, .radius_m = 150.0,
-                    .light_log2 = -5.f},
+            {.index = 0, .size_code = Cue::size_code(4.f), .size_log2 = 4.f, .radius_m = 150.0},
             {.index = 2, .size_code = Cue::size_code(-3.f), .size_log2 = -3.f, .radius_m = 0.1}};
     const auto update = [&] {
         trails.update(vertices, {.positions = positions.data(), .velocities = velocities.data(),
@@ -1410,14 +1410,11 @@ void test_world_trails_cues() {
             return cue.active ? cue.code(camera(end), radii_m[BodyVertex::group(end)])
                               : Cue::DEPTH_NEUTRAL;
         };
-        // Body 0's disc: inside, a hemisphere of directions; else its area in orthographic
-        const double disc_px = Disc::light_per_px(view, {0.0, 0.0, 100.0}, 150.0);
         const auto splat_px = static_cast<float>(diameter_px);
         const float half_widths[3] = {
                 std::max(Constants::Graphics::TRAIL_WIDTH_MAX_PX, splat_px) / 2.f, splat_px / 2.f,
                 splat_px / 2.f};
-        const float lights[3] = {static_cast<float>(0.5 * disc_px), std::exp2(-7.f),
-                std::exp2(-3.f)};
+        const float lights[3] = {-1.f, std::exp2(-7.f), -1.f};
         bool all = lines.getVertexCount() > 280;
         for (size_t k = 0; k + 1 < lines.getVertexCount(); k += 2) {
             const sf::Vertex& older = lines[k];
@@ -1439,13 +1436,26 @@ void test_world_trails_cues() {
     CHECK(check_lines(top_view(Kind::PERSPECTIVE), Cue::depth(50.0, true)));
     CHECK(check_lines(top_view(Kind::ORTHOGRAPHIC), Cue::Depth{}, 4.0));
     CHECK(check_lines(top_view(Kind::ORTHOGRAPHIC), Cue::Depth{}, 9.0));
+    // An unlit particle leaves no trail, which would hide others, but for the selection's
+    const auto particle_shows = [&](uint8_t size, bool highlighted) {
+        BodyVertex::set_size(vertices[1], size);
+        BodyVertex::set_highlight(vertices[1], highlighted);
+        trails.restart();
+        update();
+        trails.build(vertices, {.projection = top_view(Kind::ORTHOGRAPHIC),
+                .body_diameter_px = 1.0}, window, 3.f, ColorMode::GROUPS, {});
+        const std::vector<WorldLine> lines = world_lines(trails, ColorMode::GROUPS);
+        return std::any_of(lines.begin(), lines.end(),
+                [](const WorldLine& line) { return line.group == 1; });
+    };
+    CHECK(particle_shows(Cue::size_code(-7.f), false) && !particle_shows(Cue::SIZE_DARK, false)
+            && particle_shows(Cue::SIZE_DARK, true));
 }
 
 // The trails of the bodies with a radius: drawn every frame up to where they are, whatever the
 // phosphor does, also between samples and as a run pauses, while those that stand in for its show
-// up to its last start; as wide as the body is on screen where it was, in the light it gave there,
-// with a gap where it gave none but for the selection's; in another light all along once the light
-// changes; all of it gone in the fade time
+// up to its last start; as wide as the body is on screen where it was, and at full brightness
+// whatever its light, a black hole's too; all of it gone in the fade time
 void test_world_trails_sized() {
     using Kind = Projection::Kind;
     const sf::Vector2f window(800.f, 600.f);
@@ -1492,19 +1502,19 @@ void test_world_trails_sized() {
         }
     }
     CHECK(up_to_now && trails.sample_count() <= 2 * (0.5 / 0.004 + 2));
-    const float disc_light = 1.f / (std::numbers::pi_v<float> * (4.f + 1.f / 12.f));
-    CHECK(std::all_of(lines.begin(), lines.end(), [disc_light](const WorldLine& line) {
-        return line.half_width == 2.f && std::abs(line.light / disc_light - 1.f) < 1e-5f;
+    CHECK(std::all_of(lines.begin(), lines.end(), [](const WorldLine& line) {
+        return line.half_width == 2.f && line.light == -1.f;
     }));
     // Paused a little further on: to there too, all along no older
     const float oldest = lines.back().age;
     place(101.5);
     frame(0.0);
     CHECK(near_point(lines.front().to, {501.5f, 300.f}) && lines.back().age == oldest);
-    // Another size of the splats: all of it at once, in the light of the splat it is within
+    // Another size of the splats: all of it at once; and as bright though the body gives no light
+    BodyVertex::set_size(vertices[0], Cue::SIZE_DARK);
     frame(0.0, 5.0);
     CHECK(!lines.empty() && std::all_of(lines.begin(), lines.end(), [](const WorldLine& line) {
-        return line.half_width == 2.5f && line.light == 1.f;
+        return line.half_width == 2.5f && line.light == -1.f;
     }));
     // The camera moving: body 1's up to then, with body 0's after them; then only body 0's goes on
     trails.restart();
@@ -1520,44 +1530,8 @@ void test_world_trails_sized() {
             && near_point(of_body(lines, 0).front().to, {521.5f, 300.f})
             && of_body(lines, 0).size() > with_both / 2);
 
-    // Its light where it was: 4 times as much from here on, then none (in a shadow), and again as
-    // at first; the dark way has no line, but for a selected body's
-    trails.clear();
-    const auto run = [&](int from, int to, float light_log2) {
-        sized[0].light_log2 = light_log2;
-        for (int k = from; k < to; k++) {
-            place(k);
-            frame(0.01);
-        }
-    };
-    constexpr float DARK = -std::numeric_limits<float>::infinity();
-    run(0, 20, 0.f);
-    run(20, 40, 2.f);
-    run(40, 50, DARK);
-    run(50, 60, 0.f);
-    const float splat = lines.front().light;
-    const auto lit_at = [&](float x) {
-        for (const WorldLine& line : of_body(lines, 0)) {
-            if (line.from.x < 400.f + x && line.to.x >= 400.f + x) {
-                return line.light / splat;
-            }
-        }
-        return 0.f;
-    };
-    CHECK(lit_at(10.f) == 1.f && lit_at(30.f) == 4.f && lit_at(45.f) == 0.f && lit_at(55.f) == 1.f);
-    BodyVertex::set_highlight(vertices[0], true);
-    run(60, 70, DARK);
-    CHECK(lines.front().highlighted && lines.front().light == 0.f
-            && near_point(lines.front().to, {469.f, 300.f}));
-    // Lit by the stars, or glowing, all at once: as if all along
-    sized[0].light_log2 = -20.f;
-    trails.relight();
-    frame(0.0);
-    CHECK(lines.size() == 69 && lit_at(10.f) == std::exp2(-20.f) && lit_at(45.f) == std::exp2(-20.f)
-            && lit_at(65.f) == std::exp2(-20.f));
     // In perspective as wide as it was there: from 100 m to 25 m from the eye, 2 to 3 px in radius
     // (its limit) of 2 to 8
-    BodyVertex::set_highlight(vertices[0], false);
     trails.clear();
     for (int k = 0; k <= 30; k++) {
         positions[0] = {0.1 * k, 0.0, 2.5 * k};
@@ -1575,6 +1549,85 @@ void test_world_trails_sized() {
         frame(0.01);
     }
     CHECK(lines.empty());
+}
+
+// Which trails of bodies with a radius lie over which, the first over the next: the selection's,
+// then the bigger bodies', and those of bodies alike by age. And a body too close on screen to the
+// bigger one it goes round to be told apart from it has none: by how far apart they are, not by how
+// far apart they look from here, and whatever other body passes by
+void test_world_trails_apart() {
+    using Kind = Projection::Kind;
+    // A planet, its two moons, the second the bigger, and another planet like it, 1 px a metre
+    const std::vector<Cue::SizedBody> sized{
+            {.index = 0, .size_code = Cue::SIZE_NEUTRAL, .size_log2 = 0.f, .radius_m = 1.0},
+            {.index = 1, .size_code = Cue::SIZE_NEUTRAL, .size_log2 = 0.f, .radius_m = 10.0},
+            {.index = 2, .size_code = Cue::SIZE_NEUTRAL, .size_log2 = 0.f, .radius_m = 2.0},
+            {.index = 3, .size_code = Cue::SIZE_NEUTRAL, .size_log2 = 0.f, .radius_m = 10.0}};
+    std::vector<Vector> positions(4), velocities(4);
+    sf::VertexArray vertices(sf::PrimitiveType::Points, 4);
+    for (uint8_t i = 0; i < 4; i++) {
+        BodyVertex::set_group(vertices[i], i);
+    }
+    // The lines after all have moved along x for 0.1 s, the moons at these offsets from the planet
+    const auto lines_of = [&](Vector moon, Vector bigger_moon, double scale = 1.0) {
+        WorldTrails trails;
+        trails.track({0, 1, 2, 3});
+        for (int k = 0; k <= 10; k++) {
+            positions[1] = {static_cast<double>(k), 0.0, 0.0};
+            positions[0] = positions[1] + moon;
+            positions[2] = positions[1] + bigger_moon;
+            positions[3] = positions[1] + Vector(0.0, 200.0, 0.0);
+            trails.update(vertices, {.positions = positions.data(),
+                    .velocities = velocities.data(), .reference = {}, .frame_time_s = 0.01,
+                    .fade_s = 1.0, .sized = sized});
+        }
+        Projection view = top_view(Kind::ORTHOGRAPHIC);
+        view.scale *= scale;
+        trails.build(vertices, {.projection = view, .body_diameter_px = 1.0}, {800.f, 600.f}, 5.f,
+                ColorMode::GROUPS, {});
+        return world_lines(trails, ColorMode::GROUPS);
+    };
+    // The bodies in the order of their lines, each once a run of them
+    const auto order = [](const std::vector<WorldLine>& lines) {
+        std::vector<int> bodies;
+        for (const WorldLine& line : lines) {
+            if (bodies.empty() || bodies.back() != line.group) {
+                bodies.push_back(line.group);
+            }
+        }
+        return bodies;
+    };
+    // How bright a body's trail starts, if it has one
+    const auto level = [](const std::vector<WorldLine>& lines, uint8_t body) {
+        const auto its = std::find_if(lines.begin(), lines.end(),
+                [body](const WorldLine& line) { return line.group == body; });
+        return its != lines.end() ? std::optional(-its->light) : std::nullopt;
+    };
+    const Vector far_off(0.0, 50.0, 0.0);
+    // The planets' in turn, 10 lines each, then the bigger moon's, then the smaller's
+    const std::vector<int> planets{1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3, 1, 3};
+    std::vector<int> expected = planets;
+    expected.insert(expected.end(), {2, 0});
+    std::vector<WorldLine> lines = lines_of({0.0, -30.0, 0.0}, far_off);
+    CHECK(lines.size() == 40 && order(lines) == expected && level(lines, 0) == 1.f);
+    // The selection's before them
+    BodyVertex::set_highlight(vertices[0], true);
+    expected = {0};
+    expected.insert(expected.end(), planets.begin(), planets.end());
+    expected.push_back(2);
+    CHECK(order(lines_of({0.0, -30.0, 0.0}, far_off)) == expected);
+    // Told apart from the planet from 3 px on, wholly from 8, unless it's selected: also straight
+    // behind it, and as close as that to the other moon; zoomed in too
+    CHECK(level(lines_of({0.0, -1.0, 0.0}, far_off), 0) == 1.f);
+    BodyVertex::set_highlight(vertices[0], false);
+    CHECK(!level(lines_of({0.0, -2.9, 0.0}, far_off), 0)
+            && level(lines_of({0.0, -4.25, 0.0}, far_off), 0) == 0.15625f
+            && level(lines_of({0.0, -5.5, 0.0}, far_off), 0) == 0.5f
+            && level(lines_of({0.0, -8.0, 0.0}, far_off), 0) == 1.f);
+    CHECK(level(lines_of({0.0, 0.0, 20.0}, far_off), 0) == 1.f
+            && level(lines_of({0.0, -20.0, 0.0}, {0.0, -25.0, 0.0}), 0) == 1.f);
+    CHECK(!level(lines_of({0.0, -20.0, 0.0}, far_off, 0.1), 0)
+            && level(lines_of({0.0, -1.0, 0.0}, far_off, 10.0), 0) == 1.f);
 }
 
 // World trails while the view follows body 0, which moves 1 m a frame along x, with body 1 10 m
@@ -2733,6 +2786,7 @@ int main() {
     test_world_trails_following();
     test_world_trails_cues();
     test_world_trails_sized();
+    test_world_trails_apart();
     test_write_velocities();
     test_velocity_quantile();
     test_grid_math();

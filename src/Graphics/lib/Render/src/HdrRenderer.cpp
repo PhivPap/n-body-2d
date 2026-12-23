@@ -413,8 +413,10 @@ uniform vec2 target_size;      // pixels
 uniform int kernel;            // 1: tent, 2: disc
 #ifdef WORLD
 in float age[];
-in vec2 drawn[];               // the older end's: half its width, pixels, and its light a pixel
+in vec2 drawn[];               // the older end's: half its width, pixels, and its light a pixel,
+                               // or below 0 how bright it shows, whatever its body's light
 flat out float segment_age;
+flat out float segment_level;  // that, else 0
 #endif
 in vec3 deposit[];
 in float selected[];
@@ -437,7 +439,7 @@ void main() {
 #ifdef WORLD
     float half_width = drawn[0].x;
     float reach = half_width + 0.5;
-    vec3 light = deposit[1] * drawn[0].y;
+    vec3 light = deposit[1] * abs(drawn[0].y);
 #else
     float half_width = splat[1];
     float reach = kernel == 1 ? half_width : half_width + 0.5;
@@ -460,6 +462,8 @@ void main() {
         ends = vec4(a, b);
 #ifdef WORLD
         segment_age = age[1];
+        segment_level = max(-drawn[0].y, 0.0);
+        gl_PrimitiveID = gl_PrimitiveIDIn;
 #endif
 #ifdef DISCS
         segment_occlusion = vec2(occlusion[0], occlusion[1]);
@@ -472,10 +476,11 @@ void main() {
 // The body's profile at the pixel's distance from the segment: its tent across the line (bodies
 // 1 px wide) or its anti-aliased disc, which at a width of 1 px is that tent. A world trail's
 // segment (WORLD) is that light as the tonemap shows a trail of its age: in its hue at its age's
-// share of its level, alpha the selection's share. Drawn newest first and depth tested, the newest
-// light that half covers a pixel hides older light there, its depth its age, while light that
-// covers less, or the round cap over the segment before it, takes depth 1 and hides nothing: the
-// brighter of each channel.
+// share of its level, or of the level that its line gives (a body's with a radius), alpha the
+// selection's share. Depth tested, light that half covers a pixel hides what is drawn after it
+// there: its depth is its age, or for a body with a radius its line's place among the lines, in
+// front of all those. Light that covers less, or the round cap over the segment before it, takes
+// depth 1 and hides nothing: the brighter of each channel.
 // With DISCS, a line behind the nearest disc at a pixel (its depth there between its ends') is
 // hidden by as much as the disc covers it, as bodies are.
 constexpr std::string_view segment_fragment_shader = R"glsl(
@@ -496,6 +501,7 @@ uniform float ev_scale;
 uniform vec2 tone;  // the curve's softening (bodies/px), at most y of the white point
 uniform float fade_time;     // seconds
 flat in float segment_age;
+flat in float segment_level;
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 #endif
 
@@ -530,10 +536,16 @@ void main() {
                                       : texelFetch(exposure, ivec2(0, 0), 0).r) / ev_scale;
     float beta = min(tone.x, max(white, 1e-30) * tone.y);
     float A = tone_asinh(max(white, 1e-30) / beta);
-    c *= I > 0.0 ? beta * tone_sinh(min(tone_asinh(I / beta) / A, 1.0) * shown * A) / I : 0.0;
+    // What a line half covers has half its light, encoded, or lines between two rows would be dim
+    float covered = w > 0.0031308 ? 1.055 * pow(w, 1.0 / 2.4) - 0.055 : 12.92 * w;
+    float level = segment_level > 0.0 ? segment_level * covered
+                                      : min(tone_asinh(I / beta) / A, 1.0);
+    c *= I > 0.0 ? beta * tone_sinh(level * shown * A) / I : 0.0;
     bool selected = segment_selected * w * SELECT_COVERAGE_GAIN >= 1.0;
     gl_FragColor = vec4(c, selected ? shown : 0.0);
-    gl_FragDepth = w >= TRAIL_TAKEOVER_MIN && t >= 0.0 ? segment_age / fade_time : 1.0;
+    gl_FragDepth = !(w >= TRAIL_TAKEOVER_MIN && t >= 0.0) ? 1.0
+                   : segment_level > 0.0 ? float(gl_PrimitiveID) / 2097152.0
+                                         : 0.5 + 0.5 * segment_age / fade_time;
 #else
     gl_FragColor = vec4(segment_deposit, segment_selected) * w;
 #endif

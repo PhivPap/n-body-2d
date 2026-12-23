@@ -57,7 +57,8 @@ sf::VertexArray vertices(const std::vector<Body>& bodies) {
 }
 
 // A world trail's line from `from` to `to`, `age_s` old, `half_width` px to each side with `light`
-// on a pixel, as WorldTrails::segments() gives it outside Doppler
+// on a pixel, or below 0 minus its share of full brightness, as WorldTrails::segments() gives it
+// outside Doppler
 void append_world_line(sf::VertexArray& lines, sf::Vector2f from, sf::Vector2f to, float age_s,
         uint8_t group = 0, bool highlight = false, uint16_t depth = Cue::DEPTH_NEUTRAL,
         uint8_t size = Cue::SIZE_NEUTRAL, float half_width = 0.5f, float light = 1.f) {
@@ -1047,6 +1048,64 @@ void test_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
     CHECK(image.getPixel({40, 120}) == sf::Color::Black);
 }
 
+// The world trails of bodies with a radius, whose lines say how bright they show: that share of
+// their colour's full brightness, fading with their age, whatever the white point is, what light
+// their group gives and how the splats are, with that share of its light where they cover a pixel
+// partly; each over the lines after it, though they are newer, and with the others' the brighter of
+// each channel
+void test_full_world_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
+    const sf::Color orange(0xff, 0xa0, 0x40), blue(0x40, 0x80, 0xff);
+    renderer.set_groups(std::vector{group(orange, 1e-6f), group(blue, 100.f)});
+    HdrRenderer::Frame trails = frame();
+    trails.trails_fade_s = 2.0;
+    trails.frame_time_s = 0.0;
+    const auto encoded = [](float light) { return 1.055f * std::pow(light, 1.f / 2.4f) - 0.055f; };
+    const auto line = [](sf::VertexArray& lines, sf::Vector2f from, sf::Vector2f to, float age_s,
+                              uint8_t group, float share, float half_width = 0.5f) {
+        append_world_line(lines, from, to, age_s, group, false, Cue::DEPTH_NEUTRAL,
+                Cue::SIZE_NEUTRAL, half_width, -share);
+    };
+    for (const float white : {1e-9f, 4.f, 1e9f}) {
+        trails.locked_white = white;
+        sf::VertexArray lines(sf::PrimitiveType::Lines);
+        // One that stands in for a particle's, in the brightness of its light: at the white point
+        append_world_line(lines, {140.5f, 40.5f}, {140.5f, 80.5f}, 0.f, 1, false,
+                Cue::DEPTH_NEUTRAL, Cue::SIZE_NEUTRAL, 0.5f, white / 100.f);
+        line(lines, {20.5f, 20.5f}, {60.5f, 20.5f}, 0.f, 0, 1.f);
+        line(lines, {20.5f, 30.5f}, {60.5f, 30.5f}, 1.f, 0, 1.f);
+        line(lines, {20.5f, 40.5f}, {60.5f, 40.5f}, 1.f, 0, 0.6f);
+        line(lines, {20.5f, 50.f}, {60.5f, 50.f}, 0.f, 1, 1.f);
+        line(lines, {20.5f, 70.5f}, {60.5f, 70.5f}, 0.f, 1, 1.f, 2.8f);
+        line(lines, {80.5f, 60.5f}, {160.5f, 60.5f}, 1.f, 0, 1.f);
+        line(lines, {100.5f, 40.5f}, {100.5f, 80.5f}, 0.f, 1, 1.f);
+        line(lines, {130.5f, 50.5f}, {150.5f, 50.5f}, 0.f, 0, 1.f);
+        renderer.reset_trails();
+        window.clear(sf::Color::Black);
+        renderer.draw(window, vertices({}), trails, lines);
+        window.display();
+        const sf::Image image = window.getTexture().copyToImage();
+        const auto shows = [&](uint32_t x, uint32_t y, sf::Color color, float share) {
+            const sf::Color c = image.getPixel({x, y});
+            return std::abs(c.r - share * color.r) <= 2.f && std::abs(c.g - share * color.g) <= 2.f
+                   && std::abs(c.b - share * color.b) <= 2.f;
+        };
+        CHECK(shows(40, 20, orange, 1.f) && shows(40, 30, orange, 0.5f)
+                && shows(40, 40, orange, 0.3f) && shows(40, 21, sf::Color::Black, 1.f));
+        CHECK(shows(40, 49, blue, encoded(0.5f)) && shows(40, 50, blue, encoded(0.5f)));
+        CHECK(shows(40, 70, blue, 1.f) && shows(40, 72, blue, 1.f)
+                && shows(40, 73, blue, encoded(0.3f))
+                && shows(40, 74, sf::Color::Black, 1.f));
+        CHECK(shows(90, 60, orange, 0.5f) && shows(100, 50, blue, 1.f)
+                && shows(100, 60, orange, 0.5f));
+        const sf::Vector3f both = world_pixel(renderer, 140, 50);
+        const sf::Vector3f its = world_pixel(renderer, 145, 50);
+        const sf::Vector3f particle = world_pixel(renderer, 140, 70);
+        CHECK(shows(140, 70, blue, 1.f) && its.x > particle.x && its.z < particle.z
+                && near(both, {std::max(its.x, particle.x), std::max(its.y, particle.y),
+                                      std::max(its.z, particle.z)}, 1e-4f));
+    }
+}
+
 // The bodies with a radius and the trails: the phosphor keeps none of their light, as discs or as
 // points, so that nothing of them stays where they were; the window shows them with the trails,
 // their light added to that of the particles' trails before them, as the particles' own is, and
@@ -1108,17 +1167,19 @@ void test_sized_with_trails(HdrRenderer& renderer, sf::RenderTexture& window) {
     draw(here);
     const float faded = ToneMath::trail_light({1.f, 1.f, 1.f}, 0.5f, fade, white, beta).x;
     CHECK(faded > 0.2f && faded < 0.6f && shows(110, 96, faded) && shows(125, 96, disc_px + faded));
-    // Their world trails: a line of 3 bodies' light a pixel beside the disc, and before it, where
+    // Their world trails: a line at 0.6 of full brightness beside the disc, and before it, where
     // the brighter shows; behind it none
     trails.frame_time_s = 0.0;
     for (const double distance : {5.0, 20.0}) {
         sf::VertexArray lines(sf::PrimitiveType::Lines);
         append_world_line(lines, {100.5f, 96.5f}, {156.5f, 96.5f}, 0.f, 0, false,
-                depth.code({0.0, 0.0, distance}, 0.0), Cue::SIZE_NEUTRAL, 2.f, 3.f);
+                depth.code({0.0, 0.0, distance}, 0.0), Cue::SIZE_NEUTRAL, 2.f, -0.6f);
         renderer.reset_trails();
         draw(here, lines);
-        CHECK(shows(110, 96, 3.f) && shows(110, 98, 1.5f)
-                && shows(128, 96, distance < 10.0 ? 3.f : disc_px) && shows(128, 100, disc_px));
+        const auto red = [&image](uint32_t x, uint32_t y) { return image.getPixel({x, y}).r; };
+        CHECK(std::abs(red(110, 96) - 153) <= 2 && std::abs(red(110, 98) - 113) <= 2
+                && shows(128, 100, disc_px)
+                && (distance < 10.0 ? std::abs(red(128, 96) - 153) <= 2 : shows(128, 96, disc_px)));
     }
     // All of their light is metered and glows, once, and turns white near the white point as
     // without trails: a disc partly before another, one selected, and points beside them, before
@@ -2386,6 +2447,7 @@ int main() {
     test_cues(*renderer, window);
     test_discs(*renderer, window);
     test_lines(*renderer, window);
+    test_full_world_trails(*renderer, window);
     test_sized_with_trails(*renderer, window);
     test_shadows(*renderer, window);
     test_color_modes(*renderer, window);

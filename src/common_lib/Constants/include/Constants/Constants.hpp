@@ -299,12 +299,15 @@ constexpr float TRAIL_HUE_TOLERANCE = 0.05f;
 // WORLD_TRAIL_SAMPLE_INTERVAL of trail time apart, WORLD_TRAIL_SAMPLES_MAX of them in all at most
 // (further apart where more would be needed). A body with a radius leaves a trail as wide as it is
 // on screen, up to TRAIL_WIDTH_MAX_PX (or its splat's width, if that is more): as wide as a planet
-// that fills the view, it would be a band that hides what is behind it
+// that fills the view, it would be a band that hides what is behind it. Its trail shows from
+// TRAIL_APART_PX.first px between it and the bigger body it goes round, as far apart as they can be
+// on screen, and fully from .second: closer, moons only blur their planet's trail
 constexpr uint32_t WORLD_TRAILS_ALL_MAX = 2048;
 constexpr uint32_t WORLD_TRAILS_SELECTION_MAX = 1024;
 constexpr auto WORLD_TRAIL_SAMPLE_INTERVAL = std::chrono::milliseconds(4);
 constexpr uint32_t WORLD_TRAIL_SAMPLES_MAX = 1 << 18;
 constexpr float TRAIL_WIDTH_MAX_PX = 6.f;
+constexpr Range<double> TRAIL_APART_PX = {3.0, 8.0};
 constexpr auto FRAME_TIME_MAX = std::chrono::milliseconds(250);
 // Speed and Doppler colours span the VELOCITY_SCALE_QUANTILE of up to VELOCITY_SCALE_SAMPLES
 // visible bodies on screen, refreshed every VELOCITY_SCALE_UPDATE_TIMER, followed over
@@ -417,6 +420,7 @@ static_assert(GROUP_BRIGHTNESS_RANGE.first == 0 && GROUP_BRIGHTNESS_RANGE.second
 static_assert(TONE_SOFTENING > 0 && TONE_SOFTENING_SHARE > 0 && TONE_SOFTENING_SHARE < 1);
 static_assert(AUTO_WHITE_SMALLEST > 0);
 static_assert(TRAIL_WIDTH_MAX_PX > 0);
+static_assert(TRAIL_APART_PX.first >= 0.0 && TRAIL_APART_PX.first < TRAIL_APART_PX.second);
 static_assert(LIGHT_DISTANCE_FACTOR_MAX >= 1);
 static_assert(CUE_DEPTH_EXPONENT > 0);
 // Nearer than the near plane, bodies aren't drawn
@@ -454,6 +458,8 @@ static_assert(WORLD_TRAIL_SAMPLE_INTERVAL.count() > 0);
 // Every trail keeps at least its newest sample, the one before and one that faded
 static_assert(WORLD_TRAIL_SAMPLES_MAX >= 3 * (NAMED_BODIES_MAX + WORLD_TRAILS_SELECTION_MAX)
               && WORLD_TRAIL_SAMPLES_MAX >= 3 * WORLD_TRAILS_ALL_MAX);
+// The world trails' shader tells 2^20 lines apart by their depths
+static_assert(WORLD_TRAIL_SAMPLES_MAX <= 1 << 20);
 static_assert(VELOCITY_SCALE_QUANTILE > 0 && VELOCITY_SCALE_QUANTILE < 1);
 static_assert(VELOCITY_SCALE_MIN_SAMPLES >= 1);
 static_assert(VELOCITY_SCALE_MIN_SAMPLES <= VELOCITY_SCALE_SAMPLES);

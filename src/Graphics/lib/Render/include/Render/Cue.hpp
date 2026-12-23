@@ -136,14 +136,12 @@ inline double light_distance(double camera_distance_m, double start_distance_m) 
 }
 
 // A body with a radius: its size factor's log2 and code (a black hole's -infinity and SIZE_DARK),
-// its radius, which floors its distance, and the log2 of the share of that light it gives this
-// frame: 0 glowing, a lit body's reflected light (Lighting.hpp)
+// and its radius, which floors its distance
 struct SizedBody {
     uint32_t index;
     uint8_t size_code;
     float size_log2;
     double radius_m;
-    float light_log2 = 0.f;
 };
 
 // Body `index` in `sized`, which holds them in the order of their indices: null without a radius

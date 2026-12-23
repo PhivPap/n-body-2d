@@ -712,7 +712,7 @@ std::optional<uint32_t> Graphics::transform_bodies() {
 // The sized bodies' codes, after transform_bodies() gave every body its own: depths at least their
 // radii away from the eye, flagged as drawn apart (BodyVertex::SIZED); their light (the size
 // factor's, a lit body's reflected light as a point, less what its host's shadow takes, its albedo
-// as a disc, which the renderer shades and shadows), which their trails keep (SizedBody)
+// as a disc, which the renderer shades and shadows)
 void Graphics::update_sized_vertices() {
     const bool lighting = lit();
     for (size_t k = 0; k < sized_bodies.size(); k++) {
@@ -725,7 +725,6 @@ void Graphics::update_sized_vertices() {
         sf::Vertex& vertex = body_vertex_array[body.index];
         BodyVertex::set_depth(vertex, code | BodyVertex::SIZED);
         uint8_t size = body.size_code;
-        body.light_log2 = 0.f;
         if (lighting && sized_light[k] == Light::REFLECTS) {
             std::array<double, Lighting::LIGHTS_MAX> seen;
             for (uint32_t s = 0; s < lights.size(); s++) {
@@ -733,10 +732,10 @@ void Graphics::update_sized_vertices() {
             }
             const double light = Lighting::reflected(position, lights, sized_albedo[k],
                     disc_projection, std::span(seen).first(lights.size()));
-            body.light_log2 = light > 0.0 ? static_cast<float>(std::log2(light))
-                                          : -std::numeric_limits<float>::infinity();
+            const float light_log2 = light > 0.0 ? static_cast<float>(std::log2(light))
+                                                 : -std::numeric_limits<float>::infinity();
             size = sized_looks[k] == Disc::Look::POINT
-                           ? Cue::size_code(body.size_log2 + body.light_log2)
+                           ? Cue::size_code(body.size_log2 + light_log2)
                            : Cue::size_code(body.size_log2
                                             + static_cast<float>(std::log2(sized_albedo[k])));
         }
@@ -1885,12 +1884,10 @@ void Graphics::stretch_decrease() {
     action_log.log(fmt::format("Stretch: {}", stretch_text(stretch_steps)));
 }
 
-// Sunlit or Camera, for the trails too, whose light would be a billion times brighter or fainter
-// than the bodies' until it faded. Back to Camera, every particle glows again (the sized bodies'
-// codes are written every frame).
+// Sunlit or Camera. Back to Camera, every particle glows again (the sized bodies' codes are
+// written every frame).
 void Graphics::toggle_lighting() {
     sunlit = !sunlit;
-    world_trails.relight();
     if (!sunlit) {
         for (uint32_t i = 0; i < bodies.n; i++) {
             BodyVertex::set_size(body_vertex_array[i], Cue::SIZE_NEUTRAL);
