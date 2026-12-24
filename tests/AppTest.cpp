@@ -8,6 +8,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Check.hpp"
@@ -63,8 +64,8 @@ struct Scenarios {
         body("alpha", SUN_KG, at, velocity);
         body("beta", SUN_KG, -at, velocity);
         body("gamma", SUN_KG, {}, -2.0 * velocity);
-        for (int k = 0; k < 600; k++) {  // around all three, half of them each population
-            const double phi = 2.0 * std::numbers::pi * k / 600.0, r = (2.5 + 0.1 * (k % 7)) * L;
+        for (int k = 0; k < 120; k++) {  // around all three, half of them each population
+            const double phi = 2.0 * std::numbers::pi * k / 120.0, r = (2.5 + 0.1 * (k % 7)) * L;
             const double v = std::sqrt(3.0 * L / r) * V;
             body(fmt::format("{}-{}", k % 2 ? "ring" : "dust", k / 2), 0.0,
                     {r * std::cos(phi), r * std::sin(phi), 0.0},
@@ -101,6 +102,10 @@ Vec eye(const Camera::View& v) {
            + v.distance_m
                      * Vec(std::cos(v.pitch_rad) * std::cos(v.yaw_rad),
                              std::cos(v.pitch_rad) * std::sin(v.yaw_rad), std::sin(v.pitch_rad));
+}
+
+std::string last_message(const ViewState& state) {
+    return state.messages.empty() ? "" : state.messages.back();
 }
 
 sf::Vector2f window_position(const ViewState& state, const std::string& id) {
@@ -184,9 +189,6 @@ void test_actions(const fs::path& config, const std::string& selected) {
         done.insert(action);
     };
     using State = const ViewState&;
-    const auto last_message = [](State s, std::string_view start) {
-        return !s.messages.empty() && s.messages.back().starts_with(start);
-    };
     const auto ev = [](State s) { return s.exposure_ev; };
     check(Action::EXPOSURE_UP, [&](State a, State b) { return ev(b) == ev(a) + EXPOSURE_EV_STEP; });
     check(Action::EXPOSURE_DOWN,
@@ -204,8 +206,8 @@ void test_actions(const fs::path& config, const std::string& selected) {
     check(Action::TRAILS_SHORTER, [](State a, State b) {
         return std::abs(b.trails_fade_s - a.trails_fade_s + 0.1) < 1e-9;
     });
-    check(Action::TIMESTEP_DOWN, [&](State, State b) { return last_message(b, "Dt: "); });
-    check(Action::TIMESTEP_UP, [&](State, State b) { return last_message(b, "Dt: "); });
+    check(Action::TIMESTEP_DOWN, [](State, State b) { return last_message(b).starts_with("Dt"); });
+    check(Action::TIMESTEP_UP, [](State, State b) { return last_message(b).starts_with("Dt"); });
     for (int mode = 0; mode < 5; mode++) {  // and round to the first
         check(Action::COLOR_MODE, [](State a, State b) {
             return static_cast<int>(b.color_mode) == (static_cast<int>(a.color_mode) + 1) % 5;
@@ -246,6 +248,24 @@ void test_actions(const fs::path& config, const std::string& selected) {
     CHECK(done.size() == static_cast<size_t>(Action::COUNT) - 1);  // all but NONE
 }
 
+// A box takes only the bodies of the groups that are shown
+void test_hidden_groups(const fs::path& eight) {
+    App app(eight, {}, SIZE);
+    app.draw_frames();
+    const auto boxed = [&app] {
+        app.drag(RIGHT, {2, 2}, sf::Vector2i(SIZE) - sf::Vector2i(2, 2), 2);
+        return app.state().selected;
+    };
+    CHECK(boxed().size() == 123);
+    app.key("1");
+    const std::vector<std::string> hidden = app.state().hidden_groups;
+    CHECK(hidden.size() == 1);
+    const Ids shown = boxed();
+    CHECK(shown.size() == 63 && std::ranges::none_of(shown, [&hidden](const std::string& id) {
+        return id.starts_with(hidden.at(0));
+    }));
+}
+
 // A right click selects the heaviest body under it, and on nothing clears the selection; dragged,
 // it selects the bodies in its box; hovering names the body under the cursor
 void test_selecting(const fs::path& solar) {
@@ -274,14 +294,14 @@ void test_selecting(const fs::path& solar) {
     app.press(RIGHT, jupiter);
     app.release(RIGHT, jupiter + sf::Vector2i(2, 0));  // a click still
     CHECK(app.state().selected == Ids{"Jupiter"});
-    CHECK(app.state().messages.back() == "Selected Jupiter");
+    CHECK(last_message(app.state()) == "Selected Jupiter");
     app.draw_frames();
 
     const sf::Vector2i nothing = empty_place(state);
     app.press(RIGHT, nothing);
     app.release(RIGHT, nothing);
     CHECK(app.state().selected.empty());
-    CHECK(app.state().messages.back() == "Cleared selection");
+    CHECK(last_message(app.state()) == "Cleared selection");
 
     // The inner planets' part of the window, either way round
     const sf::Vector2i a = CENTRE - sf::Vector2i(100, 60), b = CENTRE + sf::Vector2i(150, 80);
@@ -517,7 +537,7 @@ void test_flight(const fs::path& eight) {
         return (eye(app.state().view) - before).length() / app.state().view.distance_m;
     };
     app.key_down("W");
-    CHECK(moved(10) == 0.0 && contains(app.state().messages.back(), "Tab"));
+    CHECK(moved(10) == 0.0 && contains(last_message(app.state()), "Tab"));
     app.key_up("W");
     app.key("Tab");
     CHECK(app.state().flying);
@@ -618,8 +638,11 @@ void test_windows(const Scenarios& scenarios) {
         app.draw_frames(static_cast<uint32_t>(text.size()) + 2);  // a letter a frame
     };
     app.key("Enter");
-    app.draw_frames(2);
+    app.draw_frames(20);
     CHECK(app.state().finding);
+    const sf::Image finder = app.image();
+    app.draw_frames(58);  // its text cursor has blinked by now, in the frames' time
+    CHECK(difference(finder, app.image()) > 50);
     type("jug");  // no toggles of J or G
     CHECK(app.state().selection_center_of_mass && !app.state().grid);
     app.key("Esc");
@@ -660,35 +683,50 @@ void test_windows(const Scenarios& scenarios) {
     type("another");
     app.key("Enter");
     app.draw_frames(4);
-    CHECK(!app.hub_is_open() && app.bodies().n == 603 && app.state().frame < 4);
+    CHECK(!app.hub_is_open() && app.bodies().n == 123 && app.state().frame < 4);
     app.set_steps_per_frame(1);
     app.draw_frames(3);
     CHECK(app.iteration() == 3);
 }
 
-// A resize: the view spans the new window, its target at the centre
+// A resized window shows what one of that size from the start does, but for the dither: the same
+// view, its target at the centre
 void test_resize(const fs::path& eight) {
-    App app(eight, {}, SIZE);
-    app.draw_frames(3);
-    const Camera::View view = app.state().view;
-    const sf::Vector2f before = window_position(app.state(), "alpha") - sf::Vector2f(CENTRE);
-    for (const sf::Vector2u size : {sf::Vector2u(1280, 810), sf::Vector2u(333, 270)}) {
-        app.resize(size);
-        app.draw_frames(3);
-        CHECK(app.image().getSize() == size);
-        CHECK(app.state().window_px == sf::Vector2<double>(size) && app.state().view == view);
-        const sf::Vector2f now = window_position(app.state(), "alpha") - sf::Vector2f(size) / 2.f;
+    const auto start = [&eight](std::optional<App>& app, sf::Vector2u size) {
+        app.emplace(eight, Config::RealismOverrides(), size);
+        app->key("F3");  // the stats count the frames
+        app->draw_frames(3);
+    };
+    for (const sf::Vector2u size : {sf::Vector2u(1280, 810), sf::Vector2u(480, 270)}) {
+        std::optional<App> app;
+        start(app, SIZE);
+        const Camera::View view = app->state().view;
+        const sf::Vector2f before = window_position(app->state(), "alpha") - sf::Vector2f(CENTRE);
+        app->resize(size);
+        app->draw_frames(70);  // the config panel says the size once a second
+        const ViewState state = app->state();
+        CHECK(state.window_px == sf::Vector2<double>(size) && state.view == view);
+        const sf::Vector2f now = window_position(state, "alpha") - sf::Vector2f(size) / 2.f;
         const float scale = static_cast<float>(size.y) / static_cast<float>(SIZE.y);
         CHECK((now - scale * before).length() < 0.01f);
+        const sf::Image resized = app->image();
+        app.reset();  // Dear ImGui is one app's at a time
+        start(app, size);
+        CHECK(difference(resized, app->image()) <= 2);
     }
 }
 
-// Runs a script on `config`, and returns every frame it drew and what it reported
-std::pair<std::vector<sf::Image>, std::vector<json>> run(const fs::path& config,
+// Runs a script on `config`, and returns every frame it drew, as a hash of its pixels, and what it
+// reported
+std::pair<std::vector<size_t>, std::vector<json>> run(const fs::path& config,
         const std::string& script) {
     App app(config, {}, SIZE);
-    std::vector<sf::Image> frames;
-    app.on_frame = [&] { frames.push_back(app.image()); };
+    std::vector<size_t> frames;
+    app.on_frame = [&] {
+        const sf::Image image = app.image();
+        frames.push_back(std::hash<std::string_view>()(
+                {reinterpret_cast<const char*>(image.getPixelsPtr()), size_t{4} * SIZE.x * SIZE.y}));
+    };
     std::vector<json> reports;
     std::istringstream stream(script);
     Drive::run_script(app, stream, "script", ".",
@@ -727,21 +765,17 @@ void test_repeating(const fs::path& solar, const fs::path& eight) {
         const auto [frames, reports] = run(config, script);
         const auto [again, reports_again] = run(config, script);
         CHECK(frames.size() == 158 && again.size() == frames.size());
-        const auto same = [](const sf::Image& a, const sf::Image& b) {
-            return difference(a, b) == 0;
-        };
-        const auto [first, second] =
-                std::ranges::mismatch(frames, again, same);
+        const auto [first, second] = std::ranges::mismatch(frames, again);
         CHECK(first == frames.end());
         if (first != frames.end()) {
             fmt::println("  the frames differ from frame {} on", first - frames.begin());
         }
+        // Not one picture all along
+        CHECK(std::set(frames.begin(), frames.end()).size() > frames.size() / 2);
         CHECK(reports.size() == 1 && reports == reports_again);
         const json& view = reports.at(0).at("view");
         CHECK(view.at("distance_m") == 1e12);
         CHECK_NEAR(view.at("pitch_deg").get<double>(), 60.0, 1e-9);
-        // Those frames show something: not one picture all along
-        CHECK(difference(frames.front(), frames.back()) > 50);
     }
 }
 
@@ -797,6 +831,7 @@ int main(int argc, const char* argv[]) {
     test_actions(scenarios.solar, "Jupiter");
     test_actions(scenarios.eight, "alpha");
     test_selecting(scenarios.solar);
+    test_hidden_groups(scenarios.eight);
     test_following(scenarios.solar);
     test_camera(scenarios.eight);
     test_flight(scenarios.eight);

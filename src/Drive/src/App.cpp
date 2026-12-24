@@ -363,9 +363,11 @@ void App::wheel(int steps, sf::Vector2i at) {
 }
 
 void App::resize(sf::Vector2u size) {
+    const sf::View view = target.getView();
     if (size.x == 0 || size.y == 0 || !target.resize(size)) {
         throw std::runtime_error(fmt::format("Failed to resize to {}x{}", size.x, size.y));
     }
+    target.setView(view);  // as a window keeps its own, until the app sets another
     event(sf::Event::Resized{size});
 }
 
