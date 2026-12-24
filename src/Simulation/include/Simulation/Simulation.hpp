@@ -79,7 +79,7 @@ protected:
     // Runs on the simulation thread that run() starts and pause() joins: derived destructors must
     // pause a running simulation.
     virtual void step(double kick, double drift, const Cadence::Kick& extra) = 0;
-    // Brings `bodies` up to date, on the simulation thread before it stops
+    // Brings `bodies` up to date, on the simulation thread before it stops or waits at a target
     virtual void sync_bodies_to_host() {}
     // On the thread calling run() or pause(), before the simulation thread starts or after it
     // stopped
