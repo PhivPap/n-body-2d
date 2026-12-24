@@ -103,6 +103,15 @@ if(NBODY_SANITIZE)
     add_link_options(-fsanitize=${NBODY_SANITIZE})
 endif()
 
+# Copies the assets next to an executable that draws, where the AssetManager looks for them
+function(copy_assets target)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${ASSETS_DIR}
+            $<TARGET_FILE_DIR:${target}>/assets
+    )
+endfunction()
+
 # Add lib directories
 add_subdirectory(${LIB_DIR}/Logger)
 add_subdirectory(${LIB_DIR}/Config)
@@ -121,6 +130,7 @@ add_subdirectory(${SRC_DIR}/Hub)
 add_subdirectory(${SRC_DIR}/Graphics)
 add_subdirectory(${SRC_DIR}/Session)
 add_subdirectory(${SRC_DIR}/Controller)
+add_subdirectory(${SRC_DIR}/Drive)
 
 # Add executable
 add_executable(${PROJECT_NAME} ${SRC_DIR}/main.cpp)
@@ -138,12 +148,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE lib-constants)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-graphics-text)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-logger)
 
-# Copy assets to build directory after build
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        ${ASSETS_DIR}
-        $<TARGET_FILE_DIR:${PROJECT_NAME}>/assets
-)
+copy_assets(${PROJECT_NAME})
 
 # Tests, run with `ctest --test-dir build`
 enable_testing()

@@ -251,6 +251,11 @@ void Camera::reset() {
     target_error = {};
 }
 
+void Camera::set_view(const View& view) {
+    current = view;
+    target_error = {};
+}
+
 void Camera::set_projection(Projection::Kind kind) {
     current.kind = kind;
 }

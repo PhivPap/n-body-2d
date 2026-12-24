@@ -181,7 +181,8 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
         std::span<const Config::IndexedBodyData> body_data,
         std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
         bool uses_tree, sf::RenderTarget& target)
-        : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
+        : graphics_cfg(cfg.graphics), bodies(bodies),
+          body_positions_cache(bodies.pos_data(), bodies.pos_data() + bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
           target(target),
           camera(config_view(graphics_cfg.camera), sf::Vector2<double>(target.getSize())),
@@ -955,7 +956,9 @@ void Graphics::draw_bodies() {
         }
     }
     frame.disc_white_share = ToneMath::disc_white_share(largest_px);
+    frame_times.render.resume();
     renderer.render(body_vertex_array, frame, world_trails.segments(), disc_batch);
+    frame_times.render.pause();
 }
 
 // Whether a body at its real size hides a world position: behind its disc's sphere's near
@@ -1413,10 +1416,7 @@ void Graphics::draw_ui() {
     // Selected only, as a click selects it: going there (Z) would also make a camera that
     // follows other bodies follow it, so that one body couldn't be followed and another tracked
     if (const auto item = finder.draw(target.getSize())) {
-        const uint32_t index = finder_bodies[*item];
-        selector.select_body(index);
-        action_log.log(fmt::format("Selected {}", bodies.id(index)));
-        selection_changed();
+        select_body(finder_bodies[*item]);
     }
     draw_tooltip();
 }
@@ -1444,6 +1444,7 @@ void Graphics::update_camera_panel() {
 // trails then stand in for those of the tracked bodies up to this frame (the bodies with a radius
 // have no others). A resize re-creates the renderer's buffers, with raw GL.
 void Graphics::reset_trails(bool resize) {
+    trail_resets++;
     world_trails.restart();
     if (resize) {
         renderer.resize(target.getSize());
@@ -1552,6 +1553,18 @@ void Graphics::top_view() {
     action_log.log("Top view");
 }
 
+// Given again as it is, for a camera that stands still in a script, it keeps the trails
+void Graphics::set_view(const Camera::View& view) {
+    if (view == camera.view()) {
+        return;
+    }
+    go_to.reset();
+    drag.clear();
+    camera.set_view(view);
+    update_camera_panel();
+    reset_trails();
+}
+
 // A right press while the view is dragged cancels the drag
 void Graphics::grab_select(sf::Vector2i position) {
     if (opt_view_grabbed_pos) {
@@ -1577,27 +1590,30 @@ void Graphics::release_select(sf::Vector2i position) {
     const bool click = !is_box_selecting();
     opt_select_grabbed_pos = std::nullopt;
     const bool had_selection = selector.has_selection();
-    std::optional<uint32_t> clicked;
     if (click) {
         // What the window shows under the press, which may not have been hovered: the last frame's
         // vertices, searched once
-        clicked = pick_body(sf::Vector2f(press), heaviest_near(sf::Vector2f(press)));
-    }
-    if (clicked) {
-        selector.select_body(*clicked);
-        action_log.log(fmt::format("Selected {}", bodies.id(*clicked)));
-    }
-    else {
-        // A click on empty space selects nothing, like an empty box
-        const sf::Rect<float> box(sf::Vector2f(press), sf::Vector2f(position - press));
-        selector.select(click ? sf::Rect<float>{} : box, render_groups.visibility());
-        if (const auto num_selected = selector.num_selected(); num_selected > 0) {
-            action_log.log(fmt::format("Selected {} bodies", num_selected));
-        }
-        else if (had_selection) {
-            action_log.log("Cleared selection");
+        if (const std::optional<uint32_t> clicked = pick_body(sf::Vector2f(press),
+                    heaviest_near(sf::Vector2f(press)))) {
+            select_body(*clicked);
+            return;
         }
     }
+    // A click on empty space selects nothing, like an empty box
+    const sf::Rect<float> box(sf::Vector2f(press), sf::Vector2f(position - press));
+    selector.select(click ? sf::Rect<float>{} : box, render_groups.visibility());
+    if (const auto num_selected = selector.num_selected(); num_selected > 0) {
+        action_log.log(fmt::format("Selected {} bodies", num_selected));
+    }
+    else if (had_selection) {
+        action_log.log("Cleared selection");
+    }
+    selection_changed();
+}
+
+void Graphics::select_body(uint32_t index) {
+    selector.select_body(index);
+    action_log.log(fmt::format("Selected {}", bodies.id(index)));
     selection_changed();
 }
 
@@ -1831,17 +1847,16 @@ void Graphics::toggle_exposure_lock() {
 }
 
 void Graphics::exposure_increase() {
-    using Constants::Graphics::EXPOSURE_EV_RANGE;
-    exposure_ev = std::min(exposure_ev + Constants::Graphics::EXPOSURE_EV_STEP,
-            EXPOSURE_EV_RANGE.second);
-    update_legend_panel();
-    action_log.log(fmt::format("Exposure: {:+.1f} EV", exposure_ev));
+    set_exposure(exposure_ev + Constants::Graphics::EXPOSURE_EV_STEP);
 }
 
 void Graphics::exposure_decrease() {
+    set_exposure(exposure_ev - Constants::Graphics::EXPOSURE_EV_STEP);
+}
+
+void Graphics::set_exposure(double ev) {
     using Constants::Graphics::EXPOSURE_EV_RANGE;
-    exposure_ev = std::max(exposure_ev - Constants::Graphics::EXPOSURE_EV_STEP,
-            EXPOSURE_EV_RANGE.first);
+    exposure_ev = std::clamp(ev, EXPOSURE_EV_RANGE.first, EXPOSURE_EV_RANGE.second);
     update_legend_panel();
     action_log.log(fmt::format("Exposure: {:+.1f} EV", exposure_ev));
 }
@@ -2046,6 +2061,7 @@ void Graphics::update_simulation_stats(const SimulationStats& sim_stats) {
 }
 
 void Graphics::draw_frame() {
+    frame_times.frame.resume();
     target.clear(Constants::Graphics::BG_COLOR);
     if (frame == 0) {  // none before it
         last_frame_s = stats.time_s = input.time_s;
@@ -2057,14 +2073,18 @@ void Graphics::draw_frame() {
     fly();
     update_select_drag();
     update_hover_cursor();
+    frame_times.copy.resume();
     if (bodies.n > 0) {  // an empty universe's data() may be null, which memcpy may not take
         std::memcpy(body_positions_cache.data(), bodies.pos_data(),
                 bodies.n * sizeof(sf::Vector3<double>));
     }
     snapshot_velocities();
+    frame_times.copy.pause();
     update_camera_anchors();
     update_discs();
+    frame_times.project.resume();
     const std::optional<uint32_t> heaviest_near_cursor = transform_bodies();
+    frame_times.project.pause();
     update_named_discs();
     update_hover(heaviest_near_cursor);
     update_selection_orbit();
@@ -2074,7 +2094,9 @@ void Graphics::draw_frame() {
     }
     draw_bodies();
     draw_grid();
+    frame_times.render.resume();
     renderer.present(target);
+    frame_times.render.pause();
     draw_named_orbits();
     draw_selection_orbit();
     draw_named_bodies();
@@ -2083,4 +2105,60 @@ void Graphics::draw_frame() {
     if (stats_update_rate_limiter.due(input.time_s)) {
         update_stats();
     }
+    frame_times.frame.pause();
+}
+
+const Graphics::Times& Graphics::times() const {
+    return frame_times;
+}
+
+ViewState Graphics::state() {
+    const auto ids = [this](const std::vector<uint32_t>& indices) {
+        std::vector<std::string> ids;
+        for (const uint32_t index : indices) {
+            ids.push_back(bodies.id(index));
+        }
+        return ids;
+    };
+    ViewState state{.frame = frame, .window_px = camera.window_size(), .view = camera.view(),
+            .flying = flying, .going = go_to.has_value(), .trail_resets = trail_resets,
+            .paused = paused, .selected = ids(selector.selected()),
+            .followed = followed ? ids(followed->bodies) : std::vector<std::string>(),
+            .tracked = tracked ? ids(tracked->bodies) : std::vector<std::string>(),
+            .hovered = hovered_body ? bodies.id(*hovered_body) : "", .finding = is_finding(),
+            .white_point = locked_white ? *locked_white
+                                        : renderer.read_white_point() * exposure_gain(),
+            .exposure_locked = locked_white.has_value(), .exposure_ev = exposure_ev,
+            .stretch_steps = stretch_steps, .body_diameter_px = body_diameter_pixels,
+            .trails_fade_s = trails_fade.count(), .trails_frame = trails_frame,
+            .color_mode = color_mode, .grid = show_grid, .labels = show_labels,
+            .named_orbits = show_named_orbits, .mass_sizes = scale_named_by_mass,
+            .selection_highlight = selection_show,
+            .selection_center_of_mass = selection_show_center_of_mass,
+            .selection_orbit = selection_show_orbit, .bloom = bloom, .sunlit = sunlit,
+            .commands_panel = commands_panel.is_visible(),
+            .config_panel = config_panel.is_visible(), .stats_panel = stats_panel.is_visible(),
+            .messages_panel = action_log_panel.is_visible(),
+            .inspector_panel = inspector_panel.is_visible(),
+            .legend_panel = legend_panel.is_visible(), .hidden_groups = {}, .messages = {},
+            .discs = discs.size(),
+            .world_trail_lines = world_trails.segments().getVertexCount() / 2, .sized_bodies = {}};
+    target.resetGLStates();  // reading back is raw GL
+    for (const uint32_t g : render_groups.legend()) {
+        if (const RenderGroup& group = render_groups.groups()[g]; !group.visible) {
+            state.hidden_groups.push_back(group.name);
+        }
+    }
+    for (const ActionLog::Entry& entry : action_log.entries()) {
+        state.messages.push_back(entry.text);
+    }
+    for (size_t k = 0; k < sized_bodies.size(); k++) {
+        const Cue::SizedBody& body = sized_bodies[k];
+        const Projection::Vec centre = disc_projection.to_camera(body_positions_cache[body.index]);
+        state.sized_bodies.push_back({.id = bodies.id(body.index),
+                .window_px = body_vertex_array[body.index].position, .depth_m = centre.z,
+                .look = sized_looks[k],
+                .radius_px = Disc::radius_px(disc_projection, centre, body.radius_m)});
+    }
+    return state;
 }

@@ -27,6 +27,8 @@ public:
         // About the view's axis, counter-clockwise as seen from behind the camera, so that the
         // picture turns clockwise
         double roll_rad = 0.0;
+
+        bool operator==(const View&) const = default;
     };
 
     // `initial`: what reset() returns to
@@ -88,6 +90,7 @@ public:
     void roll(double angle_rad);
     void top_view();  // looking down the z axis (pitch 90 degrees), keeping the yaw, unrolled
     void reset();
+    void set_view(const View& view);  // exactly: reset() still returns to the initial one
     void set_projection(Projection::Kind kind);
     void resize(sf::Vector2<double> window_size);
 

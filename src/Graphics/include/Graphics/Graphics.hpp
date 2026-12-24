@@ -16,6 +16,7 @@
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "Graphics/FrameInput.hpp"
+#include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
 #include "Orbit/Orbit.hpp"
 #include "Panel/ActionLogPanel.hpp"
@@ -36,6 +37,7 @@
 #include "Render/Shadow.hpp"
 #include "Render/WorldTrails.hpp"
 #include "Selector/Selector.hpp"
+#include "StopWatch/StopWatch.hpp"
 
 
 class Graphics {
@@ -51,6 +53,14 @@ public:
     // What dragging the grabbed view does to the camera: turn it around its target, pan it, or
     // turn it around its eye (looking around, in flight)
     enum class ViewDrag { TURN, PAN, LOOK };
+    // The CPU's time for the parts of all frames so far: copying the bodies' positions and
+    // velocities, projecting them, the renderer's, and the whole of draw_frame()
+    struct Times {
+        StopWatch copy{StopWatch::State::PAUSED};
+        StopWatch project{StopWatch::State::PAUSED};
+        StopWatch render{StopWatch::State::PAUSED};
+        StopWatch frame{StopWatch::State::PAUSED};
+    };
 
     // Draws `bodies` on `target`, the window or any other, with their entries of the Bodies
     // section (`body_data`), the date the simulation starts at, if it has one (`epoch`), the
@@ -74,11 +84,14 @@ public:
     void toggle_projection();
     void reset_view();
     void top_view();
+    // Any view, exactly, as a script gives it; the one it is changes nothing
+    void set_view(const Camera::View& view);
     // A right press released within CLICK_MAX_DRAG_PX is a click, which selects the body drawn
     // under the press (or clears the selection on empty space); dragged further, it selects a box.
     // `position`: the event's.
     void grab_select(sf::Vector2i position);
     void release_select(sf::Vector2i position);
+    void select_body(uint32_t index);  // as a click on it does
     // The body finder (Enter) over the named bodies that are shown, heaviest first, each with what
     // it orbits: the one picked is selected, as a click selects it. Without such bodies it says so
     // and doesn't open. While it is open the caller keeps the app's keys from it.
@@ -106,6 +119,7 @@ public:
     void toggle_exposure_lock();
     void exposure_increase();
     void exposure_decrease();
+    void set_exposure(double ev);  // within EXPOSURE_EV_RANGE
     void toggle_bloom();
     void stretch_increase();
     void stretch_decrease();
@@ -138,6 +152,8 @@ public:
     void update_simulation_stats(const SimulationStats& sim_stats);
     // Draws the frame on the target: Dear ImGui's windows go over it
     void draw_frame();
+    ViewState state();  // reads the white point back from the GPU, which stalls
+    const Times& times() const;
 
 private:
     struct Stats {
@@ -279,6 +295,8 @@ private:
     std::vector<uint32_t> finder_bodies;  // the finder's items' bodies
     BufferedMeanCalculator<float, 60> fps_calculator{};
     Stats stats{};
+    Times frame_times;
+    uint64_t trail_resets = 0;
     RateLimiter stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
     uint8_t body_diameter_pixels = Constants::Graphics::INIT_BODY_PIXEL_DIAMETER;
 
