@@ -1,6 +1,5 @@
 #pragma once
 
-#include <chrono>
 #include <optional>
 
 #include "Hub/Catalogue.hpp"
@@ -16,11 +15,11 @@ public:
     explicit IntroCard(std::optional<ScenarioInfo> info);
     void dismiss();
     // Draws it while it shows, over a window of `window_size`, between Ui::Context::new_frame()
-    // and render()
-    void draw(sf::Vector2u window_size);
+    // and render(). `time_s`: the frame's, which it shows from the first of
+    void draw(sf::Vector2u window_size, double time_s);
 
 private:
     std::optional<ScenarioInfo> info;
-    std::chrono::steady_clock::time_point start;
+    std::optional<double> start_s;  // the first frame's
 };
 }  // namespace Hub

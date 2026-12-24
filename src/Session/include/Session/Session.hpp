@@ -9,7 +9,7 @@
 #include "Config/Config.hpp"
 #include "Graphics/Graphics.hpp"
 #include "Hub/Catalogue.hpp"
-#include "SFML/Graphics/RenderWindow.hpp"
+#include "SFML/Graphics/RenderTarget.hpp"
 #include "Simulation/Simulation.hpp"
 
 
@@ -33,7 +33,8 @@ struct Session {
 
     // Throws std::runtime_error if the config or its bodies don't load, or can't be simulated
     Session(const std::filesystem::path& config_path, const Config::RealismOverrides& realism);
-    void create_graphics(sf::RenderWindow& window);
+    // Its graphics, which draw on `target`: the window, or any other
+    void create_graphics(sf::RenderTarget& target);
     // Writes the bodies as they are now (paused) to the config's universe_outfile, and next to it
     // their Bodies section if the run changed it (write_body_data_now()). Also after an error of
     // the simulation: `bodies` holds the last state it reached, whose velocities may then lag its

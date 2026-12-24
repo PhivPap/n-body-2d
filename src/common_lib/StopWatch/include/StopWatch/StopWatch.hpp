@@ -26,6 +26,8 @@ public:
     void reset(State state = State::RUNNING);
     State current_state() const;
     std::string to_string() const;
+    // A duration as to_string() writes it: "12s345ms"
+    static std::string to_string(std::chrono::duration<double> duration);
 
 private:
     using SecondsF64 = std::chrono::duration<double>;

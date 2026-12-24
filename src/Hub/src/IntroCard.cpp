@@ -1,6 +1,7 @@
 #include "Hub/IntroCard.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include "Constants/Constants.hpp"
@@ -10,23 +11,25 @@
 
 
 namespace Hub {
-IntroCard::IntroCard(std::optional<ScenarioInfo> info)
-        : info(std::move(info)), start(std::chrono::steady_clock::now()) {}
+IntroCard::IntroCard(std::optional<ScenarioInfo> info) : info(std::move(info)) {}
 
 void IntroCard::dismiss() {
     info = std::nullopt;
 }
 
-void IntroCard::draw(sf::Vector2u window_size) {
+void IntroCard::draw(sf::Vector2u window_size, double time_s) {
     using namespace Constants::Ui;
+    using Seconds = std::chrono::duration<double>;
     if (!info) {
         return;
     }
+    if (!start_s) {
+        start_s = time_s;
+    }
     // Shown, then fading out
-    const std::chrono::duration<float> fading =
-            std::chrono::steady_clock::now() - start - INTRO_CARD_TIME;
-    const float alpha =
-            1.f - std::clamp(fading / std::chrono::duration<float>(INTRO_CARD_FADE_TIME), 0.f, 1.f);
+    const Seconds fading = Seconds(time_s - *start_s) - INTRO_CARD_TIME;
+    const auto alpha = static_cast<float>(
+            1.0 - std::clamp(fading / Seconds(INTRO_CARD_FADE_TIME), 0.0, 1.0));
     if (alpha <= 0.f) {
         dismiss();
         return;

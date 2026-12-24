@@ -15,6 +15,7 @@
 #include "Finder/BodyFinder.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
+#include "Graphics/FrameInput.hpp"
 #include "NamedBodies/NamedBodies.hpp"
 #include "Orbit/Orbit.hpp"
 #include "Panel/ActionLogPanel.hpp"
@@ -35,7 +36,6 @@
 #include "Render/Shadow.hpp"
 #include "Render/WorldTrails.hpp"
 #include "Selector/Selector.hpp"
-#include "StopWatch/StopWatch.hpp"
 
 
 class Graphics {
@@ -52,24 +52,25 @@ public:
     // turn it around its eye (looking around, in flight)
     enum class ViewDrag { TURN, PAN, LOOK };
 
-    // Draws `bodies` on `window`, which it applies the config's frame rate and vsync to, with
-    // their entries of the Bodies section (`body_data`), the date the simulation starts at, if
-    // it has one (`epoch`), the scenario's largest timestep, if it has one (`timestep_max_s`),
-    // from which on the config panel shows the timestep as a warning, and whether the
-    // simulation's pulls go through a tree (`uses_tree`, Simulation::uses_tree()), whose theta
-    // the config panel shows
+    // Draws `bodies` on `target`, the window or any other, with their entries of the Bodies
+    // section (`body_data`), the date the simulation starts at, if it has one (`epoch`), the
+    // scenario's largest timestep, if it has one (`timestep_max_s`), from which on the config
+    // panel shows the timestep as a warning, and whether the simulation's pulls go through a tree
+    // (`uses_tree`, Simulation::uses_tree()), whose theta the config panel shows
     Graphics(const Config& cfg, const Bodies& bodies,
             std::span<const Config::IndexedBodyData> body_data,
             std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
-            bool uses_tree, sf::RenderWindow& window);
-    sf::RenderWindow& get_window();
-    void resize_view(sf::Vector2f new_size);
+            bool uses_tree, sf::RenderTarget& target);
+    // The cursor and the time that what follows takes, and the next frame is drawn at
+    void set_input(const FrameInput& input);
+    void resize_view(sf::Vector2f new_size);  // after the target's
     // A wheel step dollies towards the point under `position` (the event's) at the target's depth
     void zoom_view(double delta, sf::Vector2i position);
     // The view follows the cursor until it is released: it turns around the camera's target, pans
     // it or looks around
     void grab_view(ViewDrag kind);
     void release_view();
+    std::optional<ViewDrag> grabbed_view() const;  // what the drag does, while there is one
     void toggle_projection();
     void reset_view();
     void top_view();
@@ -135,18 +136,19 @@ public:
     void notify_resumed();
     void notify_timestep_changed(double old_dt, double new_dt);
     void update_simulation_stats(const SimulationStats& sim_stats);
-    // Draws the frame, which the caller displays: Dear ImGui's windows go over it
+    // Draws the frame on the target: Dear ImGui's windows go over it
     void draw_frame();
 
 private:
     struct Stats {
-        double timestamp_s;
+        double time_s;
         uint64_t frame;
         float fps;
     };
 
     const Config::Graphics& graphics_cfg;
     const Bodies& bodies;
+    FrameInput input;
     // Display options, changed at runtime
     bool show_grid = graphics_cfg.show_grid;
     bool selection_show = graphics_cfg.selection_show;
@@ -196,20 +198,19 @@ private:
     // Velocities read right after the positions, for the bodies whose orbits are worked out this
     // frame: see snapshot_velocities()
     std::vector<sf::Vector3<double>> body_velocities_cache;
-    StopWatch sw;
     sf::VertexArray body_vertex_array;
-    sf::RenderWindow& window;
-    HdrRenderer renderer{window.getSize()};
+    sf::RenderTarget& target;
+    HdrRenderer renderer{target.getSize()};
     Grid grid;
-    StopWatch frame_sw;  // since the last frame
+    double last_frame_s = 0.0;  // when the last frame was drawn
     double frame_time_s = 0.0;  // since the last frame, at most FRAME_TIME_MAX
     // Speed and Doppler: velocities relative to the followed selection's, else to the
     // barycentre's, coloured up to velocity_scale (m/s), measured on screen
     sf::Vector3<double> barycentre_velocity;
     float velocity_scale = 1.f;
     bool velocity_scale_known = false;
-    RLCaller velocity_scale_rate_limiter{Constants::Graphics::VELOCITY_SCALE_UPDATE_TIMER};
-    StopWatch velocity_scale_sw;  // since its last measurement
+    RateLimiter velocity_scale_rate_limiter{Constants::Graphics::VELOCITY_SCALE_UPDATE_TIMER};
+    double velocity_scale_time_s = 0.0;  // when it was last measured
     std::vector<float> velocity_samples;
     Camera camera;
     bool flying = false;
@@ -243,7 +244,7 @@ private:
     std::vector<Orbit::Vec> named_poles;  // per named body, its pole or zero, see Orbit::body_orbit
     // Of the bodies with one in the Bodies section, and of the named bodies with a mass, from it
     std::unordered_map<uint32_t, double> body_radii;
-    RLCaller primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
+    RateLimiter primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
     std::optional<Orbit::BodyOrbit> selection_orbit{};
     uint64_t frame = 0;
     bool paused = false;
@@ -278,7 +279,7 @@ private:
     std::vector<uint32_t> finder_bodies;  // the finder's items' bodies
     BufferedMeanCalculator<float, 60> fps_calculator{};
     Stats stats{};
-    RLCaller stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
+    RateLimiter stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
     uint8_t body_diameter_pixels = Constants::Graphics::INIT_BODY_PIXEL_DIAMETER;
 
     void drag_view();

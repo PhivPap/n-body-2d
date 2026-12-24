@@ -71,11 +71,14 @@ StopWatch::State StopWatch::current_state() const {
 }
 
 std::string StopWatch::to_string() const {
+    return to_string(duration<SecondsF64>());
+}
+
+std::string StopWatch::to_string(SecondsF64 full_duration) {
     using namespace std::chrono_literals;
 
     std::string txt;
 
-    auto full_duration = duration<SecondsF64>();
     const bool negative = full_duration < 0s;
     if (negative) {
         full_duration = -full_duration;

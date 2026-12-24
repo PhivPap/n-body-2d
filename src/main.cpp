@@ -8,7 +8,7 @@
 
 #include "CLArgs/CLArgs.hpp"
 #include "Constants/Constants.hpp"
-#include "Controller/Controller.hpp"
+#include "Controller/Loops.hpp"
 #include "Hub/ScenarioHub.hpp"
 #include "Logger/Logger.hpp"
 #include "Session/Session.hpp"
@@ -20,7 +20,7 @@ void sigint_handler([[maybe_unused]] int signum) {
     assert(signum == SIGINT);
     constexpr std::string_view txt1 = "\nInterrupted (SIGINT)\n";
     std::ignore = write(STDERR_FILENO, txt1.data(), txt1.size());
-    Controller::sigint_flag = true;
+    Loops::sigint_flag = true;
 }
 
 // "N-Body Sim - solar-system": the separator is ASCII, since X11's WM_NAME is Latin-1
@@ -47,9 +47,9 @@ int main(int argc, const char* argv[]) {
         if (!config_path) {
             signal(SIGINT, sigint_handler);  // which ends the hub too
             window.emplace(sf::VideoMode(Constants::Ui::HUB_RESOLUTION), "N-Body Sim");
-            ui.emplace(*window);
+            ui.emplace(*window, *window);
             hub.open(std::nullopt);
-            config_path = Controller::run_hub(*window, *ui, hub);
+            config_path = Loops::run_hub(*window, *ui, hub);
         }
         // An error in the command line's config ends the program, before any window opens. A
         // config picked in the hub runs in the window, and if it fails to load, the hub says why.
@@ -63,7 +63,7 @@ int main(int argc, const char* argv[]) {
                         window.emplace(
                                 sf::VideoMode(sf::Vector2u(session->cfg.graphics.resolution)),
                                 window_title(*config_path));
-                        ui.emplace(*window);
+                        ui.emplace(*window, *window);
                     }
                     else {
                         window->setTitle(window_title(*config_path));
@@ -80,7 +80,7 @@ int main(int argc, const char* argv[]) {
                 session.reset();  // what loaded of it (bodies, a simulation's GPU memory)
                 window->setTitle("N-Body Sim");
                 hub.open(*config_path);
-                config_path = Controller::run_hub(*window, *ui, hub);
+                config_path = Loops::run_hub(*window, *ui, hub);
                 continue;
             }
             hub.set_load_error(*config_path, std::nullopt);
@@ -88,17 +88,15 @@ int main(int argc, const char* argv[]) {
 
             signal(SIGINT, sigint_handler);
 
-            const fs::path running = *config_path;
             config_path = std::nullopt;
             if (session->graphics) {
-                config_path = Controller(session->cfg, *session->sim, *session->graphics, *ui,
-                        hub, running, session->scenario).run();
+                config_path = Loops::run(*window, *session, *ui, hub);
                 if (config_path) {
-                    Controller::show_loading(*window, *ui, *config_path);
+                    Loops::show_loading(*window, *ui, *config_path);
                 }
             }
             else {
-                Controller::run_headless(*session->sim);
+                Loops::run_headless(*session->sim);
             }
 
             session->write_output();  // also after an error of the simulation

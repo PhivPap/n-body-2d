@@ -72,9 +72,9 @@ Session::Session(const fs::path& config_path, const Config::RealismOverrides& re
           body_data(Config::index_body_data(cfg.body_data, bodies)),
           sim(create_sim(cfg.sim, bodies, body_data)) {}
 
-void Session::create_graphics(sf::RenderWindow& window) {
+void Session::create_graphics(sf::RenderTarget& target) {
     graphics.emplace(cfg, bodies, body_data, scenario ? scenario->epoch : std::nullopt,
-            scenario ? scenario->timestep_max_s : std::nullopt, sim->uses_tree(), window);
+            scenario ? scenario->timestep_max_s : std::nullopt, sim->uses_tree(), target);
 }
 
 void Session::write_output() const {

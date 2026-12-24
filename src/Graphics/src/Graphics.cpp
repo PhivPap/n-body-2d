@@ -180,16 +180,14 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
  Graphics::Graphics(const Config& cfg, const Bodies& bodies,
         std::span<const Config::IndexedBodyData> body_data,
         std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
-        bool uses_tree, sf::RenderWindow& window)
+        bool uses_tree, sf::RenderTarget& target)
         : graphics_cfg(cfg.graphics), bodies(bodies), body_positions_cache(bodies.n),
           body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
-          window(window),
-          camera(config_view(graphics_cfg.camera), sf::Vector2<double>(window.getSize())),
+          target(target),
+          camera(config_view(graphics_cfg.camera), sf::Vector2<double>(target.getSize())),
           selector(bodies, body_positions_cache, body_vertex_array),
           apsis_label(Text::font(), "", Constants::Graphics::APSIS_CHARACTER_SIZE) {
-    window.setFramerateLimit(graphics_cfg.fps);
-    window.setVerticalSyncEnabled(graphics_cfg.vsync_enabled);
-    window.setView(sf::View(sf::FloatRect({0.f, 0.f}, sf::Vector2f(window.getSize()))));
+    target.setView(sf::View(sf::FloatRect({0.f, 0.f}, sf::Vector2f(target.getSize()))));
 
     // A default vertex is white, which decodes as render group 255
     for (uint64_t i = 0; i < body_vertex_array.getVertexCount(); i++) {
@@ -197,7 +195,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
     }
     selector.set_show(selection_show);
     renderer.set_groups(render_groups.groups());
-    window.resetGLStates();  // the renderer's raw GL could fool SFML's state cache
+    target.resetGLStates();  // the renderer's raw GL could fool SFML's state cache
     if (const auto& unmatched = render_groups.unmatched_styles(); !unmatched.empty()) {
         std::string keys;
         for (const std::string& key : unmatched) {
@@ -422,8 +420,9 @@ void Graphics::add_sized_body(uint32_t index, double radius_m) {
     BodyVertex::set_size(body_vertex_array[index], sized_bodies.back().size_code);
 }
 
-sf::RenderWindow& Graphics::get_window() {
-    return window;
+void Graphics::set_input(const FrameInput& input) {
+    this->input = input;
+    action_log.set_time(input.time_s);
 }
 
 // While the view is grabbed, the cursor's motion since the last frame turns the camera, pans it or
@@ -431,9 +430,8 @@ sf::RenderWindow& Graphics::get_window() {
 // shortly after the release
 void Graphics::drag_view() {
     if (opt_view_grabbed_pos) {
-        const sf::Vector2i new_cursor_pos = sf::Mouse::getPosition(window);
-        drag.add(sf::Vector2<double>(new_cursor_pos - *opt_view_grabbed_pos));
-        opt_view_grabbed_pos = new_cursor_pos;
+        drag.add(sf::Vector2<double>(input.cursor - *opt_view_grabbed_pos));
+        opt_view_grabbed_pos = input.cursor;
     }
     const sf::Vector2<double> step = drag.take(frame_time_s);
     if (step == sf::Vector2<double>()) {
@@ -464,7 +462,7 @@ void Graphics::fly() {
 void Graphics::update_select_drag() {
     if (opt_select_grabbed_pos) {
         select_grab_max_drag_px = std::max(select_grab_max_drag_px,
-                sf::Vector2f(sf::Mouse::getPosition(window) - *opt_select_grabbed_pos).length());
+                sf::Vector2f(input.cursor - *opt_select_grabbed_pos).length());
     }
 }
 
@@ -482,8 +480,8 @@ void Graphics::update_hover_cursor() {
             || is_box_selecting()) {
         return;
     }
-    const sf::Vector2i cursor = sf::Mouse::getPosition(window);
-    const sf::Vector2u size = window.getSize();
+    const sf::Vector2i cursor = input.cursor;
+    const sf::Vector2u size = target.getSize();
     if (cursor.x >= 0 && cursor.y >= 0 && static_cast<uint32_t>(cursor.x) < size.x
             && static_cast<uint32_t>(cursor.y) < size.y) {
         hover_cursor = sf::Vector2f(cursor);
@@ -544,7 +542,9 @@ void Graphics::update_primaries() {
 // velocities the frame read (snapshot_velocities()). Primaries are only refreshed while orbits
 // are worked out.
 std::optional<Orbit::BodyOrbit> Graphics::body_orbit(uint32_t index) {
-    primaries_update_rate_limiter.try_call(std::bind(&Graphics::update_primaries, this));
+    if (primaries_update_rate_limiter.due(input.time_s)) {
+        update_primaries();
+    }
     return Orbit::body_orbit(index, named_bodies.rank(index), named_bodies.indices(), primaries,
             bodies.mass_data(), body_positions_cache.data(), body_velocities_cache.data(),
             named_poles);
@@ -853,15 +853,15 @@ void Graphics::update_velocity_scale() {
     if (!measured) {
         return;
     }
-    const double target = std::max<double>(*measured, VELOCITY_SCALE_MIN);
-    const double elapsed_s = velocity_scale_sw.duration<std::chrono::duration<double>>().count();
-    velocity_scale_sw.reset();
+    const double scale = std::max<double>(*measured, VELOCITY_SCALE_MIN);
+    const double elapsed_s = input.time_s - velocity_scale_time_s;
+    velocity_scale_time_s = input.time_s;
     if (velocity_scale_known) {
-        velocity_scale = static_cast<float>(ToneMath::smoothed(velocity_scale, target, elapsed_s,
+        velocity_scale = static_cast<float>(ToneMath::smoothed(velocity_scale, scale, elapsed_s,
                 std::chrono::duration<double>(VELOCITY_SCALE_ADAPT_TIME).count()));
     }
     else {  // a new mode: its scale at once, also in the legend
-        velocity_scale = static_cast<float>(target);
+        velocity_scale = static_cast<float>(scale);
         velocity_scale_known = true;
         update_legend_panel();
     }
@@ -870,7 +870,7 @@ void Graphics::update_velocity_scale() {
 // The reference grid in the x-y plane, behind the frame's discs: the bodies' light covers it
 void Graphics::draw_grid() {
     if (show_grid) {
-        grid.draw(window, disc_projection, renderer.disc_cover(), depth_codes);
+        grid.draw(target, disc_projection, renderer.disc_cover(), depth_codes);
     }
 }
 
@@ -885,11 +885,7 @@ void Graphics::draw_bodies() {
         write_velocities(body_vertex_array, camera.projection(), body_positions_cache.data(),
                 bodies.vel_data(), reference_velocity(), color_mode == ColorMode::DOPPLER);
         // At once in a new mode, so that it doesn't start with another mode's scale
-        if (velocity_scale_known) {
-            velocity_scale_rate_limiter.try_call(
-                    std::bind(&Graphics::update_velocity_scale, this));
-        }
-        else {
+        if (!velocity_scale_known || velocity_scale_rate_limiter.due(input.time_s)) {
             update_velocity_scale();
         }
         update_marker_colors();
@@ -1051,7 +1047,7 @@ void Graphics::draw_named_orbits() {
             }
         }
     }
-    renderer.draw_lines(window, named_orbit_lines, projection);
+    renderer.draw_lines(target, named_orbit_lines, projection);
 }
 
 // The selection's orbit, with its apsides, but those that a body hides
@@ -1067,7 +1063,7 @@ void Graphics::draw_selection_orbit() {
     if (!append_orbit(*selection_orbit, projection, ORBIT_COLOR, orbit_lines)) {
         return;
     }
-    renderer.draw_lines(window, orbit_lines, projection);
+    renderer.draw_lines(target, orbit_lines, projection);
     const sf::Vector2<double> window_size = camera.window_size();
 
     const auto draw_apsis = [&](double nu, const char* name) {
@@ -1078,11 +1074,11 @@ void Graphics::draw_selection_orbit() {
                 && window_pos.y >= 0.0 && window_pos.y <= window_size.y
                 && !hidden_by_body(apsis)) {
             apsis_marker.setPosition(pos);
-            window.draw(apsis_marker);
+            target.draw(apsis_marker);
             const sf::Vector2f label_pos = pos + APSIS_LABEL_OFFSET_PX;
             apsis_label.setString(name);
             apsis_label.setPosition({std::round(label_pos.x), std::round(label_pos.y)});
-            window.draw(apsis_label);
+            target.draw(apsis_label);
         }
     };
     draw_apsis(0.0, "Pe");
@@ -1101,7 +1097,7 @@ void Graphics::draw_named_bodies() {
     for (size_t rank = 0; rank < named.size(); rank++) {
         marker_depths[rank] = projection.to_camera(body_positions_cache[named[rank]]).z;
     }
-    named_bodies.draw_markers(window, marker_shader, body_vertex_array, base_px,
+    named_bodies.draw_markers(target, marker_shader, body_vertex_array, base_px,
             scale_named_by_mass, marker_colors, marker_depths, selector.selection_mask(),
             selection_show);
     if (show_labels) {
@@ -1111,7 +1107,7 @@ void Graphics::draw_named_bodies() {
                 && hidden_by_body(body_positions_cache[*selected], selected)) {
             selected = std::nullopt;
         }
-        named_bodies.draw_labels(window, body_vertex_array, base_px, scale_named_by_mass,
+        named_bodies.draw_labels(target, body_vertex_array, base_px, scale_named_by_mass,
                 selected, selector.selection_mask(), selection_show);
     }
 }
@@ -1296,13 +1292,12 @@ void Graphics::update_groups() {
 
 void Graphics::draw_selection_overlay() {
     if (is_box_selecting()) {
-        const sf::Vector2i new_cursor_pos = sf::Mouse::getPosition(window);
-        sf::RectangleShape selector(sf::Vector2f(new_cursor_pos - *opt_select_grabbed_pos));
+        sf::RectangleShape selector(sf::Vector2f(input.cursor - *opt_select_grabbed_pos));
         selector.setPosition(sf::Vector2f(*opt_select_grabbed_pos));
         selector.setFillColor(sf::Color(255, 0, 0, 64));
         selector.setOutlineColor(Constants::Graphics::SELECT_COLOR);
         selector.setOutlineThickness(1.f);
-        window.draw(selector);
+        target.draw(selector);
     }
 
     // In front of the near plane, hidden by no body, and on screen
@@ -1322,7 +1317,7 @@ void Graphics::draw_selection_overlay() {
         CoM_marker.setOrigin({marker_radius, marker_radius});
         CoM_marker.setPosition({static_cast<float>(CoM_pos.x), static_cast<float>(CoM_pos.y)});
         CoM_marker.setFillColor(sf::Color(0, 255, 0, 255));
-        window.draw(CoM_marker);
+        target.draw(CoM_marker);
     }
 }
 
@@ -1359,7 +1354,7 @@ void Graphics::draw_hover_ring() {
     ring.setFillColor(sf::Color::Transparent);
     ring.setOutlineColor(HOVER_COLOR);
     ring.setOutlineThickness(1.5f);
-    window.draw(ring);
+    target.draw(ring);
 }
 
 // The hovered body's id, mass, and what it orbits or else its speed, next to the cursor
@@ -1371,7 +1366,7 @@ void Graphics::draw_tooltip() {
     const uint32_t index = *hovered_body;
     // Below right of the cursor, or left of it or above it if it doesn't fit there, by its size
     // when it was last drawn
-    const sf::Vector2f window_size(window.getSize());
+    const sf::Vector2f window_size(target.getSize());
     sf::Vector2f pos = *hover_cursor + sf::Vector2f(TOOLTIP_OFFSET_PX, TOOLTIP_OFFSET_PX);
     if (pos.x + tooltip_size.x > window_size.x) {
         pos.x = hover_cursor->x - TOOLTIP_OFFSET_PX - tooltip_size.x;
@@ -1403,21 +1398,21 @@ void Graphics::draw_tooltip() {
 }
 
 void Graphics::update_stats() {
-    const auto now = sw.elapsed<std::chrono::seconds, 6>();
-    const auto frame_delta = frame - stats.frame;
-    const auto dt = now - stats.timestamp_s;
-    fps_calculator.register_value(frame_delta / dt);
-    stats = Stats{.timestamp_s = now, .frame = frame, .fps = fps_calculator.get_mean<float>()};
+    const double elapsed_s = input.time_s - stats.time_s;
+    if (elapsed_s > 0.0) {  // not at the first frame
+        fps_calculator.register_value(static_cast<float>((frame - stats.frame) / elapsed_s));
+    }
+    stats = {.time_s = input.time_s, .frame = frame, .fps = fps_calculator.get_mean<float>()};
     action_log_panel.data() = action_log.entries();
 }
 
 void Graphics::draw_ui() {
     draw_selection_overlay();
     draw_hover_ring();
-    panel_manager.draw(sf::Vector2f(window.getSize()));
+    panel_manager.draw(sf::Vector2f(target.getSize()));
     // Selected only, as a click selects it: going there (Z) would also make a camera that
     // follows other bodies follow it, so that one body couldn't be followed and another tracked
-    if (const auto item = finder.draw(window.getSize())) {
+    if (const auto item = finder.draw(target.getSize())) {
         const uint32_t index = finder_bodies[*item];
         selector.select_body(index);
         action_log.log(fmt::format("Selected {}", bodies.id(index)));
@@ -1451,8 +1446,8 @@ void Graphics::update_camera_panel() {
 void Graphics::reset_trails(bool resize) {
     world_trails.restart();
     if (resize) {
-        renderer.resize(window.getSize());
-        window.resetGLStates();
+        renderer.resize(target.getSize());
+        target.resetGLStates();
     }
     else {
         renderer.reset_trails();
@@ -1472,7 +1467,7 @@ void Graphics::restart_paused_trails() {
 // The target stays at the window's centre, and the field of view spans its height
 void Graphics::resize_view(sf::Vector2f new_size) {
     camera.resize(sf::Vector2<double>(new_size));
-    window.setView(sf::View(sf::Rect<float>{{0.f, 0.f}, new_size}));
+    target.setView(sf::View(sf::Rect<float>{{0.f, 0.f}, new_size}));
     reset_trails(true);
 }
 
@@ -1500,8 +1495,7 @@ void Graphics::zoom_view(double delta, sf::Vector2i position) {
     reset_trails();
 }
 
-// The cursor shows what the drag does: four arrows while turning or looking around, a cross while
-// panning. Looking around in flight takes the view off what it tracked.
+// Looking around in flight takes the view off what it tracked
 void Graphics::grab_view(ViewDrag kind) {
     cancel_select();
     go_to.reset();
@@ -1511,30 +1505,16 @@ void Graphics::grab_view(ViewDrag kind) {
     if (kind == ViewDrag::LOOK) {
         stop_tracking("looking around");
     }
-    static const std::optional turn_cursor =
-            sf::Cursor::createFromSystem(sf::Cursor::Type::SizeAll);
-    static const std::optional pan_cursor = sf::Cursor::createFromSystem(sf::Cursor::Type::Cross);
-    const bool turning = kind != ViewDrag::PAN;
-    const std::optional<sf::Cursor>& cursor = turning ? turn_cursor : pan_cursor;
-    if (cursor) {
-        window.setMouseCursor(*cursor);
-    }
-    else {
-        Log::warning("Failed to create {} cursor", turning ? "size-all" : "cross");
-    }
     view_drag = kind;
-    opt_view_grabbed_pos = sf::Mouse::getPosition(window);
+    opt_view_grabbed_pos = input.cursor;
 }
 
 void Graphics::release_view() {
-    static const std::optional def_cursor = sf::Cursor::createFromSystem(sf::Cursor::Type::Arrow);
-    if (def_cursor) {
-        window.setMouseCursor(*def_cursor);
-    }
-    else {
-        Log::warning("Failed to create default cursor");
-    }
     opt_view_grabbed_pos = std::nullopt;
+}
+
+std::optional<Graphics::ViewDrag> Graphics::grabbed_view() const {
+    return opt_view_grabbed_pos ? std::optional(view_drag) : std::nullopt;
 }
 
 // Perspective or orthographic, at the target's scale
@@ -1844,7 +1824,7 @@ void Graphics::toggle_exposure_lock() {
     }
     else {
         locked_white = static_cast<float>(renderer.read_white_point() * exposure_gain());
-        window.resetGLStates();
+        target.resetGLStates();
         action_log.log(fmt::format("Exposure: locked at {}/px", three_digits(*locked_white)));
     }
     update_legend_panel();
@@ -2066,11 +2046,13 @@ void Graphics::update_simulation_stats(const SimulationStats& sim_stats) {
 }
 
 void Graphics::draw_frame() {
-    window.clear(Constants::Graphics::BG_COLOR);
-    const auto frame_time = std::min(frame_sw.duration<std::chrono::duration<double>>(),
-            std::chrono::duration<double>(Constants::Graphics::FRAME_TIME_MAX));
-    frame_time_s = frame_time.count();
-    frame_sw.reset();
+    target.clear(Constants::Graphics::BG_COLOR);
+    if (frame == 0) {  // none before it
+        last_frame_s = stats.time_s = input.time_s;
+    }
+    frame_time_s = std::min(input.time_s - last_frame_s,
+            std::chrono::duration<double>(Constants::Graphics::FRAME_TIME_MAX).count());
+    last_frame_s = input.time_s;
     drag_view();
     fly();
     update_select_drag();
@@ -2092,11 +2074,13 @@ void Graphics::draw_frame() {
     }
     draw_bodies();
     draw_grid();
-    renderer.present(window);
+    renderer.present(target);
     draw_named_orbits();
     draw_selection_orbit();
     draw_named_bodies();
     draw_ui();
     frame++;
-    stats_update_rate_limiter.try_call(std::bind(&Graphics::update_stats, this));
+    if (stats_update_rate_limiter.due(input.time_s)) {
+        update_stats();
+    }
 }

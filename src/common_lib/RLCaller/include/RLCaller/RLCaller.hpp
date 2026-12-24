@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <thread>
 
@@ -72,5 +73,28 @@ public:
             return true;
         }
         return false;
+    }
+};
+
+// The same by a time that its user gives, in seconds, rather than the steady clock's: what goes by
+// the frames' time (FrameInput) comes at the same frames whenever a script runs
+class RateLimiter {
+private:
+    double min_interval_s;
+    double last_s = -std::numeric_limits<double>::infinity();
+
+public:
+    template <typename _Rep, typename _Period>
+    explicit RateLimiter(const std::chrono::duration<_Rep, _Period>& min_interval)
+            : min_interval_s(std::chrono::duration<double>(min_interval).count()) {}
+
+    // Whether the interval has passed since it last had, which it then has at `time_s`: always the
+    // first time
+    bool due(double time_s) {
+        if (time_s - last_s < min_interval_s) {
+            return false;
+        }
+        last_s = time_s;
+        return true;
     }
 };

@@ -1,5 +1,6 @@
 #include "Ui/Ui.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -102,10 +103,14 @@ const Fonts& fonts() {
     return loaded_fonts;
 }
 
-Context::Context(sf::RenderWindow& window) : window(window) {
+Context::Context(sf::Window& window, sf::RenderTarget& target) : window(window), target(target) {
     using namespace Constants::Ui;
-    if (!ImGui::SFML::Init(window, false)) {
+    if (!ImGui::SFML::Init(window, target, false)) {
         throw std::runtime_error("Failed to initialize Dear ImGui");
+    }
+    if (!window.isOpen()) {
+        // ImGui-SFML passes events on to a window with the focus only
+        ImGui::SFML::ProcessEvent(window, sf::Event::FocusGained());
     }
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;  // no imgui.ini: windows are placed by the app
@@ -137,16 +142,33 @@ Context::~Context() {
     loaded_fonts = {};
 }
 
+sf::Vector2u Context::size() const {
+    return target.getSize();
+}
+
 void Context::process_event(const sf::Event& event) {
     ImGui::SFML::ProcessEvent(window, event);
 }
 
-void Context::new_frame() {
-    ImGui::SFML::Update(window, frame_clock.restart());
+void Context::new_frame(sf::Vector2i cursor, double time_s) {
+    const sf::Vector2f display_size(target.getSize());
+    // Dear ImGui takes no frame without a time: a microsecond, which is ImGui-SFML's unit, at least
+    const double dt_s = last_frame_s ? std::max(time_s - *last_frame_s, 1e-6) : 1.0 / 60.0;
+    last_frame_s = time_s;
+    if (window.isOpen()) {
+        ImGui::SFML::Update(cursor, display_size, sf::seconds(static_cast<float>(dt_s)));
+        return;
+    }
+    // Offscreen, the buttons are held as the events say: Update() would ask the machine's mouse
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = display_size;
+    io.DeltaTime = static_cast<float>(dt_s);
+    io.MousePos = sf::Vector2f(cursor);
+    ImGui::NewFrame();
 }
 
 void Context::render() {
-    ImGui::SFML::Render(window);
-    window.resetGLStates();
+    ImGui::SFML::Render(target);
+    target.resetGLStates();
 }
 }  // namespace Ui
