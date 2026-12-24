@@ -49,8 +49,8 @@ def realism_speed(options, acting, interval=1):
 
 
 # The Bodies entries that the extra forces act through, by realism option, as the simulator takes
-# them (Simulation.cpp's extra_force_sources()): relativistic, oblate, with tesseral harmonics and
-# tidal ones
+# them (ExtraForceModel.cpp's extra_force_sources()): relativistic, oblate, with tesseral harmonics
+# and tidal ones
 ENTRY_FORCES = {"relativity": lambda e: e.get("relativistic", False),
         "oblateness": lambda e: any(e.get("zonal", [])),
         "tesseral": lambda e: any(c or s for orders in e.get("tesseral", []) for c, s in orders),
