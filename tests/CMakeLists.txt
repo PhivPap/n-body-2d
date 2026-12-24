@@ -159,7 +159,15 @@ if(Python3_Interpreter_FOUND AND NOT python_modules_missing)
     # The scenario hub lists the generator's scenarios with --list --json
     add_test(NAME scenario-list COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/scripts/scenario-generator.py --list --json)
-    set_tests_properties(scenarios scenario-list PROPERTIES LABELS scenarios)
+    # What the generator repeats of the C++ code (names, limits, the legend's keys), against that
+    # code's own, which simulator-facts prints
+    add_executable(simulator-facts ${CMAKE_CURRENT_LIST_DIR}/SimulatorFacts.cpp)
+    target_link_libraries(simulator-facts PRIVATE lib-hub lib-graphics-render
+            lib-graphics-named-bodies lib-config lib-body lib-constants lib-logger
+            nlohmann_json::nlohmann_json)
+    add_test(NAME scenario-mirrors COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_LIST_DIR}/generator_mirrors_test.py $<TARGET_FILE:simulator-facts>)
+    set_tests_properties(scenarios scenario-list scenario-mirrors PROPERTIES LABELS scenarios)
     # Kepler-16 runs on the GPU at full scale (1.5k bodies), but on All Pairs at --scale 0.1
     if(NBODY_CUDA)
         add_test(NAME scenarios-gpu COMMAND ${generator} kepler-16)

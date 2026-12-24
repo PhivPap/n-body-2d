@@ -1,5 +1,8 @@
 """What the generator knows of the simulator: names, limits and rules that it repeats from the C++
-code, which have to change on both sides, and how fast the algorithms run, by measurement."""
+code, which have to change on both sides, and how fast the algorithms run, by measurement.
+
+tests/generator_mirrors_test.py (ctest `scenario-mirrors`) compares what is repeated with the C++
+code, and units.G and C and realism.realism_speed() with it."""
 
 import os
 
