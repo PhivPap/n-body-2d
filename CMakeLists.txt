@@ -119,6 +119,7 @@ add_subdirectory(${SRC_DIR}/Simulation)
 add_subdirectory(${SRC_DIR}/Ui)
 add_subdirectory(${SRC_DIR}/Hub)
 add_subdirectory(${SRC_DIR}/Graphics)
+add_subdirectory(${SRC_DIR}/Session)
 add_subdirectory(${SRC_DIR}/Controller)
 
 # Add executable
@@ -128,19 +129,14 @@ add_executable(${PROJECT_NAME} ${SRC_DIR}/main.cpp)
 target_link_options(${PROJECT_NAME} PRIVATE $<$<CXX_COMPILER_ID:GNU>:-mdaz-ftz>)
 
 # Link libraries & Set include paths
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-simulation)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-graphics)
+target_link_libraries(${PROJECT_NAME} PRIVATE lib-session)
+target_link_libraries(${PROJECT_NAME} PRIVATE lib-controller)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-ui)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-hub)
+target_link_libraries(${PROJECT_NAME} PRIVATE lib-clargs)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-constants)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-graphics-text)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-controller)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-logger)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-input-output)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-config)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-body)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-clargs)
-target_link_libraries(${PROJECT_NAME} PRIVATE lib-stopwatch)
 
 # Copy assets to build directory after build
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
