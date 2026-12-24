@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -252,12 +253,24 @@ void test_selecting(const fs::path& solar) {
     app.draw_frames();
     const ViewState state = app.state();
     const sf::Vector2i jupiter = pixel(window_position(state, "Jupiter"));
+    const auto hovered = [&app] {
+        app.draw_frames();
+        return app.state().hovered;
+    };
+    CHECK(hovered().empty());
     app.move(jupiter);
-    app.draw_frames();
-    CHECK(app.state().hovered == "Jupiter");
+    CHECK(hovered() == "Jupiter");
+    // Out of the window, though XWayland may leave the cursor where it was last inside
+    app.event(sf::Event::MouseLeft());
+    CHECK(hovered().empty());
+    app.event(sf::Event::MouseEntered());
+    CHECK(hovered() == "Jupiter");
+    app.press(LEFT, jupiter);  // nothing while the view is dragged
+    CHECK(hovered().empty());
+    app.release(LEFT, jupiter);
+    CHECK(hovered() == "Jupiter");
     app.leave();
-    app.draw_frames();
-    CHECK(app.state().hovered.empty());
+    CHECK(hovered().empty());
     app.press(RIGHT, jupiter);
     app.release(RIGHT, jupiter + sf::Vector2i(2, 0));  // a click still
     CHECK(app.state().selected == Ids{"Jupiter"});
@@ -468,6 +481,15 @@ void test_camera(const fs::path& eight) {
     app.draw_frames(REST_FRAMES);
     CHECK(app.state().view == now);
     app.release(RIGHT, CENTRE + motion);
+    // Also what the view hasn't taken in of it yet
+    app.press(LEFT, CENTRE);
+    app.move(CENTRE + motion);
+    app.draw_frames();
+    app.press(RIGHT, CENTRE + motion);
+    now = app.state().view;
+    app.draw_frames(REST_FRAMES);
+    CHECK(app.state().view == now);
+    app.release(RIGHT, CENTRE + motion);
 
     // Zoomed onto a star, which stays where it is on screen, and back
     app.key("Backspace");
@@ -548,10 +570,43 @@ void test_pause(const fs::path& eight) {
     app.draw_frames(60);
     CHECK(app.state().paused && app.iteration() == iteration);
     CHECK(difference(paused, app.image()) <= 2);
+    // Measured, it stays paused too, and running, it stops wherever it is at the end
+    CHECK(app.measure(0.02).steps_per_s == 0.0 && app.iteration() == iteration);
     app.key("Space");
     app.draw_frames(2);
     CHECK(!app.state().paused && app.iteration() == iteration + 10);
     CHECK(difference(paused, app.image()) > 50);
+    const App::Speed speed = app.measure(0.05);
+    CHECK(speed.frames > 1 && speed.steps_per_s > 100.0 && speed.gpu_frame_ms > 0.0);
+    const uint64_t measured = app.iteration();
+    app.draw_frames(2);
+    CHECK(measured > iteration + 10 && app.iteration() == measured + 10);
+}
+
+// The scenario's card shows over it for a while of the frames' time, then fades out, unless a key or
+// a button is pressed
+void test_intro_card(const fs::path& eight) {
+    constexpr double FPS = 10.0;
+    using Seconds = std::chrono::duration<double>;
+    constexpr double SHOWN_S = Seconds(Constants::Ui::INTRO_CARD_TIME).count(),
+                     FADE_S = Seconds(Constants::Ui::INTRO_CARD_FADE_TIME).count();
+    // How much the card shows `time_s` after the start
+    const auto card = [&eight](double time_s) {
+        const auto image = [&](bool dismissed) {
+            App app(eight, {}, SIZE, FPS);
+            if (dismissed) {
+                app.key("Shift");
+            }
+            app.draw_frames(static_cast<uint32_t>(std::lround(time_s * FPS)) + 1);
+            return app.image();
+        };
+        return difference(image(false), image(true));
+    };
+    const int shown = card(0.5);
+    CHECK(shown > 50 && card(SHOWN_S) == shown);
+    const int fading = card(SHOWN_S + 0.5 * FADE_S);
+    CHECK(fading > 0 && fading < 0.8 * shown);
+    CHECK(card(SHOWN_S + FADE_S + 1.0 / FPS) == 0);
 }
 
 // The finder and the hub open, take the keys, and close
@@ -746,6 +801,7 @@ int main(int argc, const char* argv[]) {
     test_camera(scenarios.eight);
     test_flight(scenarios.eight);
     test_pause(scenarios.eight);
+    test_intro_card(scenarios.eight);
     test_windows(scenarios);
     test_resize(scenarios.eight);
     test_repeating(scenarios.solar, scenarios.eight);

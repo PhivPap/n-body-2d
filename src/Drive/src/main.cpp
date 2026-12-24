@@ -45,14 +45,16 @@ int main(int argc, const char* argv[]) {
     argparser.add_epilog(Drive::script_help());
     argparser.add_argument("config").help("the scenario's JSON configuration file");
     argparser.add_argument("script").help("the script's file, or - for the standard input");
-    argparser.add_argument("--size").metavar("WxH").help("the window's (default: the config's)");
-    argparser.add_argument("--fps").metavar("FPS").default_value(60.0).scan<'g', double>()
-            .help("frames a second of the frames' time");
-    argparser.add_argument("--out").metavar("DIR").default_value(std::string("."))
+    argparser.add_argument("--size").metavar("WxH").nargs(1)
+            .help("the window's (default: the config's)");
+    argparser.add_argument("--fps").metavar("FPS").default_value(60.0).nargs(1)
+            .scan<'g', double>().help("frames a second of the frames' time");
+    argparser.add_argument("--out").metavar("DIR").default_value(std::string(".")).nargs(1)
             .help("folder of the pictures");
-    argparser.add_argument("--realism").metavar("OPTIONS")
+    argparser.add_argument("--realism").metavar("OPTIONS").nargs(1)
             .help("realism options instead of the config's, as n-body takes them");
-    argparser.add_argument("--extra-force-interval").metavar("STEPS").scan<'u', uint32_t>()
+    argparser.add_argument("--extra-force-interval").metavar("STEPS").nargs(1)
+            .scan<'u', uint32_t>()
             .help("steps between the extra forces' evaluations, instead of the config's");
     argparser.add_argument("--verbose").flag().help("the app's messages, not only its warnings");
     std::FILE* reports = fdopen(dup(STDOUT_FILENO), "w");

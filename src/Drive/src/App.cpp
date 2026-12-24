@@ -234,8 +234,8 @@ App::Speed App::measure(double seconds_max, std::optional<double> fps_max) {
         }
     }
     const double elapsed_s = seconds(sw);
+    sim.set_target(0);  // it waits where it is now
     if (sim.get_state() == Simulation::State::RUNNING) {
-        sim.set_target(0);  // where it is
         go_to_target();
         target_iteration = sim.get_stats().iteration;
     }

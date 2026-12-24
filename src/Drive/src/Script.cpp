@@ -272,7 +272,9 @@ const Command COMMANDS[] = {
                     r.app.set_timestep(
                             number_in(a[0], Constants::Simulation::TIMESTEP_RANGE));
                 }},
-        {"key", "<chord>", "press and release a key: G, 7, F1, [, Up, Enter, Esc, Ctrl+Up",
+        {"key", "<chord>",
+                "press and release a key, by its letter, digit or name, in any letter case: G, 7, "
+                "F1, [, Up, Enter, Esc, Space, Tab, Backspace, Shift, Ctrl; or a chord: Ctrl+Up",
                 [](Runner& r, const Args& a) { r.app.key(a[0]); }},
         {"down", "<key>", "press a key, and hold it",
                 [](Runner& r, const Args& a) { r.app.key_down(a[0]); }},
@@ -332,7 +334,7 @@ const Command COMMANDS[] = {
                 "the view, exactly, the rest of it as it is: target=<x,y,z|id> (m, or where a "
                 "body is now), toward=<id>:<share> (the target, that share of the way to a body), "
                 "distance (m), yaw, pitch, roll, fov (degrees), projection=<Perspective|"
-                "Orthographic>",
+                "Orthographic>. For a body that moves: advance, camera, then frames 1 at no steps",
                 set_camera},
         {"exposure", "<ev>", "the exposure compensation, exactly",
                 [](Runner& r, const Args& a) {
@@ -415,9 +417,13 @@ void run_line(Runner& runner, const std::string& line) {
 
 
 std::string script_help() {
-    std::string help = "A script has a command a line, and comments after a #:\n";
+    std::string help = "A script has a command a line, and comments after a #, but where a command\n"
+                       "takes the rest of its line (type, select, record). The same script draws\n"
+                       "the same frames, but for the stats panel (F3), which shows how fast the\n"
+                       "simulation goes.\n\n";
     for (const Command& command : COMMANDS) {
-        help += fmt::format("  {} {}\n", command.name, command.arguments);
+        help += fmt::format("  {}{}{}\n", command.name, command.arguments.empty() ? "" : " ",
+                command.arguments);
         // Wrapped to 80 columns
         std::istringstream words{std::string(command.help)};
         std::string line = "     ";

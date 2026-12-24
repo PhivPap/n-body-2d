@@ -1848,17 +1848,18 @@ void Graphics::toggle_exposure_lock() {
 
 void Graphics::exposure_increase() {
     set_exposure(exposure_ev + Constants::Graphics::EXPOSURE_EV_STEP);
+    action_log.log(fmt::format("Exposure: {:+.1f} EV", exposure_ev));
 }
 
 void Graphics::exposure_decrease() {
     set_exposure(exposure_ev - Constants::Graphics::EXPOSURE_EV_STEP);
+    action_log.log(fmt::format("Exposure: {:+.1f} EV", exposure_ev));
 }
 
 void Graphics::set_exposure(double ev) {
     using Constants::Graphics::EXPOSURE_EV_RANGE;
     exposure_ev = std::clamp(ev, EXPOSURE_EV_RANGE.first, EXPOSURE_EV_RANGE.second);
     update_legend_panel();
-    action_log.log(fmt::format("Exposure: {:+.1f} EV", exposure_ev));
 }
 
 void Graphics::toggle_bloom() {
