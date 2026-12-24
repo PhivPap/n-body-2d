@@ -115,7 +115,8 @@ bool is_algorithm(std::string_view algorithm, Config::Simulation::SimType simtyp
 std::string algorithm_text(const Entry& entry);
 
 // The generator's scenarios in its order, ready if their config is in `folder` with its bodies,
-// then the folder's other configs, by name. The configs aren't validated: running them does that.
+// then the folder's other configs, by name, but not what runs write there (.bodies.json). The
+// configs aren't validated: running them does that.
 std::vector<Entry> build_catalogue(const fs::path& folder,
         std::span<const GeneratorEntry> generator);
 }  // namespace Hub

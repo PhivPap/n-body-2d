@@ -304,6 +304,9 @@ std::vector<Entry> build_catalogue(const fs::path& folder,
     std::vector<Entry> others;
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         const fs::path& path = it->path();
+        if (path.stem().extension() == ".bodies") {
+            continue;  // output.bodies.json: a run's bodies' data, next to its output.csv
+        }
         if (path.extension() == ".json" && it->is_regular_file(ec)
                 && !listed.contains(path.stem().string())) {
             Entry entry{.name = path.stem().string(), .config = path};

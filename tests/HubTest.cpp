@@ -46,6 +46,7 @@ void test_catalogue() {
     write(dir.path / "bad.json", "{\"IO\": ");
     write(dir.path / "abs.json", config((dir.path / "alpha.csv").string()));
     write(dir.path / "notes.txt", "not a config");
+    write(dir.path / "output.bodies.json", "{\"Mars\": {}}");  // a run's, next to its output.csv
     const std::vector<Hub::GeneratorEntry> generator = {{"alpha", "systems", "Two stars"},
             {"beta", "systems", "B"}, {"gamma", "disks", "C"}};
     const std::vector<Entry> entries = Hub::build_catalogue(dir.path, generator);
