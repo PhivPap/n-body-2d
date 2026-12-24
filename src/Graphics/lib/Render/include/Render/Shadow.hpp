@@ -27,7 +27,7 @@
 // disc seen through it. Its particles shadow and hide each other, as those of a slab of the
 // optical depth tau = -ln(1 - covered) do: each gives slab_share() of the light it would give
 // alone, by where it is in the ring and how obliquely it is seen (tabulated: MU_LEVELS).
-// Pure, in double precision; the shaders' arithmetic is in HdrRenderer.cpp.
+// Pure, in double precision; the shaders' arithmetic is in shaders/disc.frag.
 namespace Shadow {
 using Vec = Projection::Vec;
 using Constants::Graphics::RING_BINS;

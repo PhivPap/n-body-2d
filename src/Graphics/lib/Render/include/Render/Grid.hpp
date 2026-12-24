@@ -7,9 +7,9 @@
 #include "SFML/Graphics.hpp"
 
 
-// The reference grid's rules, which its shader follows. Positions along an axis of the plane are
-// in units, the spacing of the finest level any pixel takes (unit_m()), and level k is
-// GRID_SPACING_FACTOR^k units apart.
+// The reference grid's rules, which its shader (shaders/grid.frag) follows. Positions along an
+// axis of the plane are in units, the spacing of the finest level any pixel takes (unit_m()), and
+// level k is GRID_SPACING_FACTOR^k units apart.
 namespace GridMath {
 // The part of the plane that may show: a square around `centre`, `radius_m` to each side, and
 // the plane's scale there (px/m, of a surface facing the camera), which the levels count from

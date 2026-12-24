@@ -8,8 +8,9 @@
 #include "SFML/System/Vector3.hpp"
 
 
-// The renderer's tone curve, trails and auto exposure as its shaders compute them (see
-// HdrRenderer.cpp), on the CPU. Light is linear RGB; its luminance counts bodies per pixel.
+// The renderer's tone curve, trails and auto exposure as its shaders compute them (in shaders/:
+// tonemap.frag, trail.frag, segment.frag, reduce.frag, histogram_window.glsl and white.frag), on
+// the CPU. Light is linear RGB; its luminance counts bodies per pixel.
 namespace ToneMath {
 // The display level of luminance `intensity`: asinh(I / beta) / asinh(white / beta), which is 1
 // at the white point and goes on above it

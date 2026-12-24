@@ -22,7 +22,7 @@
 // its distance from the eye alone (HdrRenderer::Frame::exposure_gain). Its vertex holds the codes
 // of its squared distance ratio (d / d_t)^2 (depth_code(), floored at its radius) and of the size
 // factor's log2 (size_code(), see BodyVertex.hpp), which the renderer's shaders decode, with k a
-// uniform and the floor at CUE_MIN_DISTANCE_FRACTION theirs (HdrRenderer.cpp): the codes are
+// uniform and the floor at CUE_MIN_DISTANCE_FRACTION theirs (shaders/deposit.vert): the codes are
 // distances, which also tell what the bodies drawn at their real size hide (Disc.hpp; in
 // orthographic, depths behind a plane in front of them). The functions are inline for the bodies'
 // vectorized pass. The shaders' arithmetic is mirrored here for the tests.

@@ -2,134 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
-#include <string>
 
 #include "Constants/Constants.hpp"
-#include "fmt/format.h"
+#include "Render/Shader.hpp"
 
 
 namespace {
 // A pixel's finest level is one of the levels 0 to this
 constexpr int LEVEL_SPAN =
         Constants::Graphics::GRID_FINER_LEVELS + Constants::Graphics::GRID_COARSER_LEVELS;
-
-// The square of the plane z = 0 that may show, in its radii from its centre, through the camera:
-// camera coordinates, then clip coordinates whose w is the depth in perspective, so that the GPU
-// clips the square at the near plane and interpolates the positions in the plane
-// perspective-correctly
-constexpr std::string_view grid_vertex_shader = R"glsl(
-uniform bool perspective;
-uniform vec3 eye;          // from the square's centre, in its radii
-uniform vec3 right;
-uniform vec3 down;
-uniform vec3 forward;
-uniform float scale;       // perspective: the focal length (px); orthographic: px per radius
-uniform vec2 axis_px;      // where the view axis meets the window
-uniform vec2 target_size;  // pixels
-uniform float near_depth;  // perspective: in radii
-out vec2 plane;            // from the square's centre, in its radii
-
-void main() {
-    plane = gl_Vertex.xy;
-    vec3 offset = vec3(plane, 0.0) - eye;
-    vec3 camera = vec3(dot(offset, right), dot(offset, down), dot(offset, forward));
-    float w = perspective ? camera.z : 1.0;
-    vec2 window = axis_px * w + scale * camera.xy;  // the window position, times w
-    gl_Position = vec4(2.0 * window.x / target_size.x - w, w - 2.0 * window.y / target_size.y,
-            perspective ? camera.z - 2.0 * near_depth : 0.0, w);
-}
-)glsl";
-// A pixel's lines across x and across y, faded where the plane is seen edge-on. With DISCS, the
-// plane behind the nearest disc of a pixel is hidden by as much as the disc covers the pixel: its
-// depth there as the discs' are measured (Cue.hpp), in perspective its distance from the eye over
-// d_t, in orthographic its depth behind the discs' front plane over d_t, in front of which
-// nothing is hidden.
-constexpr std::string_view grid_fragment_shader = R"glsl(
-uniform vec2 centre;      // the square's centre from the grid's origin, in units
-uniform float radius;     // the square's radius in units
-uniform bool perspective;
-uniform vec3 eye;         // from the square's centre, in its radii
-uniform float view_sine;  // orthographic: the sine of the view's angle to the plane
-uniform vec4 color;
-#ifdef DISCS
-uniform sampler2D nearest;  // the nearest disc: its depth, coverage and index
-uniform vec3 forward;
-uniform vec2 depth_scale;   // the square's radius, and the discs' front plane's depth, over d_t
-#endif
-in vec2 plane;
-
-// GridMath::lines(). With u the level whose lines would be MIN_SPACING_PX apart here, level k's
-// are FACTOR^(k - u) times that apart, at a weight of (k - u) LOG2_FACTOR / LOG2_FULL_OVER_MIN:
-// a logarithm a pixel, not a level, and no divisions (an integrated GPU's grid took 0.87 ms at
-// 1600x900 with them). A line w px wide covers a pixel up to (w + 1) / 2 px from it.
-float lines(float p, float units_per_px) {
-    float u = log2(MIN_SPACING_PX * units_per_px) / LOG2_FACTOR;
-    float level = clamp(floor(u) + 1.0, 0.0, float(LEVEL_SPAN));
-    float per_unit = exp2(-level * LOG2_FACTOR);  // lines per unit
-    float spacing_px = MIN_SPACING_PX * exp2((level - u) * LOG2_FACTOR);
-    float lit = 0.0;
-    for (int k = 0; k < LEVELS; k++) {
-        float weight = clamp((level + float(k) - u) * LOG2_FACTOR / LOG2_FULL_OVER_MIN, 0.0, 1.0);
-        float reach = 1.0 + HALF_WIDENING_PX * clamp(2.0 * weight - 1.0, 0.0, 1.0);
-        float coverage =
-                clamp(reach - abs(fract(p * per_unit + 0.5) - 0.5) * spacing_px, 0.0, 1.0);
-        lit = max(lit, weight * coverage);
-        per_unit *= 1.0 / FACTOR;
-        spacing_px *= FACTOR;
-    }
-    return lit;
-}
-
-void main() {
-    // From the grid's origin, a multiple of the coarsest spacing drawn, so that every level's
-    // lines are at the multiples of its spacing
-    vec2 p = centre + plane * radius;
-    // Units per pixel across the lines of constant x, and across those of constant y
-    vec2 per_px = max(vec2(length(vec2(dFdx(p.x), dFdy(p.x))), length(vec2(dFdx(p.y), dFdy(p.y)))),
-            vec2(1e-30));
-    float sine = perspective ? abs(eye.z) / length(vec3(plane, 0.0) - eye) : view_sine;
-    float fade = smoothstep(EDGE_ON_MIN, EDGE_ON_FULL, sine);
-    if (fade == 0.0) {  // edge-on
-        discard;
-    }
-    float lit = max(lines(p.x, per_px.x), lines(p.y, per_px.y));
-    float alpha = color.a * lit * fade;
-#ifdef DISCS
-    vec4 front = texelFetch(nearest, ivec2(gl_FragCoord.xy), 0);
-    if (front.g > 0.0) {
-        vec3 offset = vec3(plane, 0.0) - eye;
-        float ratio = perspective ? length(offset) * depth_scale.x
-                                  : dot(offset, forward) * depth_scale.x - depth_scale.y;
-        if (ratio > 0.0 && 2.0 * log2(ratio) > front.r) {
-            alpha *= 1.0 - front.g;
-        }
-    }
-#endif
-    gl_FragColor = vec4(color.rgb, alpha);
-}
-)glsl";
-
-// A shader's source: GLSL 1.50 with the compatibility profile's built-ins, which SFML's drawing
-// feeds, the constants it shares with Constants.hpp, `defines`, then `body`
-std::string shader_source(std::string_view body, std::string_view defines = "") {
-    using namespace Constants::Graphics;
-    return fmt::format("#version 150 compatibility\n"
-                       "#define FACTOR {:.6f}\n"
-                       "#define LOG2_FACTOR {:.9f}\n"
-                       "#define MIN_SPACING_PX {:.6f}\n"
-                       "#define LOG2_FULL_OVER_MIN {:.9f}\n"
-                       "#define LEVELS {}\n"
-                       "#define LEVEL_SPAN {}\n"
-                       "#define HALF_WIDENING_PX {:.6f}\n"
-                       "#define EDGE_ON_MIN {:.6f}\n"
-                       "#define EDGE_ON_FULL {:.6f}\n",
-                   GRID_SPACING_FACTOR, std::log2(GRID_SPACING_FACTOR), GRID_MIN_SPACING_PX,
-                   std::log2(GRID_FULL_SPACING_PX / GRID_MIN_SPACING_PX), GRID_LEVELS,
-                   LEVEL_SPAN, (GRID_FULL_WIDTH_PX - 1.f) / 2.f, GRID_EDGE_ON_SINES.first,
-                   GRID_EDGE_ON_SINES.second)
-           + std::string(defines) + std::string(body);
-}
 
 // GLSL's smoothstep()
 float smoothstep(float edge0, float edge1, float x) {
@@ -241,13 +122,10 @@ float GridMath::edge_on_fade(float sine) {
 }
 
 
-Grid::Grid() : square(sf::PrimitiveType::TriangleStrip, 4) {
-    if (!shader.loadFromMemory(shader_source(grid_vertex_shader),
-                shader_source(grid_fragment_shader))
-            || !occluded_shader.loadFromMemory(shader_source(grid_vertex_shader),
-                    shader_source(grid_fragment_shader, "#define DISCS\n"))) {
-        throw std::runtime_error("Failed to load the grid's shaders");
-    }
+Grid::Grid()
+        : shader(load_shader({"grid.vert", "grid.frag"})),
+          occluded_shader(load_shader({"grid.vert", "grid.frag"}, {"DISCS"})),
+          square(sf::PrimitiveType::TriangleStrip, 4) {
     square[0].position = {-1.f, -1.f};
     square[1].position = {1.f, -1.f};
     square[2].position = {-1.f, 1.f};

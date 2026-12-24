@@ -6,13 +6,13 @@
 #include "SFML/Graphics/Vertex.hpp"
 
 
-// What a body's vertex holds besides its window position, for the renderer's deposit shader: its
-// render group in the colour's red channel, its highlight in bit 0 of the green one and its size
-// cue's code (Cue::size_code()) in bits 1-7, its depth code (Cue::depth_code()) in the blue (high
-// byte) and alpha (low byte) ones, its top bit flagging a body with a radius, and in its texture
-// coordinates its speed (x, in the Speed mode) or its velocity along the line
-// of sight (y, in Doppler), relative to the reference frame (m/s, see write_velocities()). A
-// default vertex (white) decodes as group 255.
+// What a body's vertex holds besides its window position, for the renderer's deposit shader
+// (shaders/deposit.vert): its render group in the colour's red channel, its highlight in bit 0 of
+// the green one and its size cue's code (Cue::size_code()) in bits 1-7, its depth code
+// (Cue::depth_code()) in the blue (high byte) and alpha (low byte) ones, its top bit flagging a
+// body with a radius, and in its texture coordinates its speed (x, in the Speed mode) or its
+// velocity along the line of sight (y, in Doppler), relative to the reference frame (m/s, see
+// write_velocities()). A default vertex (white) decodes as group 255.
 namespace BodyVertex {
 constexpr uint8_t HIGHLIGHT = 1;  // selected, with the selection shown: drawn in SELECT_COLOR
 // In the depth code, which leaves its top bit (a positive float's sign) free: a body with a radius,

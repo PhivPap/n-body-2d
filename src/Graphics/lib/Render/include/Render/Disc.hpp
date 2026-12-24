@@ -19,7 +19,7 @@
 // area), so that it looks as bright wherever it is on screen and however near (its area on screen
 // grows without bound as the eye nears its surface, its solid angle doesn't), and a small one on
 // the axis as its splat. With the eye inside a body, it isn't drawn at all. Pure, in double
-// precision; the shaders' arithmetic is in HdrRenderer.cpp.
+// precision; the shaders' arithmetic is in shaders/disc.frag.
 namespace Disc {
 using Vec = Projection::Vec;
 
