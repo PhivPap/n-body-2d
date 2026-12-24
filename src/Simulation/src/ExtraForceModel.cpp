@@ -128,14 +128,20 @@ std::vector<double> spin_moments(const std::vector<Source>& sources,
     return moments;
 }
 
+// The loops over the bodies below, add_relativity(), add_zonal(), add_tesseral() and add_tides(),
+// are each compiled apart from the rest of the program (noipa), with all they call inlined
+// (flatten). Under -ffast-math, which of a sum's products are fused, and so its last bits, depends
+// on what else is in the function that a loop is inlined into: link time optimization decided that
+// anew with every change anywhere, and differently in the app and in its tests.
+
 // Adds the 1PN pull of a relativistic source on the strictly lighter bodies first..last - 1 to
 // their accelerations, and returns their pull on it. The source is a copy, which the stores to the
 // accelerations can't alias: its fields stay in registers, and the loop vectorizes. EXTRA_LAG:
 // whether the extra forces' kicks lag further than `lag`, by `extra_lag`, which takes a second
 // evaluation of the term.
 template <bool EXTRA_LAG>
-Vec add_relativity(const Source source, const Bodies& bodies, uint64_t first, uint64_t last,
-        double lag, double extra_lag, sf::Vector3<double>* acc) {
+[[gnu::noipa, gnu::flatten]] Vec add_relativity(const Source source, const Bodies& bodies,
+        uint64_t first, uint64_t last, double lag, double extra_lag, sf::Vector3<double>* acc) {
     const sf::Vector3<double>* const pos = bodies.pos_data();
     const sf::Vector3<double>* const vel = bodies.vel_data();
     const double* const mass = bodies.mass_data();
@@ -187,16 +193,16 @@ template <bool TORQUE, typename Field>
 // Adds the pull of an oblate source's harmonics up to J_DEGREE on the bodies first..last - 1 to
 // their accelerations, and returns their reaction on it (see pull_back())
 template <uint32_t DEGREE, bool TORQUE>
-Reaction add_zonal(const Source source, const Bodies& bodies, uint64_t first, uint64_t last,
-        sf::Vector3<double>* acc) {
+[[gnu::noipa, gnu::flatten]] Reaction add_zonal(const Source source, const Bodies& bodies,
+        uint64_t first, uint64_t last, sf::Vector3<double>* acc) {
     return pull_back<TORQUE>(source, bodies, first, last, acc,
             [&source](uint64_t, const Vec& r) { return ExtraForces::zonal<DEGREE>(r, source); });
 }
 
 // Adds the pull of a source's tesseral harmonics up to degree DEGREE, as add_zonal()
 template <uint32_t DEGREE, bool TORQUE>
-Reaction add_tesseral(const Source source, const Tesseral harmonics, const Bodies& bodies,
-        uint64_t first, uint64_t last, sf::Vector3<double>* acc) {
+[[gnu::noipa, gnu::flatten]] Reaction add_tesseral(const Source source, const Tesseral harmonics,
+        const Bodies& bodies, uint64_t first, uint64_t last, sf::Vector3<double>* acc) {
     return pull_back<TORQUE>(source, bodies, first, last, acc,
             [&source, &harmonics](uint64_t, const Vec& r) {
                 return ExtraForces::tesseral<DEGREE>(r, source, harmonics);
@@ -206,8 +212,8 @@ Reaction add_tesseral(const Source source, const Tesseral harmonics, const Bodie
 // Adds the pull of the tides that the bodies first..last - 1 raise on a tidal source, as
 // add_zonal(), from their velocities, which lag the positions by `lag`
 template <bool TORQUE>
-Reaction add_tides(const Source source, const Bodies& bodies, uint64_t first, uint64_t last,
-        double lag, sf::Vector3<double>* acc) {
+[[gnu::noipa, gnu::flatten]] Reaction add_tides(const Source source, const Bodies& bodies,
+        uint64_t first, uint64_t last, double lag, sf::Vector3<double>* acc) {
     const sf::Vector3<double>* const vel = bodies.vel_data();
     const double* const mass = bodies.mass_data();
     const Vec moving = to_vec(vel[source.index]);
