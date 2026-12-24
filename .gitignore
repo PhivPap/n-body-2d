@@ -34,6 +34,7 @@
 # Directories
 tmp
 build
+build-*
 .vscode
 
 # Generated scenarios (regenerate with scripts/scenario-generator.py), except the Solar System

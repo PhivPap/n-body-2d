@@ -1,6 +1,7 @@
 project(tests)
 
-# Every test executable returns non-zero if one of its checks failed
+# Every test executable returns non-zero if one of its checks failed. `ctest -L <label>` runs some:
+# unit (a second in all), physics (test-simulation), gpu, scenarios (the generator's).
 add_executable(test-config ${CMAKE_CURRENT_LIST_DIR}/ConfigTest.cpp)
 target_link_libraries(test-config PRIVATE lib-config lib-body lib-logger
         nlohmann_json::nlohmann_json)
@@ -60,128 +61,77 @@ target_link_libraries(test-named-bodies PRIVATE lib-graphics-named-bodies
         lib-logger)
 add_test(NAME named-bodies COMMAND test-named-bodies)
 
+set_tests_properties(config input-output kepler camera render renderer-gl ui hub controller
+        named-bodies PROPERTIES LABELS unit)
+
 # test-simulation <test> <algorithm> [interval [order]] runs one physics test on one algorithm,
 # linked like the simulator (see the top-level CMakeLists.txt), with the extra forces every
 # `interval` steps and the integrator of `order` 2 (the leapfrog) or 4
 add_executable(test-simulation ${CMAKE_CURRENT_LIST_DIR}/SimulationTest.cpp)
 target_link_libraries(test-simulation PRIVATE lib-simulation lib-logger)
 target_link_options(test-simulation PRIVATE $<$<CXX_COMPILER_ID:GNU>:-mdaz-ftz>)
-add_test(NAME orbit-all-pairs COMMAND test-simulation orbit "All Pairs")
-add_test(NAME orbit-barnes-hut COMMAND test-simulation orbit Barnes-Hut)
-add_test(NAME agreement-barnes-hut COMMAND test-simulation agreement Barnes-Hut)
-add_test(NAME pause-all-pairs COMMAND test-simulation pause "All Pairs")
-add_test(NAME pause-barnes-hut COMMAND test-simulation pause Barnes-Hut)
-add_test(NAME degenerate-all-pairs COMMAND test-simulation degenerate "All Pairs")
-add_test(NAME degenerate-barnes-hut COMMAND test-simulation degenerate Barnes-Hut)
-add_test(NAME planar-all-pairs COMMAND test-simulation planar "All Pairs")
-add_test(NAME planar-barnes-hut COMMAND test-simulation planar Barnes-Hut)
-add_test(NAME accuracy-all-pairs COMMAND test-simulation accuracy "All Pairs")
-add_test(NAME accuracy-barnes-hut COMMAND test-simulation accuracy Barnes-Hut)
-add_test(NAME moons-all-pairs COMMAND test-simulation moons "All Pairs")
-add_test(NAME moons-barnes-hut COMMAND test-simulation moons Barnes-Hut)
-add_test(NAME particles-all-pairs COMMAND test-simulation particles "All Pairs")
-add_test(NAME particles-barnes-hut COMMAND test-simulation particles Barnes-Hut)
-add_test(NAME relativity-all-pairs COMMAND test-simulation relativity "All Pairs")
-add_test(NAME relativity-barnes-hut COMMAND test-simulation relativity Barnes-Hut)
-add_test(NAME oblateness-all-pairs COMMAND test-simulation oblateness "All Pairs")
-add_test(NAME oblateness-barnes-hut COMMAND test-simulation oblateness Barnes-Hut)
-add_test(NAME reactions-all-pairs COMMAND test-simulation reactions "All Pairs")
-add_test(NAME reactions-barnes-hut COMMAND test-simulation reactions Barnes-Hut)
-add_test(NAME realism-all-pairs COMMAND test-simulation realism "All Pairs")
-add_test(NAME realism-barnes-hut COMMAND test-simulation realism Barnes-Hut)
-add_test(NAME cadence-all-pairs COMMAND test-simulation cadence "All Pairs")
-add_test(NAME cadence-barnes-hut COMMAND test-simulation cadence Barnes-Hut)
-add_test(NAME pause-every-16-all-pairs COMMAND test-simulation pause "All Pairs" 16)
-add_test(NAME pause-every-16-barnes-hut COMMAND test-simulation pause Barnes-Hut 16)
-add_test(NAME relativity-every-16-all-pairs COMMAND test-simulation relativity "All Pairs" 16)
-add_test(NAME relativity-every-16-barnes-hut COMMAND test-simulation relativity Barnes-Hut 16)
-add_test(NAME oblateness-every-16-all-pairs COMMAND test-simulation oblateness "All Pairs" 16)
-add_test(NAME oblateness-every-16-barnes-hut COMMAND test-simulation oblateness Barnes-Hut 16)
-add_test(NAME integrator-all-pairs COMMAND test-simulation integrator "All Pairs")
-add_test(NAME integrator-barnes-hut COMMAND test-simulation integrator Barnes-Hut)
-add_test(NAME pause-fourth-order-all-pairs COMMAND test-simulation pause "All Pairs" 1 4)
-add_test(NAME pause-fourth-order-barnes-hut COMMAND test-simulation pause Barnes-Hut 1 4)
-add_test(NAME pause-every-16-fourth-order-all-pairs COMMAND test-simulation pause "All Pairs" 16 4)
-add_test(NAME pause-every-16-fourth-order-barnes-hut
-        COMMAND test-simulation pause Barnes-Hut 16 4)
-add_test(NAME cadence-fourth-order-all-pairs COMMAND test-simulation cadence "All Pairs" 1 4)
-add_test(NAME cadence-fourth-order-barnes-hut COMMAND test-simulation cadence Barnes-Hut 1 4)
-add_test(NAME relativity-fourth-order-all-pairs
-        COMMAND test-simulation relativity "All Pairs" 1 4)
-add_test(NAME relativity-fourth-order-barnes-hut COMMAND test-simulation relativity Barnes-Hut 1 4)
-add_test(NAME oblateness-fourth-order-all-pairs
-        COMMAND test-simulation oblateness "All Pairs" 1 4)
-add_test(NAME oblateness-fourth-order-barnes-hut COMMAND test-simulation oblateness Barnes-Hut 1 4)
-# Tiny extra kicks act in full (the GPU's single precision pulls blur the test)
-add_test(NAME tiny-kicks-all-pairs COMMAND test-simulation tiny-kicks "All Pairs")
-add_test(NAME tiny-kicks-barnes-hut COMMAND test-simulation tiny-kicks Barnes-Hut)
-add_test(NAME tiny-kicks-fourth-order-all-pairs
-        COMMAND test-simulation tiny-kicks "All Pairs" 1 4)
-add_test(NAME tiny-kicks-fourth-order-barnes-hut
-        COMMAND test-simulation tiny-kicks Barnes-Hut 1 4)
-# Tesseral harmonics, tides and precessing poles are the CPU algorithms' alone
-foreach(test tesseral tides precessing-poles)
-    add_test(NAME ${test}-all-pairs COMMAND test-simulation ${test} "All Pairs")
-    add_test(NAME ${test}-barnes-hut COMMAND test-simulation ${test} Barnes-Hut)
-endforeach()
-add_test(NAME tesseral-every-16-all-pairs COMMAND test-simulation tesseral "All Pairs" 16)
-add_test(NAME tides-fourth-order-all-pairs COMMAND test-simulation tides "All Pairs" 1 4)
-add_test(NAME precessing-poles-every-16-all-pairs
-        COMMAND test-simulation precessing-poles "All Pairs" 16)
-add_test(NAME precessing-poles-every-16-fourth-order-barnes-hut
-        COMMAND test-simulation precessing-poles Barnes-Hut 16 4)
-# Relativity between all pairs is All Pairs' alone
-add_test(NAME all-pairs-relativity-all-pairs
-        COMMAND test-simulation all-pairs-relativity "All Pairs")
-add_test(NAME all-pairs-relativity-every-16-all-pairs
-        COMMAND test-simulation all-pairs-relativity "All Pairs" 16)
-add_test(NAME stats-all-pairs COMMAND test-simulation stats "All Pairs")
-add_test(NAME stats-barnes-hut COMMAND test-simulation stats Barnes-Hut)
-add_test(NAME live-all-pairs COMMAND test-simulation live "All Pairs")
-add_test(NAME live-barnes-hut COMMAND test-simulation live Barnes-Hut)
-if(NBODY_CUDA)
-    add_test(NAME orbit-barnes-hut-gpu COMMAND test-simulation orbit "Barnes-Hut GPU")
-    add_test(NAME agreement-barnes-hut-gpu COMMAND test-simulation agreement "Barnes-Hut GPU")
-    add_test(NAME pause-barnes-hut-gpu COMMAND test-simulation pause "Barnes-Hut GPU")
-    add_test(NAME degenerate-barnes-hut-gpu COMMAND test-simulation degenerate "Barnes-Hut GPU")
-    add_test(NAME planar-barnes-hut-gpu COMMAND test-simulation planar "Barnes-Hut GPU")
-    add_test(NAME accuracy-barnes-hut-gpu COMMAND test-simulation accuracy "Barnes-Hut GPU")
-    add_test(NAME moons-barnes-hut-gpu COMMAND test-simulation moons "Barnes-Hut GPU")
-    add_test(NAME particles-barnes-hut-gpu COMMAND test-simulation particles "Barnes-Hut GPU")
-    add_test(NAME relativity-barnes-hut-gpu COMMAND test-simulation relativity "Barnes-Hut GPU")
-    add_test(NAME oblateness-barnes-hut-gpu COMMAND test-simulation oblateness "Barnes-Hut GPU")
-    add_test(NAME reactions-barnes-hut-gpu COMMAND test-simulation reactions "Barnes-Hut GPU")
-    add_test(NAME realism-barnes-hut-gpu COMMAND test-simulation realism "Barnes-Hut GPU")
-    add_test(NAME cadence-barnes-hut-gpu COMMAND test-simulation cadence "Barnes-Hut GPU")
-    add_test(NAME pause-every-16-barnes-hut-gpu
-            COMMAND test-simulation pause "Barnes-Hut GPU" 16)
-    add_test(NAME relativity-every-16-barnes-hut-gpu
-            COMMAND test-simulation relativity "Barnes-Hut GPU" 16)
-    add_test(NAME oblateness-every-16-barnes-hut-gpu
-            COMMAND test-simulation oblateness "Barnes-Hut GPU" 16)
-    add_test(NAME integrator-barnes-hut-gpu COMMAND test-simulation integrator "Barnes-Hut GPU")
-    add_test(NAME pause-fourth-order-barnes-hut-gpu
-            COMMAND test-simulation pause "Barnes-Hut GPU" 1 4)
-    add_test(NAME pause-every-16-fourth-order-barnes-hut-gpu
-            COMMAND test-simulation pause "Barnes-Hut GPU" 16 4)
-    add_test(NAME cadence-fourth-order-barnes-hut-gpu
-            COMMAND test-simulation cadence "Barnes-Hut GPU" 1 4)
-    add_test(NAME stats-barnes-hut-gpu COMMAND test-simulation stats "Barnes-Hut GPU")
-    add_test(NAME live-barnes-hut-gpu COMMAND test-simulation live "Barnes-Hut GPU")
-    add_test(NAME tiny-kicks-barnes-hut-gpu COMMAND test-simulation tiny-kicks "Barnes-Hut GPU")
-    add_test(NAME direct-barnes-hut-gpu COMMAND test-simulation direct "Barnes-Hut GPU")
-    add_test(NAME direct-every-16-barnes-hut-gpu
-            COMMAND test-simulation direct "Barnes-Hut GPU" 16)
-    # Which refuse tesseral harmonics, tides and precessing poles
-    foreach(test tesseral tides precessing-poles)
-        add_test(NAME ${test}-barnes-hut-gpu COMMAND test-simulation ${test} "Barnes-Hut GPU")
+
+# physics_tests(<algorithms> [EVERY <interval>] [ORDER 4] TESTS <test>...) registers each test on
+# each of the algorithms, of a list below: `pause-every-16-fourth-order-barnes-hut-gpu`. Those on
+# the GPU are left out of a build without CUDA, and take turns on it: launch-bound tests that share
+# it by time slices take longer together (40 s against 23 s with -j8).
+set(all "All Pairs" "Barnes-Hut" "Barnes-Hut GPU")
+set(cpu "All Pairs" "Barnes-Hut")
+set(trees "Barnes-Hut" "Barnes-Hut GPU")
+set(all_pairs "All Pairs")
+set(cpu_tree "Barnes-Hut")
+set(gpu "Barnes-Hut GPU")
+function(physics_tests algorithms)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "EVERY;ORDER" "TESTS")
+    foreach(test ${arg_TESTS})
+        foreach(algorithm ${${algorithms}})
+            string(TOLOWER ${algorithm} slug)
+            string(REPLACE " " "-" slug ${slug})
+            set(name ${test})
+            set(command test-simulation ${test} ${algorithm})
+            if(arg_EVERY)
+                string(APPEND name -every-${arg_EVERY})
+                list(APPEND command ${arg_EVERY})
+            endif()
+            if(arg_ORDER)
+                string(APPEND name -fourth-order)
+                if(NOT arg_EVERY)
+                    list(APPEND command 1)
+                endif()
+                list(APPEND command ${arg_ORDER})
+            endif()
+            if(algorithm STREQUAL "Barnes-Hut GPU")
+                if(NBODY_CUDA)
+                    add_test(NAME ${name}-${slug} COMMAND ${command})
+                    set_tests_properties(${name}-${slug} PROPERTIES RESOURCE_LOCK gpu
+                            LABELS "physics;gpu")
+                endif()
+            else()
+                add_test(NAME ${name}-${slug} COMMAND ${command})
+                set_tests_properties(${name}-${slug} PROPERTIES LABELS physics)
+            endif()
+        endforeach()
     endforeach()
-    # Launch-bound tests that share the GPU by time slices take longer together than in turn (40 s
-    # against 23 s with -j8)
-    get_property(tests DIRECTORY PROPERTY TESTS)
-    list(FILTER tests INCLUDE REGEX "-barnes-hut-gpu$")
-    set_tests_properties(${tests} PROPERTIES RESOURCE_LOCK gpu)
-endif()
+endfunction()
+
+physics_tests(all TESTS orbit pause degenerate planar accuracy moons particles relativity
+        oblateness reactions realism cadence integrator stats live tiny-kicks)
+physics_tests(trees TESTS agreement)
+physics_tests(all EVERY 16 TESTS pause relativity oblateness)
+physics_tests(all ORDER 4 TESTS pause cadence)
+physics_tests(all EVERY 16 ORDER 4 TESTS pause)
+# The GPU's single precision pulls blur tiny kicks at the fourth order
+physics_tests(cpu ORDER 4 TESTS relativity oblateness tiny-kicks)
+# Tesseral harmonics, tides and precessing poles are the CPU algorithms' alone: the GPU's refuse
+physics_tests(all TESTS tesseral tides precessing-poles)
+physics_tests(all_pairs EVERY 16 TESTS tesseral precessing-poles)
+physics_tests(all_pairs ORDER 4 TESTS tides)
+physics_tests(cpu_tree EVERY 16 ORDER 4 TESTS precessing-poles)
+# Relativity between all pairs is All Pairs' alone, and direct summation the GPU's
+physics_tests(all_pairs TESTS all-pairs-relativity)
+physics_tests(all_pairs EVERY 16 TESTS all-pairs-relativity)
+physics_tests(gpu TESTS direct)
+physics_tests(gpu EVERY 16 TESTS direct)
 
 # bench speed|accuracy <csv> <algorithm> ...: steps per second and force errors, for measuring
 # (not a test), linked like the simulator
@@ -209,9 +159,11 @@ if(Python3_Interpreter_FOUND AND NOT python_modules_missing)
     # The scenario hub lists the generator's scenarios with --list --json
     add_test(NAME scenario-list COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_SOURCE_DIR}/scripts/scenario-generator.py --list --json)
+    set_tests_properties(scenarios scenario-list PROPERTIES LABELS scenarios)
     # Kepler-16 runs on the GPU at full scale (1.5k bodies), but on All Pairs at --scale 0.1
     if(NBODY_CUDA)
         add_test(NAME scenarios-gpu COMMAND ${generator} kepler-16)
+        set_tests_properties(scenarios-gpu PROPERTIES LABELS "scenarios;gpu")
     endif()
 else()
     message(STATUS "Python 3 with numpy and scipy not found: the scenario tests are left out")

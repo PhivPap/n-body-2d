@@ -1,0 +1,59 @@
+{
+    "version": 6,
+    "cmakeMinimumRequired": {"major": 3, "minor": 25, "patch": 0},
+    "configurePresets": [
+        {
+            "name": "release",
+            "displayName": "Release, in build/ as the README builds it",
+            "binaryDir": "${sourceDir}/build"
+        },
+        {
+            "name": "no-cuda",
+            "displayName": "Release without the GPU algorithm",
+            "binaryDir": "${sourceDir}/build-${presetName}",
+            "cacheVariables": {"NBODY_CUDA": "OFF"}
+        },
+        {
+            "name": "debug",
+            "displayName": "Debug, with assertions",
+            "binaryDir": "${sourceDir}/build-${presetName}",
+            "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}
+        },
+        {
+            "name": "asan",
+            "displayName": "Debug with AddressSanitizer and UBSan, without CUDA",
+            "inherits": "debug",
+            "cacheVariables": {"NBODY_CUDA": "OFF", "NBODY_SANITIZE": "address,undefined"}
+        },
+        {
+            "name": "tsan",
+            "displayName": "Debug with ThreadSanitizer, without CUDA",
+            "inherits": "debug",
+            "cacheVariables": {"NBODY_CUDA": "OFF", "NBODY_SANITIZE": "thread"}
+        }
+    ],
+    "buildPresets": [
+        {"name": "release", "configurePreset": "release", "jobs": 8},
+        {"name": "no-cuda", "configurePreset": "no-cuda", "jobs": 8},
+        {"name": "debug", "configurePreset": "debug", "jobs": 8},
+        {"name": "asan", "configurePreset": "asan", "jobs": 8},
+        {"name": "tsan", "configurePreset": "tsan", "jobs": 8}
+    ],
+    "testPresets": [
+        {
+            "name": "release",
+            "configurePreset": "release",
+            "output": {"outputOnFailure": true},
+            "execution": {"jobs": 8}
+        },
+        {"name": "no-cuda", "configurePreset": "no-cuda", "inherits": "release"},
+        {"name": "debug", "configurePreset": "debug", "inherits": "release"},
+        {
+            "name": "asan",
+            "configurePreset": "asan",
+            "inherits": "release",
+            "environment": {"LSAN_OPTIONS": "suppressions=${sourceDir}/tests/lsan.supp"}
+        },
+        {"name": "tsan", "configurePreset": "tsan", "inherits": "release"}
+    ]
+}

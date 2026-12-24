@@ -1,0 +1,7 @@
+# LeakSanitizer: what the OpenGL and window system drivers keep until the process ends
+leak:libnvidia-
+leak:libGLX
+leak:libgallium
+leak:libxcb
+leak:libX11
+leak:libdbus

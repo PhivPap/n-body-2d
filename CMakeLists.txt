@@ -42,8 +42,14 @@ endif()
 # Project folders
 set(SRC_DIR "${CMAKE_SOURCE_DIR}/src")
 set(LIB_DIR "${SRC_DIR}/common_lib")
-set(THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/third_party")
+# A git worktree has empty submodules: it can build with those of the main checkout
+set(NBODY_THIRD_PARTY_DIR "${CMAKE_SOURCE_DIR}/third_party" CACHE PATH
+        "Where the third-party submodules are")
+set(THIRD_PARTY_DIR "${NBODY_THIRD_PARTY_DIR}")
 set(ASSETS_DIR "${CMAKE_SOURCE_DIR}/assets")
+
+# For clangd and clang-tidy
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Disable unused SFML modules 
 set(SFML_BUILD_AUDIO OFF CACHE BOOL "Disable SFML audio module" FORCE)
@@ -59,14 +65,15 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-march=native>")
 # keeps the simulation's force loops from vectorizing
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-math-errno>")
 
-# Add third-party directories
-add_subdirectory(${THIRD_PARTY_DIR}/csv-parser)
+# Add third-party directories (their binary directories are given, as they may be outside the tree)
+set(THIRD_PARTY_BINARY_DIR "${CMAKE_BINARY_DIR}/third_party")
+add_subdirectory(${THIRD_PARTY_DIR}/csv-parser ${THIRD_PARTY_BINARY_DIR}/csv-parser)
 # csv-parser builds itself with --coverage in Debug builds, so its users must link the runtime
 target_link_options(csv INTERFACE $<$<CONFIG:Debug>:--coverage>)
-add_subdirectory(${THIRD_PARTY_DIR}/fmt)
-add_subdirectory(${THIRD_PARTY_DIR}/json)
-add_subdirectory(${THIRD_PARTY_DIR}/SFML)
-add_subdirectory(${THIRD_PARTY_DIR}/argparse)
+add_subdirectory(${THIRD_PARTY_DIR}/fmt ${THIRD_PARTY_BINARY_DIR}/fmt)
+add_subdirectory(${THIRD_PARTY_DIR}/json ${THIRD_PARTY_BINARY_DIR}/json)
+add_subdirectory(${THIRD_PARTY_DIR}/SFML ${THIRD_PARTY_BINARY_DIR}/SFML)
+add_subdirectory(${THIRD_PARTY_DIR}/argparse ${THIRD_PARTY_BINARY_DIR}/argparse)
 
 # Dear ImGui and its SFML backend, which have no CMake build to add as a subdirectory here
 add_library(imgui
@@ -86,6 +93,14 @@ target_link_libraries(imgui PUBLIC sfml-graphics)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>")
 if(NBODY_CUDA)
     add_compile_definitions(NBODY_CUDA)
+endif()
+
+# Sanitizers, e.g. address,undefined or thread, for this project's code alone: GCC takes half an hour
+# over SFML with -fsanitize=undefined
+set(NBODY_SANITIZE "" CACHE STRING "Sanitizers for the project's code, as -fsanitize= takes them")
+if(NBODY_SANITIZE)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fsanitize=${NBODY_SANITIZE};-fno-omit-frame-pointer>")
+    add_link_options(-fsanitize=${NBODY_SANITIZE})
 endif()
 
 # Add lib directories
