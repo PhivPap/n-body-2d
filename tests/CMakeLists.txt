@@ -92,8 +92,18 @@ target_link_libraries(test-named-bodies PRIVATE lib-graphics-named-bodies
         lib-logger)
 add_test(NAME named-bodies COMMAND test-named-bodies)
 
+# test-app <solar-system.json>: the whole app offscreen, by its keys, its mouse and scripts as
+# n-body-drive runs them, on the committed Solar System and a small scenario of its own. Skipped
+# (77) as renderer-gl is.
+add_executable(test-app ${CMAKE_CURRENT_LIST_DIR}/AppTest.cpp)
+target_link_options(test-app PRIVATE $<$<CXX_COMPILER_ID:GNU>:-mdaz-ftz>)
+target_link_libraries(test-app PRIVATE lib-drive lib-graphics-render lib-constants lib-logger)
+copy_assets(test-app)
+add_test(NAME app COMMAND test-app ${CMAKE_SOURCE_DIR}/scenarios/solar-system.json)
+set_tests_properties(app PROPERTIES SKIP_RETURN_CODE 77)
+
 set_tests_properties(config input-output kepler camera render renderer-gl ui hub controller
-        named-bodies PROPERTIES LABELS unit)
+        named-bodies app PROPERTIES LABELS unit)
 
 # test-cadence: when the extra forces kick and by how much, without a simulation
 add_executable(test-cadence ${CMAKE_CURRENT_LIST_DIR}/CadenceTest.cpp)
