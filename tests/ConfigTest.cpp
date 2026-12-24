@@ -30,8 +30,8 @@ using Projection = Config::Graphics::Camera::Projection;
 namespace {
 json committed;  // scenarios/solar-system.json, which has every key
 
-// The committed config with values that the tests look for: a universe of its own, data/universe.csv
-// next to it, and bodies, groups and realism options that show each kind of data
+// The committed config, changed to what the tests look for: a universe of its own, which is
+// data/universe.csv next to it, and bodies, groups and realism options that show all kinds of data
 json valid_config() {
     json j = committed;
     j["IO"].update({{"universe_infile", "data/universe.csv"}, {"universe_outfile", "output.csv"},
@@ -875,20 +875,27 @@ int main(int argc, const char* argv[]) {
     std::ofstream(dir.path / "data" / "universe.csv") << "id,mass,x,y,vel_x,vel_y\n"
                                                       << "sun,2e30,0,0,0,0\n";
 
-    test_valid(dir.path);
-    test_every_key(dir.path);
-    test_switches(dir.path);
-    test_all_errors(dir.path);
-    test_body_data(dir.path);
-    test_paths(dir.path);
-    test_algorithm_case(dir.path);
-    test_realism(dir.path);
-    test_realism_overrides(dir.path);
-    test_color_mode_case(dir.path);
-    test_trails_frame_case(dir.path);
-    test_projection_case(dir.path);
-    test_ranges(dir.path);
-    test_invalid(dir.path);
-    test_invalid_bodies(dir.path);
+    try {
+        test_valid(dir.path);
+        test_every_key(dir.path);
+        test_switches(dir.path);
+        test_all_errors(dir.path);
+        test_body_data(dir.path);
+        test_paths(dir.path);
+        test_algorithm_case(dir.path);
+        test_realism(dir.path);
+        test_realism_overrides(dir.path);
+        test_color_mode_case(dir.path);
+        test_trails_frame_case(dir.path);
+        test_projection_case(dir.path);
+        test_ranges(dir.path);
+        test_invalid(dir.path);
+        test_invalid_bodies(dir.path);
+    }
+    catch (const std::exception& e) {
+        // A config that should load didn't: the committed one may lack a new key
+        fmt::println("Error: {}", e.what());
+        return 1;
+    }
     return Check::result();
 }
