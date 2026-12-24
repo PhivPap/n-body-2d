@@ -10,8 +10,9 @@
 #include "SFML/System/Vector2.hpp"
 
 
-// What the view shows and how (Graphics::state()), as the tests check it and n-body-drive writes it:
-// as of the last frame, but for what the input has changed since. Bodies are given by their ids.
+// What the view shows and how (Graphics::state()), as the tests check it and n-body-drive writes
+// it: as of the last frame, but for what the input has changed since. Bodies are given by their
+// ids.
 struct ViewState {
     // A body with a radius
     struct SizedBody {

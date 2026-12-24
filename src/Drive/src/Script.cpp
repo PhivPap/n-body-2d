@@ -368,8 +368,8 @@ const Command COMMANDS[] = {
                 }, true},
         {"measure", "<seconds> [<fps>]",
                 "let the simulation run and draw frames as fast as they come, or at most fps a "
-                "second, in real time; a JSON line: FPS, steps/s and ms a frame of its parts on the "
-                "CPU and of all of it on the GPU",
+                "second, in real time; a JSON line: FPS, steps/s and ms a frame of its parts on "
+                "the CPU and of all of it on the GPU",
                 measure}};
 
 // How many arguments a command takes, at least and at most, from its help
@@ -417,10 +417,10 @@ void run_line(Runner& runner, const std::string& line) {
 
 
 std::string script_help() {
-    std::string help = "A script has a command a line, and comments after a #, but where a command\n"
-                       "takes the rest of its line (type, select, record). The same script draws\n"
-                       "the same frames, but for the stats panel (F3), which shows how fast the\n"
-                       "simulation goes.\n\n";
+    std::string help =
+            "A script has a command a line, and comments after a #, but where a command takes the\n"
+            "rest of its line (type, select, record). The same script draws the same frames, but\n"
+            "for the stats panel (F3), which shows how fast the simulation goes.\n\n";
     for (const Command& command : COMMANDS) {
         help += fmt::format("  {}{}{}\n", command.name, command.arguments.empty() ? "" : " ",
                 command.arguments);

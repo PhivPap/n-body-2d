@@ -53,10 +53,11 @@ public:
     sf::Image image() const;         // the last frame
     ViewState state();
 
-    // The simulation and the frames, at `fps_max` at most, run freely for a while, as in the window,
-    // the frames' time being real. Per frame, the CPU's time for the parts of Graphics::Times (the
-    // rest of its frame in `rest_ms`), for the panels, the hub and Dear ImGui (`ui_ms`), and for all
-    // of it; and the GPU's for all of it, which other work on the GPU, the simulation's, lengthens.
+    // The simulation and the frames, at `fps_max` at most, run freely for a while, as in the
+    // window, the frames' time being real. Per frame, the CPU's time for the parts of
+    // Graphics::Times (the rest of its frame in `rest_ms`), for the panels, the hub and Dear ImGui
+    // (`ui_ms`), and for all of it; and the GPU's for all of it, which other work on the GPU, the
+    // simulation's, lengthens.
     struct Speed {
         uint64_t frames;
         double seconds, fps, steps_per_s;

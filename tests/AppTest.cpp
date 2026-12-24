@@ -154,8 +154,8 @@ void test_actions(const fs::path& config, const std::string& selected) {
             {Action::SELECTION_ORBIT, &ViewState::selection_orbit},
             {Action::NAMED_ORBITS, &ViewState::named_orbits}, {Action::LABELS, &ViewState::labels},
             {Action::MASS_SIZES, &ViewState::mass_sizes},
-            {Action::EXPOSURE_LOCK, &ViewState::exposure_locked}, {Action::BLOOM, &ViewState::bloom},
-            {Action::LIGHT, &ViewState::sunlit},
+            {Action::EXPOSURE_LOCK, &ViewState::exposure_locked},
+            {Action::BLOOM, &ViewState::bloom}, {Action::LIGHT, &ViewState::sunlit},
             {Action::COMMANDS_PANEL, &ViewState::commands_panel},
             {Action::CONFIG_PANEL, &ViewState::config_panel},
             {Action::STATS_PANEL, &ViewState::stats_panel},
@@ -193,7 +193,8 @@ void test_actions(const fs::path& config, const std::string& selected) {
     check(Action::EXPOSURE_UP, [&](State a, State b) { return ev(b) == ev(a) + EXPOSURE_EV_STEP; });
     check(Action::EXPOSURE_DOWN,
             [&](State a, State b) { return ev(b) == ev(a) - EXPOSURE_EV_STEP; });
-    check(Action::STRETCH_UP, [](State a, State b) { return b.stretch_steps == a.stretch_steps + 1; });
+    check(Action::STRETCH_UP,
+            [](State a, State b) { return b.stretch_steps == a.stretch_steps + 1; });
     check(Action::STRETCH_DOWN,
             [](State a, State b) { return b.stretch_steps == a.stretch_steps - 1; });
     check(Action::BODY_SIZE_UP,
@@ -603,8 +604,8 @@ void test_pause(const fs::path& eight) {
     CHECK(measured > iteration + 10 && app.iteration() == measured + 10);
 }
 
-// The scenario's card shows over it for a while of the frames' time, then fades out, unless a key or
-// a button is pressed
+// The scenario's card shows over it for a while of the frames' time, then fades out, unless a key
+// or a button is pressed
 void test_intro_card(const fs::path& eight) {
     constexpr double FPS = 10.0;
     using Seconds = std::chrono::duration<double>;
@@ -724,8 +725,8 @@ std::pair<std::vector<size_t>, std::vector<json>> run(const fs::path& config,
     std::vector<size_t> frames;
     app.on_frame = [&] {
         const sf::Image image = app.image();
-        frames.push_back(std::hash<std::string_view>()(
-                {reinterpret_cast<const char*>(image.getPixelsPtr()), size_t{4} * SIZE.x * SIZE.y}));
+        const auto* pixels = reinterpret_cast<const char*>(image.getPixelsPtr());
+        frames.push_back(std::hash<std::string_view>()({pixels, size_t{4} * SIZE.x * SIZE.y}));
     };
     std::vector<json> reports;
     std::istringstream stream(script);

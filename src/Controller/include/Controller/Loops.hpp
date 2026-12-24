@@ -11,9 +11,9 @@
 #include "Ui/Ui.hpp"
 
 
-// The app's loops. They alone deal with the window, the mouse, the keyboard and the clock: they give
-// the Controller each frame's time and cursor and the window's events, show what it draws, and set
-// the window's cursor and frame rate. So everything else also runs without a window.
+// The app's loops. They alone deal with the window, the mouse, the keyboard and the clock: they
+// give the Controller each frame's time and cursor and the window's events, show what it draws, and
+// set the window's cursor and frame rate. So everything else also runs without a window.
 namespace Loops {
 extern std::atomic<bool> sigint_flag;  // set by the SIGINT handler: ends any of them
 
