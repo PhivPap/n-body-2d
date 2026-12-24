@@ -1,141 +1,117 @@
 #include "Config/Config.hpp"
 
 #include <charconv>
-#include <cmath>
 #include <filesystem>
-#include <fstream>
+#include <stdexcept>
 #include <system_error>
 
 #include "BodyData.hpp"
+#include "ConfigKeys.hpp"
 #include "Constants/Constants.hpp"
 #include "Logger/Logger.hpp"
 #include "StopWatch/StopWatch.hpp"
-#include "fmt/base.h"
-#include "fmt/color.h"
-#include "nlohmann/json.hpp"
 
-using json = nlohmann::json;
+using namespace ConfigKeys;
+using SimType = Config::Simulation::SimType;
+using Projection = Config::Graphics::Camera::Projection;
+using TrailsFrame = Config::Graphics::TrailsFrame;
+using ColorMode = Config::Graphics::ColorMode;
 
 
-Config::Config(const fs::path& path) : Config(path, RealismOverrides{}) {}
+constexpr Name<SimType> SIMTYPES[] = {{SimType::ALL_PAIRS, "All Pairs"},
+        {SimType::BARNES_HUT, "Barnes-Hut"}, {SimType::BARNES_HUT_GPU, "Barnes-Hut GPU"}};
+constexpr Name<Projection> PROJECTIONS[] = {{Projection::PERSPECTIVE, "Perspective"},
+        {Projection::ORTHOGRAPHIC, "Orthographic"}};
+constexpr Name<TrailsFrame> TRAILS_FRAMES[] = {{TrailsFrame::WORLD, "World"},
+        {TrailsFrame::FOLLOWED, "Followed"}};
+constexpr Name<ColorMode> COLOR_MODES[] = {{ColorMode::WHITE, "White"},
+        {ColorMode::GROUPS, "Groups"}, {ColorMode::SPEED, "Speed"}, {ColorMode::DOPPLER, "Doppler"},
+        {ColorMode::DENSITY, "Density"}};
 
-Config::Config(const fs::path& path, const RealismOverrides& realism) {
-    const StopWatch sw;
-    bool echo_config = false;
-    try {
-        const json json_cfg = json::parse(std::ifstream(path.c_str()));
-
-        const auto j_io = json_cfg.at("IO");
-        echo_config = j_io.at("echo_config");
-        // Relative universe paths are relative to the config file, not the working directory
-        const fs::path config_dir = path.parent_path();
-        io = IO{.universe_infile = config_dir / fs::path(j_io.at("universe_infile")),
-                .universe_outfile = config_dir / fs::path(j_io.at("universe_outfile")),
-                .echo_bodies = j_io.at("echo_bodies")};
-
-        const auto j_sim = json_cfg.at("Simulation");
-        const auto optional_number = [&j_sim](const char* key) -> std::optional<double> {
-            return j_sim.contains(key) ? std::optional(j_sim.at(key).get<double>()) : std::nullopt;
-        };
-        const auto j_realism = j_sim.at("realism");
-        sim = Simulation{.timestep = j_sim.at("timestep"),
-                .iterations = j_sim.at("iterations"),
-                .simtype_str = j_sim.at("algorithm"),
-                .theta = j_sim.at("theta"),
-                .softening_factor = optional_number("softening_factor"),
-                .softening_length_m = optional_number("softening_length_m"),
-                .threads = j_sim.at("threads"),
-                .realism = {.relativity = j_realism.at("relativity"),
-                        .all_pairs_relativity = j_realism.at("all_pairs_relativity"),
-                        .oblateness = j_realism.at("oblateness"),
-                        .precessing_poles = j_realism.at("precessing_poles"),
-                        .tesseral = j_realism.at("tesseral"),
-                        .tides = j_realism.at("tides"),
-                        .fourth_order = j_realism.at("fourth_order"),
-                        .extra_force_interval = j_realism.at("extra_force_interval")}};
-
-        const auto j_graphics = json_cfg.at("Graphics");
-        const auto j_camera = j_graphics.at("camera");
-        const auto j_target = j_camera.at("target_m");
-        const auto j_selection = j_graphics.at("selection");
-        const auto j_named_bodies = j_graphics.at("named_bodies");
-        const auto j_render = j_graphics.at("render");
-        std::map<std::string, Graphics::GroupStyle> group_styles;
-        // An object (it throws otherwise) of {"color": "#rrggbb", "brightness": number}, with
-        // "radius_m" and "albedo" (numbers) if given
-        for (const auto& [key, j_style] :
-                j_render.at("groups").get<std::map<std::string, json>>()) {
-            const auto number = [&j_style](const char* field) -> std::optional<double> {
-                return j_style.contains(field) ? std::optional(j_style.at(field).get<double>())
-                                               : std::nullopt;
-            };
-            group_styles.emplace(key, Graphics::GroupStyle{.color_str = j_style.at("color"),
-                    .brightness = j_style.at("brightness"), .radius_m = number("radius_m"),
-                    .albedo = number("albedo")});
+// "#rrggbb" is valid, in either letter case, and sets `color`
+static auto hex_color(sf::Color& color) {
+    return [&color](const std::string& str) -> std::string {
+        uint32_t rgb = 0;
+        const char* end = str.data() + str.size();
+        if (str.size() == 7 && str[0] == '#'
+                && std::from_chars(str.data() + 1, end, rgb, 16).ptr == end) {
+            color = sf::Color(rgb << 8 | 0xff);
+            return "";
         }
-        graphics = Graphics{.enabled = j_graphics.at("enabled"),
-                .resolution = {j_graphics.at("resolution").at(0),
-                        j_graphics.at("resolution").at(1)},
-                .vsync_enabled = j_graphics.at("vsync"),
-                .fps = j_graphics.at("fps"),
-                .camera = {.projection_str = j_camera.at("projection"),
-                        .target_m = {j_target.at(0), j_target.at(1), j_target.at(2)},
-                        .distance_m = j_camera.at("distance_m"),
-                        .yaw_deg = j_camera.at("yaw_deg"),
-                        .pitch_deg = j_camera.at("pitch_deg"),
-                        .fov_deg = j_camera.at("fov_deg")},
-                .show_grid = j_graphics.at("show_grid"),
-                .panel_update_hz = j_graphics.at("panel_update_hz"),
-                .show_commands_panel = j_graphics.at("show_commands_panel"),
-                .show_config_panel = j_graphics.at("show_config_panel"),
-                .show_stats_panel = j_graphics.at("show_stats_panel"),
-                .show_action_log_panel = j_graphics.at("show_action_log_panel"),
-                .show_inspector_panel = j_graphics.at("show_inspector_panel"),
-                .show_legend_panel = j_graphics.at("show_legend_panel"),
-                .selection_show = j_selection.at("show"),
-                .selection_show_center_of_mass = j_selection.at("show_center_of_mass"),
-                .selection_show_orbit = j_selection.at("show_orbit"),
-                .named_bodies_show_labels = j_named_bodies.at("show_labels"),
-                .named_bodies_scale_by_mass = j_named_bodies.at("scale_by_mass"),
-                .trails_fade = std::chrono::duration<double>(j_graphics.at("trails_fade_time_s")
-                        .get<double>()),
-                .trails_frame_str = j_graphics.at("trails_frame"),
-                .color_mode_str = j_render.at("color_mode"),
-                .exposure_ev = j_render.at("exposure_ev"),
-                .bloom = j_render.at("bloom"),
-                .reference_radius_m = j_render.at("reference_radius_m"),
-                .group_styles = std::move(group_styles)};
-
-        body_data = parse_body_data(json_cfg.at("Bodies"));
-    }
-    catch (const std::exception& e) {
-        Log::error("{}", e.what());
-        throw std::runtime_error("Failed to parse config: `" + path.string() + "`");
-    }
-
-    // The run's realism options, validated with the rest
-    const bool realism_ok = sim.realism.override_with(realism);
-    if (!validate() || !realism_ok) {
-        throw std::runtime_error("Failed to validate config: `" + path.string() + "`");
-    }
-    if (!realism.empty()) {
-        const uint32_t interval = sim.realism.extra_force_interval;
-        Log::info("Realism options of the run instead of the config's: {}, extra forces every {}",
-                sim.realism.options_on(),
-                interval == 1 ? "step" : fmt::format("{} steps", interval));
-    }
-
-    if (echo_config) {
-        print();
-    }
-
-    Log::debug("Parsed configuration from `{}`: [{}]", path.c_str(), sw);
+        return fmt::format("`{}` is not #rrggbb", str);
+    };
 }
 
-void Config::print() {
-    fmt::println("Configuration:{}{}{}{}", io.to_string(), sim.to_string(), graphics.to_string(),
-            body_data_to_string(body_data));
+
+// The sections' keys (those of a body's entry are in BodyData.cpp)
+
+static void keys(Config::IO& io, auto&& key) {
+    key("universe_infile", io.universe_infile);
+    key("universe_outfile", io.universe_outfile);
+    key("echo_config", io.echo_config);
+    key("echo_bodies", io.echo_bodies);
 }
+
+static void keys(Config::Simulation& sim, auto&& key) {
+    using namespace Constants::Simulation;
+    using Realism = Config::Simulation::Realism;
+    key("timestep", sim.timestep, within(TIMESTEP_RANGE));
+    key("iterations", sim.iterations);
+    key("algorithm", sim.simtype_str, one_of(SIMTYPES, sim.simtype));
+    key("theta", sim.theta, within(THETA_RANGE));
+    key("softening_factor", sim.softening_factor, within(SOFTENING_FACTOR_RANGE));
+    key("softening_length_m", sim.softening_length_m, at_least_0("{} must be >= 0"));
+    key("threads", sim.threads, within(THREADS_RANGE));
+    for (const Realism::Option& option : Realism::OPTIONS) {
+        key(fmt::format("realism.{}", option.name), sim.realism.*option.on);
+    }
+    key("realism.extra_force_interval", sim.realism.extra_force_interval,
+            within(EXTRA_FORCE_INTERVAL_RANGE));
+}
+
+static void keys(Config::Graphics::GroupStyle& style, auto&& key) {
+    key("color", style.color_str, hex_color(style.color));
+    key("brightness", style.brightness, within(Constants::Graphics::GROUP_BRIGHTNESS_RANGE));
+    key("radius_m", style.radius_m, above_0("{} must be > 0 and finite"));
+    key("albedo", style.albedo, from_0_to(Constants::Simulation::ALBEDO_MAX));
+}
+
+static void keys(Config::Graphics& graphics, auto&& key) {
+    using namespace Constants::Graphics;
+    Config::Graphics::Camera& camera = graphics.camera;
+    key("enabled", graphics.enabled);
+    key("resolution", graphics.resolution, within(WINDOW_WIDTH_RANGE, WINDOW_HEIGHT_RANGE));
+    key("vsync", graphics.vsync_enabled);
+    key("fps", graphics.fps, within(FPS_RANGE));
+    key("camera.projection", camera.projection_str, one_of(PROJECTIONS, camera.projection));
+    key("camera.target_m", camera.target_m);
+    key("camera.distance_m", camera.distance_m, within(CAMERA_DISTANCE_RANGE));
+    key("camera.yaw_deg", camera.yaw_deg, within(CAMERA_YAW_DEG_RANGE));
+    key("camera.pitch_deg", camera.pitch_deg, within(CAMERA_PITCH_DEG_RANGE));
+    key("camera.fov_deg", camera.fov_deg, within(CAMERA_FOV_DEG_RANGE));
+    key("show_grid", graphics.show_grid);
+    key("panel_update_hz", graphics.panel_update_hz, within(PANEL_UPDATE_HZ_RANGE));
+    key("show_commands_panel", graphics.show_commands_panel);
+    key("show_config_panel", graphics.show_config_panel);
+    key("show_stats_panel", graphics.show_stats_panel);
+    key("show_action_log_panel", graphics.show_action_log_panel);
+    key("show_inspector_panel", graphics.show_inspector_panel);
+    key("show_legend_panel", graphics.show_legend_panel);
+    key("selection.show", graphics.selection_show);
+    key("selection.show_center_of_mass", graphics.selection_show_center_of_mass);
+    key("selection.show_orbit", graphics.selection_show_orbit);
+    key("named_bodies.show_labels", graphics.named_bodies_show_labels);
+    key("named_bodies.scale_by_mass", graphics.named_bodies_scale_by_mass);
+    key("trails_fade_time_s", graphics.trails_fade, at_least_0("(={}) must be >= 0"));
+    key("trails_frame", graphics.trails_frame_str, one_of(TRAILS_FRAMES, graphics.trails_frame));
+    key("render.color_mode", graphics.color_mode_str, one_of(COLOR_MODES, graphics.color_mode));
+    key("render.exposure_ev", graphics.exposure_ev, within(EXPOSURE_EV_RANGE));
+    key("render.bloom", graphics.bloom);
+    key("render.reference_radius_m", graphics.reference_radius_m,
+            above_0("(={}) must be > 0 and finite"));
+    key("render.groups", graphics.group_styles);
+}
+
 
 static fs::path resolve_infile_path(const fs::path& infile) {
     const fs::path resolved = fs::canonical(infile);
@@ -175,446 +151,187 @@ static fs::path resolve_outfile_path(const fs::path& outfile) {
     }
 }
 
-bool Config::validate() {
-    constexpr auto symbol = [](bool ok) constexpr { return ok ? "✅" : "❌"; };
-
-    const bool io_cfg_ok = io.validate();
-    const bool sim_cfg_ok = sim.validate();
-    const bool graphics_cfg_ok = graphics.validate();
-    bool body_data_ok = true;
-    for (auto& [id, data] : body_data) {
-        body_data_ok &= data.validate(id);
-    }
-    warn_about_idle_realism();
-
-    Log::info("IO Configuration: {}", symbol(io_cfg_ok));
-    Log::info("Simulation Configuration: {}", symbol(sim_cfg_ok));
-    Log::info("Graphics Configuration: {}", symbol(graphics_cfg_ok));
-    Log::info("Bodies Configuration: {}", symbol(body_data_ok));
-
-    return io_cfg_ok && sim_cfg_ok && graphics_cfg_ok && body_data_ok;
-}
-
-static std::string to_lower(std::string_view sv) {
-    std::string s;
-    s.reserve(sv.size());
-    for (char c : sv) {
-        s += std::tolower(static_cast<unsigned char>(c));
-    }
-    return s;
-}
-
-// "#rrggbb", in either letter case
-static std::optional<sf::Color> parse_hex_color(std::string_view str) {
-    uint32_t rgb = 0;
-    if (str.size() != 7 || str[0] != '#') {
-        return std::nullopt;
-    }
-    const char* end = str.data() + str.size();
-    if (const auto [ptr, ec] = std::from_chars(str.data() + 1, end, rgb, 16);
-            ec != std::errc() || ptr != end) {
-        return std::nullopt;
-    }
-    return sf::Color(static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8),
-            static_cast<uint8_t>(rgb));
-}
-
-template <typename T>
-bool in_range(const T& value, const std::pair<T, T>& range) {
-    return value >= range.first && value <= range.second;
-};
-
-template <typename T>
-struct fmt::formatter<Range<T>> {
-    constexpr auto parse(format_parse_context& ctx) {
-        return ctx.begin();
-    }
-    template <typename FormatContext>
-    auto format(const Range<T>& r, FormatContext& ctx) const -> decltype(ctx.out()) {
-        return fmt::format_to(ctx.out(), "[{}, {}]", r.first, r.second);
-    }
-};
-
-std::string Config::IO::to_string() const {
-    constexpr const char* fmt_str = R"(
-  IO:
-    universe_infile:     `{}`
-    universe_outfile:    `{}`
-    echo_bodies:         {})";
-    return fmt::format(fmt_str, universe_infile.string(), universe_outfile.string(), echo_bodies);
-}
-
-bool Config::IO::validate() {
-    bool ok = true;
-    try {
-        universe_infile = resolve_infile_path(universe_infile);
-    }
-    catch (const std::exception& e) {
-        ok = false;
-        Log::error("Config::IO::universe_infile: {}", e.what());
-    }
-    try {
-        universe_outfile = resolve_outfile_path(universe_outfile);
-    }
-    catch (const std::exception& e) {
-        ok = false;
-        Log::error("Config::IO::universe_outfile: {}", e.what());
-    }
-    return ok;
-}
-
-std::string_view Config::Simulation::simtype_to_string(SimType simtype) {
-    switch (simtype) {
-    case SimType::BARNES_HUT:
-        return "Barnes-Hut";
-    case SimType::ALL_PAIRS:
-        return "All Pairs";
-    case SimType::BARNES_HUT_GPU:
-        return "Barnes-Hut GPU";
-    }
-    assert(false);
-    return {};
-}
-
-bool Config::Simulation::parse_simtype() {
-    const auto simtype_str_lower = to_lower(simtype_str);
-
-    bool ok = true;
-    if (simtype_str_lower == to_lower(simtype_to_string(SimType::ALL_PAIRS))) {
-        simtype = SimType::ALL_PAIRS;
-    }
-    else if (simtype_str_lower == to_lower(simtype_to_string(SimType::BARNES_HUT))) {
-        simtype = SimType::BARNES_HUT;
-    }
-    else if (simtype_str_lower == to_lower(simtype_to_string(SimType::BARNES_HUT_GPU))) {
-        simtype = SimType::BARNES_HUT_GPU;
-    }
-    else {
-        ok = false;
-    }
-
-    if (ok) {
-        simtype_str = simtype_to_string(simtype);
-    }
-
-    return ok;
-}
-
-std::string Config::Simulation::to_string() const {
-    constexpr const char* fmt_str = R"(
-  Simulation:
-    timestep:            {}
-    iterations:          {}
-    algorithm:           `{}`
-    theta:               {}
-    softening_factor:    {}
-    softening_length_m:  {}
-    threads:             {}
-    relativity:          {}
-    all_pairs_relativity {}
-    oblateness:          {}
-    precessing_poles:    {}
-    tesseral:            {}
-    tides:               {}
-    fourth_order:        {}
-    extra_force_interval {})";
-    const auto optional_str = [](const std::optional<double>& x) {
-        return x ? fmt::format("{}", *x) : "-";
+// Checks a section: its keys' values, and what its list doesn't say, as where the universe's paths
+// lead and the rules between keys. Returns whether all of it is valid.
+static bool check(Config::IO& io, const Unread& unread) {
+    Checker key("Config::IO", unread);
+    keys(io, key);
+    const auto resolve = [&key](const char* name, fs::path& path, const auto& resolved) {
+        if (key.was_read(name)) {
+            try {
+                path = resolved(path);
+            }
+            catch (const std::exception& e) {
+                key.ok = false;
+                Log::error("Config::IO::{}: {}", name, e.what());
+            }
+        }
     };
-    return fmt::format(fmt_str, timestep, iterations, simtype_str, theta,
-            optional_str(softening_factor), optional_str(softening_length_m), threads,
-            realism.relativity, realism.all_pairs_relativity, realism.oblateness,
-            realism.precessing_poles, realism.tesseral, realism.tides, realism.fourth_order,
-            realism.extra_force_interval);
+    resolve("universe_infile", io.universe_infile, resolve_infile_path);
+    resolve("universe_outfile", io.universe_outfile, resolve_outfile_path);
+    return key.ok;
 }
 
-bool Config::Simulation::validate() {
-    using namespace Constants::Simulation;
-    bool ok = true;
-    if (!in_range(timestep, TIMESTEP_RANGE)) {
-        ok = false;
-        Log::error("Config::Simulation::timestep {} not within allowed range {}", timestep,
-                TIMESTEP_RANGE);
-    }
-    if (!parse_simtype()) {
-        ok = false;
-        Log::error("Config::Simulation::algorithm `{}` is not one of `{}`, `{}`, `{}`", simtype_str,
-                simtype_to_string(SimType::ALL_PAIRS), simtype_to_string(SimType::BARNES_HUT),
-                simtype_to_string(SimType::BARNES_HUT_GPU));
+static bool check(Config::Simulation& sim, const Unread& unread) {
+    Checker key("Config::Simulation", unread);
+    keys(sim, key);
+    if (sim.softening_factor.has_value() == sim.softening_length_m.has_value()) {
+        key.error("", "needs exactly one of softening_factor and softening_length_m");
     }
 #ifndef NBODY_CUDA
-    else if (simtype == SimType::BARNES_HUT_GPU) {
-        ok = false;
-        Log::error("Config::Simulation::algorithm `{}` needs a build with CUDA", simtype_str);
+    if (sim.simtype == SimType::BARNES_HUT_GPU) {
+        key.error("algorithm", "`{}` needs a build with CUDA", sim.simtype_str);
     }
 #endif
-    if (!in_range(theta, THETA_RANGE)) {
-        ok = false;
-        Log::error("Config::Simulation::theta {} not within allowed range {}", theta, THETA_RANGE);
-    }
-    if (softening_factor.has_value() == softening_length_m.has_value()) {
-        ok = false;
-        Log::error(
-                "Config::Simulation needs exactly one of softening_factor and softening_length_m");
-    }
-    if (softening_factor && !in_range(*softening_factor, SOFTENING_FACTOR_RANGE)) {
-        ok = false;
-        Log::error("Config::Simulation::softening_factor {} not within allowed range {}",
-                *softening_factor, SOFTENING_FACTOR_RANGE);
-    }
-    if (softening_length_m && !(std::isfinite(*softening_length_m) && *softening_length_m >= 0)) {
-        ok = false;
-        Log::error("Config::Simulation::softening_length_m {} must be >= 0", *softening_length_m);
-    }
-    if (!in_range(threads, THREADS_RANGE)) {
-        ok = false;
-        Log::error("Config::Simulation::threads {} not within allowed range {}", threads,
-                THREADS_RANGE);
-    }
-    if (!in_range(realism.extra_force_interval, EXTRA_FORCE_INTERVAL_RANGE)) {
-        ok = false;
-        Log::error("Config::Simulation::realism::extra_force_interval {} not within allowed range "
-                   "{}", realism.extra_force_interval, EXTRA_FORCE_INTERVAL_RANGE);
-    }
     // The trees evaluate the extra forces by slices of the bodies, and the pass between all pairs
     // takes them all
-    if (realism.all_pairs_relativity && simtype != SimType::ALL_PAIRS) {
-        ok = false;
-        Log::error("Config::Simulation::realism::all_pairs_relativity needs the `{}` algorithm, "
-                   "not `{}`", simtype_to_string(SimType::ALL_PAIRS), simtype_str);
+    const Config::Simulation::Realism& realism = sim.realism;
+    if (realism.all_pairs_relativity && sim.simtype != SimType::ALL_PAIRS) {
+        key.error("realism.all_pairs_relativity", "needs the `{}` algorithm, not `{}`",
+                name_of(SimType::ALL_PAIRS, SIMTYPES), sim.simtype_str);
     }
     // The bodies' turning frames and spins live on the host, and the GPU's pass leaves out the
     // tides (ExtraForces::pull())
-    for (const auto& [name, on] : {std::pair{"precessing_poles", realism.precessing_poles},
-                 {"tesseral", realism.tesseral}, {"tides", realism.tides}}) {
-        if (on && simtype == SimType::BARNES_HUT_GPU) {
-            ok = false;
-            Log::error("Config::Simulation::realism::{} needs the `{}` or `{}` algorithm, not `{}`",
-                    name, simtype_to_string(SimType::ALL_PAIRS),
-                    simtype_to_string(SimType::BARNES_HUT), simtype_str);
+    for (const auto& [path, on] : {std::pair{"realism.precessing_poles", realism.precessing_poles},
+                 {"realism.tesseral", realism.tesseral}, {"realism.tides", realism.tides}}) {
+        if (on && sim.simtype == SimType::BARNES_HUT_GPU) {
+            key.error(path, "needs the `{}` or `{}` algorithm, not `{}`",
+                    name_of(SimType::ALL_PAIRS, SIMTYPES), name_of(SimType::BARNES_HUT, SIMTYPES),
+                    sim.simtype_str);
         }
     }
-    return ok;
+    return key.ok;
+}
+
+static bool check(Config::Graphics& graphics, const Unread& unread) {
+    Checker key("Config::Graphics", unread);
+    keys(graphics, key);
+    return key.ok;
+}
+
+Config::Config(const fs::path& path) : Config(path, RealismOverrides{}) {}
+
+Config::Config(const fs::path& path, const RealismOverrides& realism)
+        : io{}, sim{}, graphics{} {
+    const StopWatch sw;
+    json config;
+    try {
+        config = read_object(path);
+    }
+    catch (const std::exception& e) {
+        Log::error("{}", e.what());
+        throw std::runtime_error("Failed to parse config: `" + path.string() + "`");
+    }
+
+    Unread unread;
+    // A section that is missing has none of its keys
+    const auto section = [&config, &unread](const char* name) {
+        return Reader(config.value(name, json::object()), full_name("Config", name), unread);
+    };
+    keys(io, section("IO"));
+    keys(sim, section("Simulation"));
+    keys(graphics, section("Graphics"));
+    body_data = read_bodies(config, unread);
+    // Relative universe paths are relative to the config file, not the working directory
+    io.universe_infile = path.parent_path() / io.universe_infile;
+    io.universe_outfile = path.parent_path() / io.universe_outfile;
+
+    // The run's realism options, validated with the rest
+    const bool realism_ok = sim.realism.override_with(realism);
+    const bool io_ok = check(io, unread);
+    const bool sim_ok = check(sim, unread);
+    const bool graphics_ok = check(graphics, unread);
+    const bool body_data_ok = check_bodies(body_data, unread);
+    if (unread.empty()) {  // or it may warn about what just couldn't be read
+        warn_about_idle_realism();
+    }
+    constexpr auto symbol = [](bool ok) { return ok ? "✅" : "❌"; };
+    Log::info("IO Configuration: {}", symbol(io_ok));
+    Log::info("Simulation Configuration: {}", symbol(sim_ok));
+    Log::info("Graphics Configuration: {}", symbol(graphics_ok));
+    Log::info("Bodies Configuration: {}", symbol(body_data_ok));
+    if (!unread.empty()) {
+        throw std::runtime_error("Failed to parse config: `" + path.string() + "`");
+    }
+    if (!(realism_ok && io_ok && sim_ok && graphics_ok && body_data_ok)) {
+        throw std::runtime_error("Failed to validate config: `" + path.string() + "`");
+    }
+
+    if (!realism.empty()) {
+        const uint32_t interval = sim.realism.extra_force_interval;
+        Log::info("Realism options of the run instead of the config's: {}, extra forces every {}",
+                sim.realism.options_on(),
+                interval == 1 ? "step" : fmt::format("{} steps", interval));
+    }
+    if (io.echo_config) {
+        print();
+    }
+    Log::debug("Parsed configuration from `{}`: [{}]", path.c_str(), sw);
+}
+
+void Config::print() {
+    fmt::println("Configuration:{}{}{}{}", io.to_string(), sim.to_string(), graphics.to_string(),
+            bodies_to_string(body_data));
+}
+
+static std::string section_to_string(const char* name, auto section) {
+    Printer key(name);
+    keys(section, key);
+    return key.text;
+}
+
+std::string Config::IO::to_string() const {
+    return section_to_string("IO", *this);
+}
+
+std::string Config::Simulation::to_string() const {
+    return section_to_string("Simulation", *this);
 }
 
 std::string Config::Graphics::to_string() const {
-    constexpr const char* fmt_str = R"(
-  Graphics:
-    enabled:             {}
-    resolution:          {}x{}
-    vsync_enabled:       {}
-    fps:                 {}
-    projection:          `{}`
-    target_m:            ({}, {}, {})
-    distance_m:          {}
-    yaw_deg:             {}
-    pitch_deg:           {}
-    fov_deg:             {}
-    show_grid:           {}
-    show_commands_panel: {}
-    show_config_panel:   {}
-    show_stats_panel:    {}
-    show_action_log:     {}
-    show_inspector:      {}
-    show_legend:         {}
-    panel_update_hz      {}
-    selection_show:      {}
-    selection_show_CoM:  {}
-    selection_orbit:     {}
-    show_labels:         {}
-    scale_by_mass:       {}
-    trails_fade_time_s:  {}
-    trails_frame:        `{}`
-    color_mode:          `{}`
-    exposure_ev:         {}
-    bloom:               {}
-    reference_radius_m:  {}
-    group_styles:        {})";
-    return fmt::format(fmt_str, enabled, resolution.x, resolution.y, vsync_enabled, fps,
-            camera.projection_str, camera.target_m.x, camera.target_m.y, camera.target_m.z,
-            camera.distance_m, camera.yaw_deg, camera.pitch_deg, camera.fov_deg, show_grid,
-            show_commands_panel, show_config_panel, show_stats_panel,
-            show_action_log_panel, show_inspector_panel, show_legend_panel, panel_update_hz,
-            selection_show, selection_show_center_of_mass, selection_show_orbit,
-            named_bodies_show_labels, named_bodies_scale_by_mass, trails_fade.count(),
-            trails_frame_str, color_mode_str, exposure_ev, bloom, reference_radius_m,
-            group_styles.size());
+    return section_to_string("Graphics", *this);
 }
 
-std::string_view Config::Graphics::trails_frame_to_string(TrailsFrame trails_frame) {
-    switch (trails_frame) {
-    case TrailsFrame::WORLD:
-        return "World";
-    case TrailsFrame::FOLLOWED:
-        return "Followed";
-    }
-    assert(false);
-    return {};
+bool Config::IO::validate() {
+    return check(*this, {});
 }
 
-bool Config::Graphics::parse_trails_frame() {
-    const auto trails_frame_str_lower = to_lower(trails_frame_str);
-    for (const TrailsFrame frame : {TrailsFrame::WORLD, TrailsFrame::FOLLOWED}) {
-        if (trails_frame_str_lower == to_lower(trails_frame_to_string(frame))) {
-            trails_frame = frame;
-            trails_frame_str = trails_frame_to_string(frame);
-            return true;
-        }
-    }
-    return false;
-}
-
-std::string_view Config::Graphics::color_mode_to_string(ColorMode color_mode) {
-    switch (color_mode) {
-    case ColorMode::WHITE:
-        return "White";
-    case ColorMode::GROUPS:
-        return "Groups";
-    case ColorMode::SPEED:
-        return "Speed";
-    case ColorMode::DOPPLER:
-        return "Doppler";
-    case ColorMode::DENSITY:
-        return "Density";
-    }
-    assert(false);
-    return {};
-}
-
-bool Config::Graphics::parse_color_mode() {
-    const auto color_mode_str_lower = to_lower(color_mode_str);
-    for (const ColorMode mode : {ColorMode::WHITE, ColorMode::GROUPS, ColorMode::SPEED,
-                 ColorMode::DOPPLER, ColorMode::DENSITY}) {
-        if (color_mode_str_lower == to_lower(color_mode_to_string(mode))) {
-            color_mode = mode;
-            color_mode_str = color_mode_to_string(mode);
-            return true;
-        }
-    }
-    return false;
-}
-
-std::string_view Config::Graphics::Camera::projection_to_string(Projection projection) {
-    switch (projection) {
-    case Projection::PERSPECTIVE:
-        return "Perspective";
-    case Projection::ORTHOGRAPHIC:
-        return "Orthographic";
-    }
-    assert(false);
-    return {};
-}
-
-bool Config::Graphics::Camera::parse_projection() {
-    const auto projection_str_lower = to_lower(projection_str);
-    for (const Projection kind : {Projection::PERSPECTIVE, Projection::ORTHOGRAPHIC}) {
-        if (projection_str_lower == to_lower(projection_to_string(kind))) {
-            projection = kind;
-            projection_str = projection_to_string(kind);
-            return true;
-        }
-    }
-    return false;
+bool Config::Simulation::validate() {
+    return check(*this, {});
 }
 
 bool Config::Graphics::validate() {
-    using namespace Constants::Graphics;
-    using Projection = Camera::Projection;
-    bool ok = true;
-    if (!in_range(resolution.x, WINDOW_WIDTH_RANGE)
-            || !in_range(resolution.y, WINDOW_HEIGHT_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::resolution {}x{} not within allowed range {}x{}",
-                resolution.x, resolution.y, WINDOW_WIDTH_RANGE, WINDOW_HEIGHT_RANGE);
-    }
-    if (!in_range(fps, FPS_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::fps {} not within allowed range {}", fps, FPS_RANGE);
-    }
-    if (!camera.parse_projection()) {
-        ok = false;
-        Log::error("Config::Graphics::camera::projection `{}` is not one of `{}`, `{}`",
-                camera.projection_str, Camera::projection_to_string(Projection::PERSPECTIVE),
-                Camera::projection_to_string(Projection::ORTHOGRAPHIC));
-    }
-    if (!in_range(camera.distance_m, CAMERA_DISTANCE_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::camera::distance_m {} not within allowed range {}",
-                camera.distance_m, CAMERA_DISTANCE_RANGE);
-    }
-    if (!in_range(camera.yaw_deg, CAMERA_YAW_DEG_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::camera::yaw_deg {} not within allowed range {}",
-                camera.yaw_deg, CAMERA_YAW_DEG_RANGE);
-    }
-    if (!in_range(camera.pitch_deg, CAMERA_PITCH_DEG_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::camera::pitch_deg {} not within allowed range {}",
-                camera.pitch_deg, CAMERA_PITCH_DEG_RANGE);
-    }
-    if (!in_range(camera.fov_deg, CAMERA_FOV_DEG_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::camera::fov_deg {} not within allowed range {}",
-                camera.fov_deg, CAMERA_FOV_DEG_RANGE);
-    }
-    if (!in_range(panel_update_hz, PANEL_UPDATE_HZ_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::panel_update_hz {} not within allowed range {}",
-                panel_update_hz, PANEL_UPDATE_HZ_RANGE);
-    }
-    if (trails_fade.count() < 0) {
-        ok = false;
-        Log::error("Config::Graphics::trails_fade_time_s (={}) must be >= 0", trails_fade.count());
-    }
-    if (!parse_trails_frame()) {
-        ok = false;
-        Log::error("Config::Graphics::trails_frame `{}` is not one of `{}`, `{}`", trails_frame_str,
-                trails_frame_to_string(TrailsFrame::WORLD),
-                trails_frame_to_string(TrailsFrame::FOLLOWED));
-    }
-    if (!parse_color_mode()) {
-        ok = false;
-        Log::error("Config::Graphics::render::color_mode `{}` is not one of `{}`, `{}`, `{}`, "
-                "`{}`, `{}`", color_mode_str, color_mode_to_string(ColorMode::WHITE),
-                color_mode_to_string(ColorMode::GROUPS), color_mode_to_string(ColorMode::SPEED),
-                color_mode_to_string(ColorMode::DOPPLER),
-                color_mode_to_string(ColorMode::DENSITY));
-    }
-    if (!in_range(exposure_ev, EXPOSURE_EV_RANGE)) {
-        ok = false;
-        Log::error("Config::Graphics::render::exposure_ev {} not within allowed range {}",
-                exposure_ev, EXPOSURE_EV_RANGE);
-    }
-    if (!(reference_radius_m > 0.0 && std::isfinite(reference_radius_m))) {
-        ok = false;
-        Log::error("Config::Graphics::render::reference_radius_m (={}) must be > 0 and finite",
-                reference_radius_m);
-    }
-    for (auto& [key, style] : group_styles) {
-        if (const auto color = parse_hex_color(style.color_str)) {
-            style.color = *color;
-        }
-        else {
-            ok = false;
-            Log::error("Config::Graphics::render::groups `{}`: color `{}` is not #rrggbb", key,
-                    style.color_str);
-        }
-        if (!in_range(style.brightness, GROUP_BRIGHTNESS_RANGE)) {
-            ok = false;
-            Log::error("Config::Graphics::render::groups `{}`: brightness {} not within allowed "
-                    "range {}", key, style.brightness, GROUP_BRIGHTNESS_RANGE);
-        }
-        if (style.radius_m && !(*style.radius_m > 0.0 && std::isfinite(*style.radius_m))) {
-            ok = false;
-            Log::error("Config::Graphics::render::groups `{}`: radius_m {} must be > 0 and finite",
-                    key, *style.radius_m);
-        }
-        using Constants::Simulation::ALBEDO_MAX;
-        if (style.albedo && !(*style.albedo >= 0.0 && *style.albedo <= ALBEDO_MAX)) {
-            ok = false;
-            Log::error("Config::Graphics::render::groups `{}`: albedo {} must be >= 0 and <= {}",
-                    key, *style.albedo, ALBEDO_MAX);
-        }
-    }
-    return ok;
+    return check(*this, {});
+}
+
+std::string_view Config::Simulation::simtype_to_string(SimType simtype) {
+    return name_of(simtype, SIMTYPES);
+}
+
+bool Config::Simulation::parse_simtype() {
+    return parse_name(simtype_str, simtype, SIMTYPES);
+}
+
+std::string_view Config::Graphics::Camera::projection_to_string(Projection projection) {
+    return name_of(projection, PROJECTIONS);
+}
+
+bool Config::Graphics::Camera::parse_projection() {
+    return parse_name(projection_str, projection, PROJECTIONS);
+}
+
+std::string_view Config::Graphics::trails_frame_to_string(TrailsFrame trails_frame) {
+    return name_of(trails_frame, TRAILS_FRAMES);
+}
+
+bool Config::Graphics::parse_trails_frame() {
+    return parse_name(trails_frame_str, trails_frame, TRAILS_FRAMES);
+}
+
+std::string_view Config::Graphics::color_mode_to_string(ColorMode color_mode) {
+    return name_of(color_mode, COLOR_MODES);
+}
+
+bool Config::Graphics::parse_color_mode() {
+    return parse_name(color_mode_str, color_mode, COLOR_MODES);
 }

@@ -35,6 +35,7 @@ public:
     struct IO {
         fs::path universe_infile;
         fs::path universe_outfile;
+        bool echo_config;  // print() it once it is read
         bool echo_bodies;
 
         bool validate();
@@ -221,6 +222,5 @@ public:
             const std::map<std::string, BodyData>& body_data, const Bodies& bodies);
 
 private:
-    bool validate();
     void warn_about_idle_realism() const;
 };

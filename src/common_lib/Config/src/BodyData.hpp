@@ -4,14 +4,18 @@
 #include <string>
 
 #include "Config/Config.hpp"
-#include "nlohmann/json.hpp"
+#include "ConfigKeys.hpp"
 
 
-// The Bodies section: an object (it throws otherwise) of objects with any of "radius_m",
-// "spin_rate_rad_s", "moment_of_inertia", "love_number", "time_lag_s" and "albedo" (numbers),
-// "relativistic" (a boolean), "zonal" (an array of numbers), "tesseral" (an array of arrays of
-// [C, S] pairs), "pole" and "prime_meridian" (arrays of 3 numbers)
-std::map<std::string, Config::BodyData> parse_body_data(const nlohmann::json& j_bodies);
+// The Bodies section, for Config.cpp: what the rest of the program does with it is in Config.hpp
 
-// The Bodies section's entries, by what they hold
-std::string body_data_to_string(const std::map<std::string, Config::BodyData>& body_data);
+// Reads the section from the whole config's JSON
+std::map<std::string, Config::BodyData> read_bodies(const ConfigKeys::json& config,
+        ConfigKeys::Unread& unread);
+
+// Checks the entries, and makes their directions unit vectors
+bool check_bodies(std::map<std::string, Config::BodyData>& body_data,
+        const ConfigKeys::Unread& unread);
+
+// The entries by what they hold
+std::string bodies_to_string(const std::map<std::string, Config::BodyData>& body_data);
