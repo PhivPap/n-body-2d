@@ -1,7 +1,10 @@
 #pragma once
 
+#include <atomic>
+#include <condition_variable>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -36,6 +39,15 @@ public:
     bool is_finished() const;
     void run();
     void pause();
+    // In step with whoever draws, records or tests it: the simulation goes no further than the
+    // iteration `target` (or the one it is at, if that is later), where it waits, still running,
+    // for a later one, none (nullopt) or pause(), with `bodies` up to date and get_stats() of that
+    // iteration. It goes on from there as if it hadn't waited, to the last bit, while a pause
+    // synchronizes the velocities.
+    void set_target(std::optional<uint64_t> target);
+    // Returns once it waits at its target: true, and `bodies` and the timestep are the caller's
+    // until the next set_target(). False if it is paused, or finishes (or fails) before.
+    bool wait_for_target();
     void set_timestep(double timestep);
     // The timestep set last, which the simulation uses from its next iteration
     double get_timestep() const;
@@ -89,6 +101,12 @@ private:
     RLCaller stats_update_rate_limiter{Constants::Simulation::STATS_UPDATE_TIMER};
     std::thread sim_thread;
     std::atomic<bool> stop{false};
+    // The iteration that simulate() leaves its steps at: the last, or an earlier target, where it
+    // waits. That it does, and what it waits for, change under the mutex.
+    std::atomic<uint64_t> steps_end{sim_cfg.iterations};
+    bool at_target = false;
+    std::mutex target_mtx;
+    std::condition_variable target_cv;
     std::exception_ptr error;
     // The velocities are this much time behind the positions, ahead if negative (the fourth-order
     // integrator's middle sub-step goes back in time)
@@ -98,6 +116,7 @@ private:
     // time (see simulate()), and within a step the sum of its sub-steps' drifts
     double positions_time = 0.0;
 
+    bool wait_at_target();
     void simulate();
     void take_step(double kick, double drift, const Cadence::Kick& extra);
     void post_iteration();

@@ -76,10 +76,52 @@ void Simulation::pause() {
         return;
     }
     state = State::PAUSED;
-    stop = true;
+    {
+        std::lock_guard target_lock(target_mtx);
+        stop = true;
+    }
+    target_cv.notify_all();
     sim_thread.join();
     on_pause();
     sw.pause();
+}
+
+void Simulation::set_target(std::optional<uint64_t> target) {
+    {
+        std::lock_guard target_lock(target_mtx);
+        steps_end = std::min(target.value_or(sim_cfg.iterations), sim_cfg.iterations);
+        // Let on, it no longer waits there, though it may not have woken up yet
+        at_target = at_target && iteration >= steps_end;
+    }
+    target_cv.notify_all();
+}
+
+bool Simulation::wait_for_target() {
+    if (get_state() == State::PAUSED) {
+        return false;
+    }
+    std::unique_lock target_lock(target_mtx);
+    target_cv.wait(target_lock, [this] { return at_target || finished || stop; });
+    return at_target && !stop;
+}
+
+// Where simulate() leaves its steps: false at their end, or stopped. At an earlier target it waits
+// here until it is let on (true) or stopped.
+bool Simulation::wait_at_target() {
+    if (stop || iteration >= sim_cfg.iterations) {
+        return false;
+    }
+    sync_bodies_to_host();
+    if (stats.iteration != iteration) {
+        update_stats();
+    }
+    std::unique_lock target_lock(target_mtx);
+    at_target = iteration >= steps_end;  // unless it was let on meanwhile
+    target_cv.notify_all();
+    target_cv.wait(target_lock, [this] { return stop || iteration < steps_end; });
+    at_target = false;
+    timestep = requested_timestep.load(std::memory_order::relaxed);
+    return !stop;
 }
 
 void Simulation::set_timestep(double timestep) {
@@ -119,7 +161,8 @@ void Simulation::simulate() {
         // Leapfrog (kick, drift, kick), with each step's last half kick done with the next step's
         // first: the velocities lag the positions by half a step in between. The fourth-order
         // integrator's steps are leapfrog steps of their sub-steps' durations, fused alike.
-        while (!stop && iteration < sim_cfg.iterations) {
+        while ((!stop && iteration < steps_end.load(std::memory_order::relaxed))
+                || wait_at_target()) {
             if (timestep != counted_timestep) {
                 counted_from = positions_time;
                 counted_timestep = timestep;
@@ -147,7 +190,11 @@ void Simulation::simulate() {
         error = std::current_exception();
     }
     if (error || iteration >= sim_cfg.iterations) {
-        finished = true;
+        {
+            std::lock_guard target_lock(target_mtx);
+            finished = true;
+        }
+        target_cv.notify_all();
         Log::info("Simulation {}", error ? "stopped by an error" : "finished");
     }
 }
@@ -174,7 +221,9 @@ void Simulation::update_stats() {
     std::lock_guard stats_lock(stats_mtx);
     const auto iter_delta = iteration - stats.iteration;
     const auto dt = elapsed_s - stats.real_elapsed_s;
-    ips_calculator.register_value(iter_delta / dt);
+    if (dt > 0.0) {  // not so right after the last update, at a target (wait_at_target())
+        ips_calculator.register_value(iter_delta / dt);
+    }
 
     stats.iteration = iteration;
     stats.ips = ips_calculator.get_mean<float>();

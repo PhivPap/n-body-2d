@@ -156,12 +156,12 @@ function(physics_tests algorithms)
     endforeach()
 endfunction()
 
-physics_tests(all TESTS orbit pause degenerate planar accuracy moons particles relativity
+physics_tests(all TESTS orbit pause lockstep degenerate planar accuracy moons particles relativity
         oblateness reactions realism cadence integrator stats live tiny-kicks)
 physics_tests(trees TESTS agreement)
 physics_tests(all EVERY 16 TESTS pause relativity oblateness)
 physics_tests(all ORDER 4 TESTS pause cadence)
-physics_tests(all EVERY 16 ORDER 4 TESTS pause)
+physics_tests(all EVERY 16 ORDER 4 TESTS pause lockstep)
 # The GPU's single precision pulls blur tiny kicks at the fourth order
 physics_tests(cpu ORDER 4 TESTS relativity oblateness tiny-kicks)
 # Tesseral harmonics, tides and precessing poles are the CPU algorithms' alone: the GPU's refuse

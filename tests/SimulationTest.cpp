@@ -426,6 +426,86 @@ void test_pause(SimType simtype) {
     CHECK(extra < 1e-9);
 }
 
+bool same_positions(const Bodies& a, const Bodies& b) {
+    return a.n == b.n && std::equal(a.pos_data(), a.pos_data() + a.n, b.pos_data());
+}
+
+bool same_velocities(const Bodies& a, const Bodies& b) {
+    return a.n == b.n && std::equal(a.vel_data(), a.vel_data() + a.n, b.vel_data());
+}
+
+// In step with its user, the simulation waits at each target it is given, still running, and what
+// it waits for changes nothing: at each, `bodies` has the positions of a run that ends there, and
+// stays as it is, and the run ends in the state of one that never waited, all to the last bit. Of a
+// thousand stars (the GPU's tree), of fifty (its direct sums) and with extra forces.
+void test_lockstep(SimType simtype) {
+    using std::chrono::milliseconds;
+    const auto check = [](const Bodies& initial, Config::Simulation cfg,
+            const std::vector<Config::IndexedBodyData>& body_data) {
+        cfg.threads = 2;
+        Bodies bodies = initial;
+        const std::unique_ptr<Simulation> sim = create_sim(cfg, bodies, body_data);
+        sim->set_target(0);
+        sim->run();
+        for (const uint64_t target : {0, 1, 2, 17, 17, 40}) {
+            sim->set_target(target);
+            CHECK(sim->wait_for_target());
+            CHECK(sim->get_state() == Simulation::State::RUNNING && !sim->is_finished());
+            CHECK(sim->get_stats().iteration == target);
+            Bodies there = initial;
+            Config::Simulation shorter = cfg;
+            shorter.iterations = target;
+            simulate(shorter, there, body_data);
+            CHECK(same_positions(bodies, there));
+            const Bodies then = bodies;
+            std::this_thread::sleep_for(milliseconds(2));
+            CHECK(same_positions(bodies, then) && same_velocities(bodies, then));
+        }
+        sim->set_target(std::nullopt);
+        CHECK(!sim->wait_for_target() && sim->is_finished());  // no target, but the end
+        sim->pause();
+        sim->rethrow_error();
+        Bodies uninterrupted = initial;
+        simulate(cfg, uninterrupted, body_data);
+        CHECK(same_positions(bodies, uninterrupted) && same_velocities(bodies, uninterrupted));
+    };
+    Config::Simulation cfg = sim_config(simtype, TIMESTEP, 60);
+    cfg.softening_length_m = SOFTENING;
+    check(random_bodies(1000, 2), cfg, {});
+    check(random_bodies(50, 3), cfg, {});
+    const auto [system, body_data] = extra_force_system();
+    check(system, sim_config(simtype, 20.0, 60), body_data);
+
+    // A body at 1 m/s, whose x is the time: a timestep set at a target is that of the next step,
+    // and a run that is past a target set late stops where it is
+    Bodies probe({"probe"}, {0.0}, {{}}, {{1.0, 0.0, 0.0}});
+    const std::unique_ptr<Simulation> sim =
+            create_sim(sim_config(simtype, 1.0, 1'000'000'000), probe, {});
+    const auto waits_at = [&probe, &sim](double time) {
+        return sim->wait_for_target() && std::abs(probe.pos(0).x - time) < 1e-3
+               && sim->get_stats().simulated_elapsed_s == time;
+    };
+    sim->set_target(10);
+    CHECK(!sim->wait_for_target());  // paused, it isn't going there
+    sim->run();
+    CHECK(waits_at(10.0));
+    sim->set_timestep(2.0);
+    sim->set_target(15);
+    CHECK(waits_at(20.0));
+    // Paused at a target and run again, it is still there
+    sim->pause();
+    CHECK(!sim->wait_for_target());
+    sim->run();
+    CHECK(waits_at(20.0));
+    sim->set_target(std::nullopt);
+    std::this_thread::sleep_for(milliseconds(20));
+    sim->set_target(15);
+    CHECK(sim->wait_for_target() && sim->get_stats().iteration > 15);
+    CHECK(waits_at(2.0 * static_cast<double>(sim->get_stats().iteration) - 10.0));
+    sim->pause();
+    sim->rethrow_error();
+}
+
 // The simulated time in the stats is that of the positions, each step counted at its own timestep:
 // a massless body moving at 1 m/s, whose x is the time, paused every 20 ms with the timestep set to
 // 1 and 2 s in turn, gives at each pause the iteration and time of the stats' last update (every
@@ -2082,7 +2162,7 @@ int main(int argc, const char* argv[]) {
             {"integrator", test_integrator}, {"all-pairs-relativity", test_all_pairs_relativity},
             {"tiny-kicks", test_tiny_kicks}, {"tesseral", test_tesseral},
             {"tides", test_tides}, {"precessing-poles", test_precessing_poles},
-            {"stats", test_stats}, {"live", test_live}};
+            {"lockstep", test_lockstep}, {"stats", test_stats}, {"live", test_live}};
 #ifdef NBODY_CUDA
     tests.emplace("direct", test_direct);
 #endif
@@ -2094,7 +2174,7 @@ int main(int argc, const char* argv[]) {
             || !(interval >= 1 && interval <= 1000) || !(order == "2" || order == "4")) {
         fmt::println("Usage: {} orbit|agreement|pause|degenerate|planar|accuracy|moons|particles|"
                 "relativity|oblateness|reactions|realism|cadence|integrator|all-pairs-relativity|"
-                "tiny-kicks|tesseral|tides|precessing-poles|stats|live|direct <algorithm> "
+                "tiny-kicks|tesseral|tides|precessing-poles|lockstep|stats|live|direct <algorithm> "
                 "[interval [2|4]]",
                 argv[0]);
         return 2;
