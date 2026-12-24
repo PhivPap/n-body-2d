@@ -25,15 +25,43 @@ add_executable(test-camera ${CMAKE_CURRENT_LIST_DIR}/CameraTest.cpp)
 target_link_libraries(test-camera PRIVATE lib-graphics-camera lib-constants lib-logger)
 add_test(NAME camera COMMAND test-camera)
 
-# test-render: colours, render groups and the tone curve's math
-add_executable(test-render ${CMAKE_CURRENT_LIST_DIR}/RenderTest.cpp)
+# test-render [name]: what lib/Render works out on the CPU, a file per module; only the tests whose
+# names contain an argument
+add_executable(test-render
+    ${CMAKE_CURRENT_LIST_DIR}/Render/BodyRadiusTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/BodyVertexTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/BodyVerticesTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/ColorsTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/CueTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/DiscTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/GridTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/LightingTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/RenderGroupsTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/RenderTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/ShadowTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/ToneMathTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/Render/WorldTrailsTest.cpp)
+target_include_directories(test-render PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(test-render PRIVATE lib-graphics-render lib-graphics-named-bodies
         lib-constants lib-logger)
 add_test(NAME render COMMAND test-render)
 
-# test-renderer-gl: the renderer's passes, read back from float buffers. Skipped (77) without a
-# display or float render targets.
-add_executable(test-renderer-gl ${CMAKE_CURRENT_LIST_DIR}/RendererGlTest.cpp)
+# test-renderer-gl [name]: the renderer's passes, a file per pass, read back from float buffers;
+# likewise. Skipped (77) without a display or float render targets.
+add_executable(test-renderer-gl
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/BloomPassTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/DiscPassTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/ExposurePassTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/FloatTargetTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/GridTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/HdrRendererTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/LightShaderTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/LinePassTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/PhosphorPassTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/RendererGlTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/TonemapPassTest.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/RendererGl/WorldTrailPassTest.cpp)
+target_include_directories(test-renderer-gl PRIVATE ${CMAKE_CURRENT_LIST_DIR})
 target_link_libraries(test-renderer-gl PRIVATE lib-graphics-render lib-constants lib-logger
         sfml-window)
 add_test(NAME renderer-gl COMMAND test-renderer-gl)
