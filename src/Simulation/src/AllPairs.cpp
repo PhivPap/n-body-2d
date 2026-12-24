@@ -58,9 +58,15 @@ void AllPairsSim::on_run() {
     }
 }
 
-void AllPairsSim::step(double kick, double drift, double extra_kick) {
-    if (extra_kick != 0.0) {
-        kick_with_extra(kick, extra_kick);
+void AllPairsSim::step(double kick, double drift, const Cadence::Kick& extra) {
+    // The extra forces come from `bodies`, which holds the arrays' positions and velocities until
+    // the step has kicked and drifted them
+    if (extra.evaluate) {
+        extra_accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
+        add_extra_reactions(extra_acc.data(), extra_reactions.data(), 1);
+    }
+    if (extra.kick != 0.0) {
+        kick_with_extra(kick, extra.kick);
     }
     else {
         kick_pairs(bodies.n, x.data(), y.data(), z.data(), mass.data(), vel_x.data(),
@@ -75,16 +81,11 @@ void AllPairsSim::step(double kick, double drift, double extra_kick) {
     }
 }
 
-// The extra forces come from `bodies`, which holds the arrays' positions and velocities until the
-// step has kicked and drifted them. A velocity takes its whole change at once: on its own, an extra
-// kick of a few ulps of the velocity would be rounded by up to a tenth, the more so the more often
-// it kicks (the Sun's J2 on Mercury at 12 s steps, 5 ulps; the fourth-order integrator's middle
-// kicks, under 1), and the error, of a sign that the orbit's phase sets, adds up.
+// A velocity takes its whole change at once: on its own, an extra kick of a few ulps of the velocity
+// would be rounded by up to a tenth, the more so the more often it kicks (the Sun's J2 on Mercury at
+// 12 s steps, 5 ulps; the fourth-order integrator's middle kicks, under 1), and the error, of a sign
+// that the orbit's phase sets, adds up.
 void AllPairsSim::kick_with_extra(double kick, double extra_kick) {
-    if (!extra_forces_known()) {
-        extra_accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
-        add_extra_reactions(extra_acc.data(), extra_reactions.data(), 1);
-    }
     for (uint64_t i = 0; i < bodies.n; i++) {
         dv_x[i] = extra_acc[i].x * extra_kick;
         dv_y[i] = extra_acc[i].y * extra_kick;

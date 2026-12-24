@@ -5,8 +5,6 @@
 #include <cassert>
 #include <random>
 #include <span>
-#include <stack>
-#include <utility>
 
 #include "Constants/Constants.hpp"
 #include "Logger/Distance.hpp"
@@ -337,6 +335,7 @@ Simulation::Simulation(const Config::Simulation& sim_cfg, Bodies& bodies,
           all_pairs_relativity(acts_between_all_pairs(sim_cfg, bodies)),
           extra_forces(!extra_sources.empty() || all_pairs_relativity),
           requested_timestep(sim_cfg.timestep), timestep(sim_cfg.timestep),
+          cadence(extra_forces ? sim_cfg.realism.extra_force_interval : 0),
           tesseral(tesseral_harmonics(extra_sources, body_data)),
           moments(spin_moments(extra_sources, body_data, sim_cfg)),
           extra_torques(extra_sources.size()), opening_torques(extra_sources.size()),
@@ -438,17 +437,7 @@ void Simulation::simulate() {
             for (size_t k = 0; k < sub_steps.size(); k++) {
                 const double drift = sub_steps[k] * timestep;
                 const double kick = velocity_lag + 0.5 * drift;
-                const double extra = extra_kick(kick, k == 0);
-                const bool evaluates = extra != 0.0 && !extra_known;
-                if (evaluates) {
-                    prepare_extra_sources();
-                }
-                step(kick, drift, extra);
-                if (evaluates) {
-                    opening_torques = extra_torques;
-                }
-                spin_kick += extra;
-                extra_known = false;
+                take_step(kick, drift, cadence.step(kick, velocity_lag, timestep, k == 0));
                 velocity_lag = 0.5 * drift;
                 positions_time += drift;
             }
@@ -456,17 +445,7 @@ void Simulation::simulate() {
             post_iteration();
         }
         if (velocity_lag > 0.0) {
-            const double extra = closing_extra_kick();
-            if (extra != 0.0) {
-                prepare_extra_sources();
-            }
-            step(velocity_lag, 0.0, extra);
-            // Its accelerations open the next block if one starts there (every step at K = 1)
-            if (extra != 0.0 && (sim_cfg.realism.extra_force_interval == 1 || extra_steps == 0)) {
-                opening_torques = extra_torques;
-            }
-            spin_kick += extra;
-            extra_known = extra != 0.0;
+            take_step(velocity_lag, 0.0, cadence.synchronize(velocity_lag));
             velocity_lag = 0.0;
         }
         // `bodies` must hold the final state before the simulation is reported finished
@@ -480,6 +459,20 @@ void Simulation::simulate() {
         finished = true;
         Log::info("Simulation {}", error ? "stopped by an error" : "finished");
     }
+}
+
+// A step(), before which the extra forces' sources are brought to the positions' time if it
+// evaluates them, and whose extra kick the sources' spins take too
+void Simulation::take_step(double kick, double drift, const Cadence::Kick& extra) {
+    if (extra.evaluate) {
+        extra_lag = extra.lag;
+        prepare_extra_sources();
+    }
+    step(kick, drift, extra);
+    if (extra.opens_block) {
+        opening_torques = extra_torques;
+    }
+    spin_kick += extra.kick;
 }
 
 // Before an evaluation of the extra forces: the spins take the extra kicks since the last one with
@@ -503,53 +496,6 @@ void Simulation::prepare_extra_sources() {
         }
     }
     spin_kick = 0.0;
-}
-
-// The extra forces' kick in the next (sub-)step, whose Newtonian kick is `kick`, starting a step if
-// `step_start`: an impulse splitting. They are evaluated at the start of every block of
-// K = extra_force_interval steps, kick by half the block's steps' worth then and by the rest at its
-// end, fused with the next block's first half; at K = 1 that is with every Newtonian kick, the
-// fourth-order integrator's sub-steps' too. The block's kicks add up to its duration, whatever the
-// timesteps. A synchronization kicked by the part of the block that had elapsed, which the next
-// step takes back with the same accelerations (extra_forces_known()): the block goes on, and a
-// paused run only differs from an uninterrupted one by rounding.
-double Simulation::extra_kick(double kick, bool step_start) {
-    const uint32_t interval = sim_cfg.realism.extra_force_interval;
-    if (!extra_forces) {
-        return 0.0;
-    }
-    if (interval == 1) {
-        return kick;
-    }
-    if (!step_start) {
-        return 0.0;
-    }
-    extra_lag = extra_elapsed - extra_opened - extra_synchronized - velocity_lag;
-    double extra = -std::exchange(extra_synchronized, 0.0);
-    if (extra_steps == 0) {
-        const double opening = 0.5 * interval * timestep;
-        extra += extra_elapsed - extra_opened + opening;
-        extra_opened = opening;
-        extra_elapsed = 0.0;
-    }
-    extra_steps = (extra_steps + 1) % interval;
-    extra_elapsed += timestep;
-    return extra;
-}
-
-// The extra forces' share of the closing half kick, which synchronizes the velocities with the
-// positions: the part of the block that elapsed, less the kick ahead of it (negative before the
-// block's middle)
-double Simulation::closing_extra_kick() {
-    if (!extra_forces) {
-        return 0.0;
-    }
-    if (sim_cfg.realism.extra_force_interval == 1) {
-        return velocity_lag;
-    }
-    extra_lag = extra_elapsed - extra_opened - velocity_lag;
-    extra_synchronized = extra_elapsed - extra_opened;
-    return extra_synchronized;
 }
 
 // The stats then count the iteration that ended, which the positions' time includes
@@ -622,10 +568,6 @@ double Simulation::get_velocity_lag() const {
 
 double Simulation::get_extra_lag() const {
     return extra_lag;
-}
-
-bool Simulation::extra_forces_known() const {
-    return extra_known;
 }
 
 // The terms between all pairs, then those of each source in turn, each in a loop over the bodies

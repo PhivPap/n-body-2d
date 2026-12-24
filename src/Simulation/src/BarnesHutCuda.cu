@@ -29,7 +29,7 @@
 //  2. compute_keys:      Hilbert key of every body within the root cell
 //  3. CUB radix sort of the keys, then reorder_bodies gathers the bodies into Hilbert order
 //  4. locate_sources, compute_extra_forces, add_extra_reactions: only in iterations that evaluate
-//                        the extra forces (Simulation::step's extra_kick), of the relativistic or
+//                        the extra forces (Cadence::Kick::evaluate), of the relativistic or
 //                        oblate bodies, which locate_sources finds among the sorted bodies: every
 //                        body's acceleration by them, and theirs in return
 //  5. build_lower_nodes, build_upper_nodes: the compressed octree of the sorted bodies, from their
@@ -1513,31 +1513,30 @@ void BarnesHutCuda::queue_extra_forces() {
             reaction_sums_d, grid, extra_acc_d);
 }
 
-void BarnesHutCuda::step(double kick, double drift, double extra_kick) {
+void BarnesHutCuda::step(double kick, double drift, const Cadence::Kick& extra) {
     if (n == 0) {
         return;
     }
     const uint32_t grid = (n + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    // Known extra forces are in the bodies' order still: they haven't moved since, so the sorted
-    // ones keep their keys and order
-    const bool evaluate_extra = extra_kick != 0.0 && !extra_forces_known();
-    const double3* const extra_acc = extra_kick != 0.0 ? extra_acc_d : nullptr;
+    // Without an evaluation, the last one's accelerations are in the bodies' order still: they
+    // haven't moved since, so the sorted ones keep their keys and order
+    const double3* const extra_acc = extra.kick != 0.0 ? extra_acc_d : nullptr;
 
     Kernel::start_iteration<<<1, 1, 0, stream>>>(epsilon_squared,
             Constants::Simulation::G * total_mass, counters_d, frame_d);
     // Stage the bodies for the copy to the host, unless the previous copy is still in flight
     const bool copy = cudaEventQuery(copy_done) == cudaSuccess;
     if (direct) {
-        if (evaluate_extra) {
+        if (extra.evaluate) {
             queue_extra_forces();
         }
         if (massive_count > 0) {
             Kernel::kick_massive<<<massive_count, BLOCK_SIZE, 0, stream>>>(massive_index_d,
                     massive_mu_d, massive_count, pos_d, mass_d, frame_d, extra_acc,
-                    epsilon_squared, kick, extra_kick, vel_d, massive_hi_d, massive_lo_d);
+                    epsilon_squared, kick, extra.kick, vel_d, massive_hi_d, massive_lo_d);
         }
         Kernel::direct_forces<<<grid, BLOCK_SIZE, 0, stream>>>(massive_hi_d, massive_lo_d,
-                massive_count, mass_d, frame_d, extra_acc, n, kick, extra_kick, drift, counters_d,
+                massive_count, mass_d, frame_d, extra_acc, n, kick, extra.kick, drift, counters_d,
                 pos_d, vel_d, copy ? pos_out_d : nullptr, copy ? vel_out_d : nullptr);
     }
     else {
@@ -1552,7 +1551,7 @@ void BarnesHutCuda::step(double kick, double drift, double extra_kick) {
         std::swap(mass_d, mass_alt_d);
         std::swap(id_d, id_alt_d);
 
-        if (evaluate_extra) {
+        if (extra.evaluate) {
             queue_extra_forces();
         }
 
@@ -1564,7 +1563,7 @@ void BarnesHutCuda::step(double kick, double drift, double extra_kick) {
         for (const bool retry_pass : {false, true}) {
             Kernel::compute_forces<<<force_blocks, FORCE_WARPS * WARP_SIZE, 0, stream>>>(nodes_d,
                     children_d, body_hi_d, body_lo_d, frame_d, root_d, key_delta_d, id_d,
-                    extra_acc, n, kick, extra_kick, drift, retry_pass, counters_d, retry_bodies_d,
+                    extra_acc, n, kick, extra.kick, drift, retry_pass, counters_d, retry_bodies_d,
                     stacks_d, pos_d, vel_d, copy ? pos_out_d : nullptr,
                     copy ? vel_out_d : nullptr);
         }

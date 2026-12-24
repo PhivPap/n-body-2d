@@ -10,6 +10,7 @@
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
 #include "RLCaller/RLCaller.hpp"
+#include "Simulation/Cadence.hpp"
 #include "Simulation/Eih.hpp"
 #include "Simulation/ExtraForces.hpp"
 #include "StopWatch/StopWatch.hpp"
@@ -74,13 +75,8 @@ protected:
     // last (sub-)step while the simulation runs, 0 after a synchronization
     double get_velocity_lag() const;
     // How much further behind the positions the extra forces' share of those velocities is, when
-    // step() evaluates them: 0 if they kick every step
+    // step() evaluates them (Cadence::Kick::lag)
     double get_extra_lag() const;
-    // Whether step() kicks by the extra forces' accelerations that it evaluated last rather than
-    // evaluating them: after a synchronization that evaluated them, at the same positions. They
-    // are those that the step would have had without the synchronization, while evaluating them
-    // again would take the synchronized velocities, so that the run would depend on its pauses.
-    bool extra_forces_known() const;
     // Sets acc[first..last - 1] to the extra forces' accelerations of those bodies, from their
     // positions and velocities in `bodies` before the step changes them, and reactions[s] to the
     // acceleration that they give extra_sources[s] in return. The velocities may lag the positions
@@ -96,13 +92,13 @@ protected:
             uint32_t slices);
 
     // Updates the velocities by the accelerations at the current positions times `kick` and, unless
-    // `extra_kick` is 0, by the extra forces' accelerations there times `extra_kick`, then the
-    // positions by the velocities times `drift`, which may be negative (the fourth-order
-    // integrator's middle sub-step). The extra forces are evaluated only when `extra_kick` isn't
-    // 0, which it always is without extra forces, unless extra_forces_known().
+    // `extra.kick` is 0, as it always is without extra forces, by the extra forces' accelerations
+    // there times `extra.kick`, then the positions by the velocities times `drift`, which may be
+    // negative (the fourth-order integrator's middle sub-step). The extra forces are evaluated
+    // first if `extra.evaluate`: if not, their accelerations are those that a step evaluated last.
     // Runs on the simulation thread that run() starts and pause() joins: derived destructors must
     // pause a running simulation.
-    virtual void step(double kick, double drift, double extra_kick) = 0;
+    virtual void step(double kick, double drift, const Cadence::Kick& extra) = 0;
     // Brings `bodies` up to date, on the simulation thread before it stops
     virtual void sync_bodies_to_host() {}
     // On the thread calling run() or pause(), before the simulation thread starts or after it
@@ -129,15 +125,8 @@ private:
     // The velocities are this much time behind the positions, ahead if negative (the fourth-order
     // integrator's middle sub-step goes back in time)
     double velocity_lag = 0.0;
-    double extra_lag = 0.0;     // see get_extra_lag()
-    // The extra forces every `extra_force_interval` steps: the block of steps since they were
-    // evaluated, its duration, the kick ahead of it given then, and the kick that the last
-    // synchronization added, which the next step takes back (see extra_kick())
-    uint32_t extra_steps = 0;
-    double extra_elapsed = 0.0;
-    double extra_opened = 0.0;
-    double extra_synchronized = 0.0;
-    bool extra_known = false;  // see extra_forces_known()
+    double extra_lag = 0.0;  // see get_extra_lag()
+    Cadence cadence;         // of the extra forces
     // The tesseral harmonics of the extra forces' sources, by source
     const std::vector<ExtraForces::Tesseral> tesseral;
     // The time of the positions since the start, which the sources' frames turn with: the steps'
@@ -159,9 +148,8 @@ private:
     mutable Eih::Arrays all_pairs;
 
     void simulate();
+    void take_step(double kick, double drift, const Cadence::Kick& extra);
     void prepare_extra_sources();
-    double extra_kick(double kick, bool step_start);
-    double closing_extra_kick();
     void post_iteration();
     void update_stats();
 };

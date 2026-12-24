@@ -114,7 +114,7 @@ private:
     void init_device_resources();
     void release_device_resources();
     void queue_extra_forces();
-    void step(double kick, double drift, double extra_kick) override;
+    void step(double kick, double drift, const Cadence::Kick& extra) override;
     void copy_bodies_to_host_async();
     void sync_bodies_to_host() override;
     void on_pause() override;

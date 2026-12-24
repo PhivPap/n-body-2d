@@ -24,7 +24,7 @@ private:
     std::vector<double> dv_x, dv_y, dv_z;
 
     void on_run() override;
-    void step(double kick, double drift, double extra_kick) override;
+    void step(double kick, double drift, const Cadence::Kick& extra) override;
     // Kicks the velocities by the accelerations times `kick` and the extra forces' times
     // `extra_kick`, summed before the velocities take them
     void kick_with_extra(double kick, double extra_kick);

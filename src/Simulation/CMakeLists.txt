@@ -7,6 +7,7 @@ set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 # Add library
 add_library(${PROJECT_NAME} 
         ${CMAKE_CURRENT_LIST_DIR}/src/Simulation.cpp 
+        ${CMAKE_CURRENT_LIST_DIR}/src/Cadence.cpp
         ${CMAKE_CURRENT_LIST_DIR}/src/AllPairs.cpp 
         ${CMAKE_CURRENT_LIST_DIR}/src/BarnesHut.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)

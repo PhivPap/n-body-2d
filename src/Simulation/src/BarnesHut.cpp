@@ -222,7 +222,7 @@ void BarnesHut::run_task(uint32_t thread) {
     }
 }
 
-void BarnesHut::step(double kick, double drift, double extra_kick) {
+void BarnesHut::step(double kick, double drift, const Cadence::Kick& extra) {
     if (bodies.n == 0) {
         return;  // no tree to build
     }
@@ -247,7 +247,7 @@ void BarnesHut::step(double kick, double drift, double extra_kick) {
     root_z = 0.5 * (bounds.min_z + bounds.max_z - root_size);
 
     // Every thread computes the extra forces on a slice of the bodies, before any is kicked
-    if (extra_kick != 0.0 && !extra_forces_known()) {
+    if (extra.evaluate) {
         sw_extra.resume();
         parallel([this](uint32_t thread) {
             extra_accelerations(bodies.n * thread / n_threads, bodies.n * (thread + 1) / n_threads,
@@ -267,7 +267,7 @@ void BarnesHut::step(double kick, double drift, double extra_kick) {
 
     sw_walk.resume();
     next_item = 0;
-    parallel([this, kick, drift, extra_kick](uint32_t thread) {
+    parallel([this, kick, drift, extra_kick = extra.kick](uint32_t thread) {
         walk_groups(thread, kick, drift, extra_kick);
     });
     sw_walk.pause();

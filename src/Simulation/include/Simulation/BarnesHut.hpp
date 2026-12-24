@@ -85,7 +85,7 @@ private:
 
     void on_run() override;
     void on_pause() override;
-    void step(double kick, double drift, double extra_kick) override;
+    void step(double kick, double drift, const Cadence::Kick& extra) override;
     void worker_task(uint32_t thread);
     void parallel(const std::function<void(uint32_t)>& thread_task);
     void run_task(uint32_t thread);
