@@ -353,7 +353,8 @@ void test_all_errors(const fs::path& dir) {
                     "Config::Simulation::softening_factor 0.5 not within allowed range [0, 0.2]",
                     "Config::Simulation needs exactly one of softening_factor and "
                     "softening_length_m",
-                    "Config::Graphics::resolution must be [width, height], not [1600]",
+                    "Config::Graphics::resolution must be [width, height], whole numbers from 0 "
+                    "to 65535, not [1600]",
                     "Config::Graphics::fps 0 not within allowed range [1, 512]",
                     "Config::Graphics::camera::target_m must be [x, y, z], not [1,2]",
                     "Config::Graphics::camera::projection `Fisheye` is not one of `Perspective`, "
@@ -393,6 +394,27 @@ void test_all_errors(const fs::path& dir) {
     check_errors(dir, [&] { parse_text(dir, "[]"); }, {"`" + path + "` is not a JSON object"});
     const std::string missing = (dir / "missing.json").string();
     check_errors(dir, [&] { Config config(missing); }, {"Can't open `" + missing + "`"});
+}
+
+// A number that a key's type can't hold is refused as it is written, not cut or wrapped into one
+// that is valid, while a whole number may be written as any number is
+void test_numbers(const fs::path& dir) {
+    for (const std::string key : {"/Simulation/iterations", "/Simulation/threads",
+                 "/Simulation/realism/extra_force_interval", "/Graphics/fps"}) {
+        for (const json& value : {json(-1), json(1.5), json(-0.5), json(1e20), json(true)}) {
+            check_mistyped(dir, key, value);
+        }
+    }
+    check_mistyped(dir, "/Graphics/fps", 65536 + 100);
+    check_mistyped(dir, "/Simulation/realism/extra_force_interval", (uint64_t{1} << 32) + 1);
+    check_mistyped(dir, "/Graphics/resolution", {65536 + 1600, 900});
+    check_mistyped(dir, "/Graphics/resolution", {1600, 900.5});
+    check_mistyped(dir, "/Graphics/panel_update_hz", true);
+    check_mistyped(dir, "/Simulation/theta", false);
+    CHECK(parse(dir, with("/Graphics/fps", 100.0)).graphics.fps == 100);
+    CHECK(parse(dir, with("/Simulation/iterations", 1e10)).sim.iterations == 10'000'000'000);
+    constexpr uint64_t most = std::numeric_limits<uint64_t>::max();
+    CHECK(parse(dir, with("/Simulation/iterations", most)).sim.iterations == most);
 }
 
 // Every field of an entry is optional, and the pole becomes a unit vector
@@ -880,6 +902,7 @@ int main(int argc, const char* argv[]) {
         test_every_key(dir.path);
         test_switches(dir.path);
         test_all_errors(dir.path);
+        test_numbers(dir.path);
         test_body_data(dir.path);
         test_paths(dir.path);
         test_algorithm_case(dir.path);

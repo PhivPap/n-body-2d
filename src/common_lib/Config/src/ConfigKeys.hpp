@@ -4,11 +4,14 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <optional>
 #include <ranges>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -153,13 +156,20 @@ inline constexpr std::string_view TYPE_NAME<std::optional<T>> = TYPE_NAME<T>;
 template <>
 inline constexpr std::string_view TYPE_NAME<bool> = "true or false";
 template <>
+inline constexpr std::string_view TYPE_NAME<uint16_t> = "a whole number from 0 to 65535";
+template <>
+inline constexpr std::string_view TYPE_NAME<uint32_t> = "a whole number from 0 to 4294967295";
+template <>
+inline constexpr std::string_view TYPE_NAME<uint64_t> = "a whole number of 0 or more";
+template <>
 inline constexpr std::string_view TYPE_NAME<std::chrono::duration<double>> = "a number";
 template <>
 inline constexpr std::string_view TYPE_NAME<std::string> = "a string";
 template <>
 inline constexpr std::string_view TYPE_NAME<fs::path> = "a string";
 template <>
-inline constexpr std::string_view TYPE_NAME<sf::Vector2<uint16_t>> = "[width, height]";
+inline constexpr std::string_view TYPE_NAME<sf::Vector2<uint16_t>> =
+        "[width, height], whole numbers from 0 to 65535";
 template <>
 inline constexpr std::string_view TYPE_NAME<sf::Vector3<double>> = "[x, y, z]";
 template <>
@@ -168,6 +178,28 @@ template <>
 inline constexpr std::string_view TYPE_NAME<Tesseral> = "an array of arrays of [C, S] pairs";
 
 void read(const json& j, auto& member) {
+    j.get_to(member);
+}
+// Only a number that the member can hold: get_to() takes true for 1, cuts fractions off and wraps
+// what is out of the type's range into it (an fps of 65636 was 100)
+template <typename T>
+    requires(std::is_arithmetic_v<T> && !std::is_same_v<T, bool>)
+void read(const json& j, T& member) {
+    bool holds = j.is_number();
+    if constexpr (std::is_integral_v<T>) {
+        static_assert(std::is_unsigned_v<T>);
+        if (j.is_number_unsigned()) {
+            holds = j.get<uint64_t>() <= std::numeric_limits<T>::max();
+        }
+        else if (holds) {  // below 0, or written with a point or an exponent: 1e10
+            const double x = j.get<double>();
+            holds = x >= 0.0 && x < std::ldexp(1.0, std::numeric_limits<T>::digits)
+                    && x == std::floor(x);
+        }
+    }
+    if (!holds) {
+        throw std::runtime_error("Not a number that the member can hold");
+    }
     j.get_to(member);
 }
 void read(const json& j, std::chrono::duration<double>& seconds);

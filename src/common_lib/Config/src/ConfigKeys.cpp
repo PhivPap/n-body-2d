@@ -44,7 +44,8 @@ void read(const json& j, std::chrono::duration<double>& seconds) {
 // More numbers than a size or a point has are ignored, but a direction has 3 and a pair of
 // coefficients 2
 void read(const json& j, sf::Vector2<uint16_t>& size) {
-    size = {j.at(0), j.at(1)};
+    read(j.at(0), size.x);
+    read(j.at(1), size.y);
 }
 
 void read(const json& j, sf::Vector3<double>& v) {
