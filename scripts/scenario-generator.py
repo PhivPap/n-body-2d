@@ -198,14 +198,13 @@ DIRECT_MASSIVE_MAX = 256
 # Simulation.realism's toggles (Config::Simulation::Realism::OPTIONS): what of the Bodies section
 # acts, the relativistic bodies' 1PN fields (or with all_pairs_relativity, which refines it on All
 # Pairs, every body's: the EIH equations) and the oblate bodies' zonal harmonics, and the
-# fourth-order integrator, which isn't an extra force: each step is FOURTH_ORDER_STEPS leapfrog
-# steps (Yoshida's), every step's force evaluations
+# fourth-order integrator, which isn't an extra force: each step is three leapfrog steps
+# (Yoshida's), each with its force evaluations
 REALISM_OPTIONS = ("relativity", "all_pairs_relativity", "oblateness", "precessing_poles",
         "tesseral", "tides", "fourth_order")
 # An option that refines another: precessing poles turn the oblate bodies' spins
 REALISM_NEEDS = {"all_pairs_relativity": "relativity", "precessing_poles": "oblateness"}
 INTEGRATOR_OPTIONS = ("fourth_order",)
-FOURTH_ORDER_STEPS = 3
 # The Solar System's physics, which solar-system-1976's checks against JPL need: the Sun's
 # relativity and the bodies' zonal harmonics; and what it turns on, with the precessing poles of
 # the Earth and Mars, Mars' tesseral harmonics and their tides
@@ -221,7 +220,6 @@ VIEW_FILL = 0.92  # fraction of the window's height the requested view's diamete
 FOV_DEG = 45.0  # the camera's vertical field of view
 
 COLOR_MODES = ("White", "Groups", "Speed", "Doppler", "Density")  # Graphics.render.color_mode
-EXPOSURE_EV_RANGE = (-10.0, 10.0)
 GROUP_BRIGHTNESS_RANGE = (0.0, 16.0)  # 0 draws a group as hidden
 ALBEDO_MAX = 2.0
 # Bodies are named unless their id group (id_group()) is a population: more than
@@ -1309,13 +1307,6 @@ def scaled(n, scale, minimum=1):
 # The ecliptic of J2000 is turned from the ICRF's equator by the obliquity of the IAU 1976 system,
 # as JPL Horizons' ecliptic frame is
 OBLIQUITY_J2000 = 84381.448 / 3600 * DEG
-
-
-def icrf_to_ecliptic(ra, dec):
-    """The unit vector of an ICRF direction (right ascension and declination [deg]) in the ecliptic
-    and equinox of J2000."""
-    ra, dec = ra * DEG, dec * DEG
-    return ecliptic([math.cos(dec) * math.cos(ra), math.cos(dec) * math.sin(ra), math.sin(dec)])
 
 
 def ecliptic(v):
