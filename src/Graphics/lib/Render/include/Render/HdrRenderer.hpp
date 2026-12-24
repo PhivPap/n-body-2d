@@ -1,19 +1,21 @@
 #pragma once
 
-#include <array>
-#include <cstdint>
-#include <optional>
 #include <span>
 #include <vector>
 
 #include "Camera/Projection.hpp"
-#include "Config/Config.hpp"
-#include "Constants/Constants.hpp"
+#include "Render/BloomPass.hpp"
 #include "Render/BodyVertices.hpp"
 #include "Render/Disc.hpp"
-#include "Render/Lighting.hpp"
+#include "Render/DiscPass.hpp"
+#include "Render/ExposurePass.hpp"
+#include "Render/HdrFrame.hpp"
+#include "Render/LightShader.hpp"
+#include "Render/LinePass.hpp"
+#include "Render/PhosphorPass.hpp"
 #include "Render/RenderGroups.hpp"
-#include "Render/Shadow.hpp"
+#include "Render/TonemapPass.hpp"
+#include "Render/WorldTrailPass.hpp"
 #include "SFML/Graphics.hpp"
 
 
@@ -29,40 +31,11 @@
 // their real size (Disc.hpp) are opaque discs of light: the nearest of each pixel hides what is
 // behind it (other discs, bodies, trail segments and world trails, by their depth codes) by as
 // much as it covers the pixel, and so it hides what is drawn on the window under the light (the
-// grid) and over it (draw_lines(): orbits), lit or not.
+// grid) and over it (draw_lines(): orbits), lit or not. Each of these steps is a pass, a class of
+// its own with its shaders and buffers; this one orders them.
 class HdrRenderer {
 public:
-    // How a frame is drawn
-    struct Frame {
-        Config::Graphics::ColorMode color_mode;
-        uint8_t body_diameter_px;
-        double trails_fade_s;               // 0: no trails
-        bool paused;                        // trails freeze, no segments
-        double frame_time_s;                // wall time since the previous frame, capped
-        float velocity_scale;               // m/s, Speed and Doppler
-        double exposure_ev;
-        std::optional<float> locked_white;  // bodies/px while the exposure is locked
-        float stretch;                      // faint light lifted: the curve's softening over it
-        bool bloom;
-        float depth_cue = 0.f;              // k: CUE_DEPTH_EXPONENT, 0 in orthographic
-        // The light in absolute terms over this frame's, relative to the camera's target (Cue.hpp):
-        // the auto exposure's memory, and a locked white point given in absolute terms, are in
-        // absolute terms, so that zooming alone changes no body's light
-        double exposure_gain = 1.0;
-        // The stars that light the lit discs (Disc::append()): their camera coordinates and radii
-        // over d_t (Lighting.hpp)
-        int light_count = 0;
-        std::array<sf::Glsl::Vec4, Lighting::LIGHTS_MAX> lights{};
-        // A scene lit by stars, whose light is reflected, and its stars, which the exposure
-        // doesn't meter: circles in window pixels (y down)
-        bool reflected = false;
-        int unmetered_count = 0;
-        std::array<sf::Glsl::Vec3, Lighting::UNMETERED_MAX> unmetered{};
-        // How far the white point goes, in log space, from that of all the light up to that of
-        // the light on discs (ToneMath::disc_white_share() of the largest one it meters): 0, not
-        // at all
-        float disc_white_share = 0.f;
-    };
+    using Frame = HdrFrame;  // how a frame is drawn
 
     // Throws std::runtime_error without float render targets or geometry shaders
     explicit HdrRenderer(sf::Vector2u size);
@@ -117,79 +90,19 @@ public:
     std::vector<float> read_nearest_discs(sf::IntRect rect);
 
 private:
-    sf::RenderTexture deposits;                 // this frame's light
+    // The buffers that several passes draw onto; the others are their passes'
+    sf::RenderTexture deposits;            // this frame's light
     // This frame's trail segments, then the light of the bodies with a radius
     sf::RenderTexture swept;
-    std::array<sf::RenderTexture, 2> trails;    // ping-pong: the previous frame's, this frame's
-    sf::RenderTexture world_trails;             // with a depth buffer, see the segment shader
-    // The nearest disc of each pixel, with a depth buffer: made with the first discs, see the disc
-    // shader. Their data, a row each (upload_discs()).
-    sf::RenderTexture nearest_discs;
-    sf::Texture disc_data;
-    sf::Texture ring_data;                      // the rings' covered shares, a row each
-    std::vector<sf::Glsl::Vec4> disc_texels;
-    sf::RenderTexture blocks;                   // the deposits' brightest light per block
-    sf::RenderTexture histogram;                // of the blocks' light, in log2 bins
-    std::array<sf::RenderTexture, 2> exposure;  // 1x1, ping-pong: the auto white point
-    // Bloom: the light above the threshold, at 1/2 to 1/2^BLOOM_LEVELS of the size, then each
-    // level with the blurred smaller ones added
-    std::array<sf::RenderTexture, Constants::Graphics::BLOOM_LEVELS> bloom_levels;
-    uint32_t trail_index = 0;                   // the trail buffer last drawn
-    uint32_t exposure_index = 0;
-    sf::RenderTexture* image = &deposits;       // what the last frame showed
-    sf::Shader* tonemap = nullptr;              // and the tonemap that shows it, see present()
-    bool discs_shown = false;                   // the last frame had discs: nearest_discs is its
-    bool trails_shown = false;                  // last frame
-    bool trails_cleared = true;                 // the trails start anew
-    bool snap_exposure = true;                  // the white point jumps to the measured one
-    double exposure_gain = 1.0;                 // the last frame's
-    float white_quantile = 0.f;                 // the auto white point's quantile last set
-    float disc_share = -1.f;                    // its share of the way to the discs' last set
-    uint32_t frame_count = 0;                   // moves the dither
-    std::array<uint8_t, 256> group_drawn{};     // per group index (any 8-bit one)
-    std::vector<sf::Vector2f> previous;         // the bodies' positions last frame
-    bool previous_valid = false;                // in this view, while trails run
-    sf::VertexArray segments{sf::PrimitiveType::Lines};
-    sf::VertexBuffer segment_buffer{sf::PrimitiveType::Lines, sf::VertexBuffer::Usage::Stream};
-    sf::VertexArray block_points{sf::PrimitiveType::Points};  // one per block, for the histogram
-    // The light shaders: for bodies, as points; for Speed and Doppler; behind discs (DISCS);
-    // likewise for trail segments, as lines, and world trails' segments; for discs, and the nearest
-    // disc's depth
-    sf::Shader deposit_shader;
-    sf::Shader velocity_deposit_shader;
-    sf::Shader occluded_deposit_shader;
-    sf::Shader occluded_velocity_deposit_shader;
-    sf::Shader segment_shader;
-    sf::Shader velocity_segment_shader;
-    sf::Shader occluded_segment_shader;
-    sf::Shader occluded_velocity_segment_shader;
-    sf::Shader world_shader;
-    sf::Shader velocity_world_shader;
-    sf::Shader occluded_world_shader;
-    sf::Shader occluded_velocity_world_shader;
-    sf::Shader disc_shader;
-    sf::Shader velocity_disc_shader;
-    sf::Shader disc_depth_shader;
-    sf::Shader trail_shader;
-    // The exposure: the blocks' light, but for the stars of a lit scene, with the light on discs,
-    // and both; its histogram and the white point, of all the light and with the discs' own
-    std::array<sf::Shader, 4> reduce_shaders;
-    std::array<sf::Shader, 2> histogram_shaders;
-    std::array<sf::Shader, 2> white_shaders;
-    // The tonemap: plain, with world trails, with discs (DISCS), and with both
-    std::array<sf::Shader, 4> tonemap_shaders;
-    sf::Shader bloom_prefilter_shader;
-    sf::Shader bloom_down_shader;
-    sf::Shader bloom_up_shader;
-    sf::Shader line_shader;  // draw_lines()'s, behind discs
-
-    std::array<sf::Shader*, 15> light_shaders();  // the fifteen above
-    void upload_discs(const Disc::Batch& discs);
-    void draw_disc_depths(const Disc::Batch& discs);
-    void draw_world_trails(const sf::VertexArray& world_segments, const Frame& frame,
-            float ev_scale, bool discs);
-    void update_segments(const sf::VertexArray& bodies, const Frame& frame);
-    void draw_trails(const Frame& frame, float ev_scale);
-    void measure_exposure(const Frame& frame, bool discs);
-    void draw_bloom(float locked_white, float ev_scale);
+    sf::RenderTexture* image = &deposits;  // what the last frame showed
+    DiscPass disc_pass;
+    LightShader points{{"deposit.vert", "deposit.frag"}, &disc_pass.nearest()};
+    ExposurePass exposure{disc_pass.nearest()};
+    PhosphorPass phosphor{deposits.getTexture(), swept.getTexture(), disc_pass.nearest()};
+    WorldTrailPass world_trails{disc_pass.nearest()};
+    BloomPass bloom;
+    TonemapPass tonemap{{.deposits = deposits.getTexture(), .sized = swept.getTexture(),
+            .world_trails = world_trails.image().getTexture(),
+            .nearest_discs = disc_pass.nearest(), .bloom = bloom.glow().getTexture()}};
+    LinePass line_pass{disc_pass.nearest()};
 };

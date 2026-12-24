@@ -35,6 +35,26 @@ void resize_float_target(sf::RenderTexture& target, sf::Vector2u size, uint32_t 
     target.display();
 }
 
+void resize_depth_tested_target(sf::RenderTexture& target, sf::Vector2u size) {
+    resize_float_target(target, size, 24);
+    // SFML sets a target's GL states anew at its first draw, which would turn off the depth test
+    // that draw_depth_tested() enables: set them now
+    target.resetGLStates();
+}
+
+// Raw GL that SFML's state cache doesn't track
+void draw_depth_tested(sf::RenderTexture& target, const sf::Drawable& drawable,
+        const sf::RenderStates& states, bool ties) {
+    target.clear(sf::Color::Transparent);  // and its framebuffer bound
+    glClearDepth(1.0);
+    glClear(GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(ties ? GL_LEQUAL : GL_LESS);
+    target.draw(drawable, states);
+    glDisable(GL_DEPTH_TEST);
+    target.display();
+}
+
 void write_float_texture(sf::Texture& texture, sf::Vector2u size, const float* rgba) {
     if (texture.getSize() != size && !texture.resize(size)) {
         throw std::runtime_error("Failed to create a float texture");

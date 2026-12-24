@@ -119,3 +119,28 @@ sf::Shader load_shader(const std::vector<std::string_view>& files,
     }
     return shader;
 }
+
+
+ShaderVariants::ShaderVariants(const std::vector<std::string_view>& files,
+        const std::vector<std::string_view>& options,
+        const std::vector<std::string_view>& always) {
+    for (size_t variant = 0; variant < size_t{1} << options.size(); variant++) {
+        std::vector<std::string_view> defines = always;
+        for (size_t bit = 0; bit < options.size(); bit++) {
+            if (variant >> bit & 1) {
+                defines.push_back(options[bit]);
+            }
+        }
+        shaders.push_back(load_shader(files, defines));
+    }
+}
+
+std::vector<sf::Shader*> ShaderVariants::with(size_t options) {
+    std::vector<sf::Shader*> found;
+    for (size_t variant = 0; variant < shaders.size(); variant++) {
+        if ((variant & options) == options) {
+            found.push_back(&shaders[variant]);
+        }
+    }
+    return found;
+}

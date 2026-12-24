@@ -33,18 +33,26 @@ add_custom_command(OUTPUT ${shader_files}
 
 # Add library
 add_library(${PROJECT_NAME}
+    ${CMAKE_CURRENT_LIST_DIR}/src/BloomPass.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/BodyRadius.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/BodyVertices.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Colors.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Disc.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/ToneMath.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/RenderGroups.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/DiscPass.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/ExposurePass.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/FloatTarget.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/Grid.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/HdrRenderer.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Lighting.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/LightShader.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/LinePass.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/PhosphorPass.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/RenderGroups.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Shader.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Shadow.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/Grid.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/TonemapPass.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/ToneMath.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/WorldTrailPass.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/WorldTrails.cpp
     ${shader_files})
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)
