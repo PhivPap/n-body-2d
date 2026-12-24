@@ -82,10 +82,10 @@ void AllPairsSim::step(double kick, double drift, const Cadence::Kick& extra) {
     }
 }
 
-// A velocity takes its whole change at once: on its own, an extra kick of a few ulps of the velocity
-// would be rounded by up to a tenth, the more so the more often it kicks (the Sun's J2 on Mercury at
-// 12 s steps, 5 ulps; the fourth-order integrator's middle kicks, under 1), and the error, of a sign
-// that the orbit's phase sets, adds up.
+// A velocity takes its whole change at once: on its own, an extra kick of a few ulps of the
+// velocity would be rounded by up to a tenth, the more so the more often it kicks (the Sun's J2 on
+// Mercury at 12 s steps, 5 ulps; the fourth-order integrator's middle kicks, under 1), and the
+// error, of a sign that the orbit's phase sets, adds up.
 void AllPairsSim::kick_with_extra(double kick, double extra_kick) {
     for (uint64_t i = 0; i < bodies.n; i++) {
         dv_x[i] = extra_acc[i].x * extra_kick;

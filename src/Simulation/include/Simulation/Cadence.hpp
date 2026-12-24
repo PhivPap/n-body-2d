@@ -17,8 +17,8 @@ public:
         // The velocities change by their accelerations times this: 0 if they don't kick
         double kick = 0.0;
         // Whether those are evaluated first, at the positions where the (sub-)step starts. If not,
-        // they are the last evaluation's, by a synchronization at the same positions: those that the
-        // step would have had without it. Evaluated again, they would take the synchronized
+        // they are the last evaluation's, by a synchronization at the same positions: those that
+        // the step would have had without it. Evaluated again, they would take the synchronized
         // velocities, so that the run would depend on its pauses.
         bool evaluate = false;
         // Whether that evaluation opens a block: a synchronization's within one doesn't

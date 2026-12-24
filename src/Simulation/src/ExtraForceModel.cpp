@@ -349,10 +349,10 @@ double ExtraForceModel::get_extra_lag() const {
 // The spins take the extra kicks since the last evaluation with its torques, as the velocities took
 // them with its accelerations, the sources' poles and their tides' spins follow them, and the
 // sources' frames turn to the positions' time. Having taken the velocities' extra kicks, the spins
-// lag the positions as their extra share does: the poles and the tides' spins come from them brought
-// forward by the torques that opened the last block (as the 1PN term brings the velocities forward
-// by their pulls), which leaves an error of the second order in the step. Half a step behind, a pole
-// that precesses made the integrators first order.
+// lag the positions as their extra share does: the poles and the tides' spins come from them
+// brought forward by the torques that opened the last block (as the 1PN term brings the velocities
+// forward by their pulls), which leaves an error of the second order in the step. Half a step
+// behind, a pole that precesses made the integrators first order.
 void ExtraForceModel::prepare(double time, double velocity_lag, double extra_lag) {
     this->velocity_lag = velocity_lag;
     this->extra_lag = extra_lag;

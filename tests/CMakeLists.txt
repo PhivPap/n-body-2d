@@ -99,7 +99,12 @@ set_tests_properties(config input-output kepler camera render renderer-gl ui hub
 add_executable(test-cadence ${CMAKE_CURRENT_LIST_DIR}/CadenceTest.cpp)
 target_link_libraries(test-cadence PRIVATE lib-simulation lib-logger)
 add_test(NAME cadence COMMAND test-cadence)
-set_tests_properties(cadence PROPERTIES LABELS unit)
+
+# test-softening: the softening length by a config's factor
+add_executable(test-softening ${CMAKE_CURRENT_LIST_DIR}/SofteningTest.cpp)
+target_link_libraries(test-softening PRIVATE lib-simulation lib-logger)
+add_test(NAME softening COMMAND test-softening)
+set_tests_properties(cadence softening PROPERTIES LABELS unit)
 
 # test-simulation <test> <algorithm> [interval [order]] runs one physics test on one algorithm,
 # linked like the simulator (see the top-level CMakeLists.txt), with the extra forces every

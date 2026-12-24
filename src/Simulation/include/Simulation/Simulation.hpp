@@ -59,10 +59,6 @@ protected:
     // The forces beyond the bodies' Newtonian pulls, if any act
     ExtraForceModel extra_forces;
 
-    static double compute_plummer_softening(const Bodies& bodies, const Config::Simulation& sim_cfg,
-            double max_samples = Constants::Simulation::MAX_PAIRWISE_SOFTENING_COMPUTATIONS);
-    static double distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b);
-
     // Updates the velocities by the accelerations at the current positions times `kick` and, unless
     // `extra.kick` is 0, as it always is without extra forces, by the extra forces' accelerations
     // there times `extra.kick`, then the positions by the velocities times `drift`, which may be

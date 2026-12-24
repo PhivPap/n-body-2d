@@ -11,11 +11,11 @@
 
 // The extra forces of a run: what its realism options add to the pulls of point masses, by the data
 // of the Bodies section and the formulas of ExtraForces.hpp and Eih.hpp. It keeps the bodies that
-// they come from, whose spins and frames turn as the run goes on, and evaluates them on the CPU: the
-// GPU's kernels take the sources and the lags from here.
+// they come from, whose spins and frames turn as the run goes on, and evaluates them on the CPU:
+// the GPU's kernels take the sources and the lags from here.
 //
-// The simulation calls prepare() before every step that evaluates them, and kick_spins() after every
-// step. The step itself calls accelerations() for all the bodies, then add_reactions().
+// The simulation calls prepare() before every step that evaluates them, and kick_spins() after
+// every step. The step itself calls accelerations() for all the bodies, then add_reactions().
 //
 // A new force of single bodies takes an option (Config::Simulation::Realism), its data
 // (Config::BodyData), what it needs of them in ExtraForces::Source (extra_force_sources()), its
@@ -62,8 +62,8 @@ public:
     // say.
     void prepare(double time, double velocity_lag, double extra_lag);
     // Kicks the spins by the last evaluation's torques times `kick`, as the step did the velocities
-    // by its accelerations. `opens_block`: whether that step made the evaluation, and opened a block
-    // of steps with it (Cadence::Kick::opens_block).
+    // by its accelerations. `opens_block`: whether that step made the evaluation, and opened a
+    // block of steps with it (Cadence::Kick::opens_block).
     void kick_spins(double kick, bool opens_block);
     // `body_data`, as the constructor took it, as it is `time` after the start: the poles that
     // precessed and the spin rates that tides changed, and every prime meridian turned by its spin
