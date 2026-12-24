@@ -35,13 +35,13 @@
 tmp
 build
 build-*
+__pycache__
 .vscode
 
 # Generated scenarios (regenerate with scripts/scenario-generator.py), except the Solar System
 scenarios/*
 !scenarios/solar-system.csv
 !scenarios/solar-system.json
-scripts/__pycache__/*
 
 # AI
 CLAUDE.md
