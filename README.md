@@ -58,6 +58,19 @@ ctest --test-dir build --output-on-failure -j8   # optional: the tests
 On exit, the final state is written to the config's `universe_outfile` (`scenarios/output.csv`),
 replacing the last run's. `--help` lists the other options.
 
+For pictures and videos, `n-body-drive` runs a scenario without a window, as a script says:
+
+```sh
+echo 'steps 200
+frames 120
+select Saturn
+key Z
+frames 60
+shot saturn' | ./build/n-body-drive scenarios/solar-system.json - --out pictures
+```
+
+`--help` lists its commands: every key and mouse button, exact cameras, and recording to ffmpeg.
+
 ## Scenarios
 
 Only `solar-system` is in the repository. Generate the others from the hub, or in a terminal
@@ -126,7 +139,7 @@ noted, all are required. Paths are relative to the config file.
 | `IO` | `universe_infile`, `universe_outfile`, `echo_config`, `echo_bodies` |
 | `Simulation` | `algorithm` (`"All Pairs"`, `"Barnes-Hut"` or `"Barnes-Hut GPU"`), `timestep` (s), `iterations`, `theta` (smaller is more accurate and slower), `threads` (CPU Barnes-Hut), `softening_length_m` or `softening_factor` (a fraction of the mean distance between bodies), and `realism`, the extra physics |
 | `Graphics` | `enabled` (`false` runs without a window), `resolution`, `fps`, `vsync`, `camera`, `trails_fade_time_s`, `trails_frame` (`"World"` or `"Followed"`), `show_grid`, the panels (`show_*_panel`, `panel_update_hz`), `selection`, `named_bodies`, and `render`: colour mode, exposure, bloom and each group's colour |
-| `Bodies` | Optional physical data by body id: `radius_m`, `albedo`, `relativistic`, `zonal`, `tesseral`, `pole`, `prime_meridian`, `spin_rate_rad_s`, `moment_of_inertia`, `love_number`, `time_lag_s` |
+| `Bodies` | Physical data by body id, all of it optional: `radius_m`, `albedo`, `relativistic`, `zonal`, `tesseral`, `pole`, `prime_meridian`, `spin_rate_rad_s`, `moment_of_inertia`, `love_number`, `time_lag_s` |
 
 The `realism` options act on the bodies that have the data they need in `Bodies`:
 

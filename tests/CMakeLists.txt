@@ -1,7 +1,7 @@
 project(tests)
 
 # Every test executable returns non-zero if one of its checks failed. `ctest -L <label>` runs some:
-# unit (a second in all), physics (test-simulation), gpu, scenarios (the generator's).
+# unit (a few seconds in all), physics (test-simulation), gpu, scenarios (the generator's).
 
 # test-config <solar-system.json>: what makes a config valid or not and how it is refused, from the
 # committed config, which has every key
