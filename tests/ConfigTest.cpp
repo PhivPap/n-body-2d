@@ -1,14 +1,23 @@
+#include <algorithm>
+#include <cstdio>
+#include <fcntl.h>
 #include <fstream>
 #include <iterator>
 #include <limits>
 #include <map>
+#include <set>
+#include <sstream>
 #include <string>
+#include <unistd.h>
+#include <vector>
 
 #include "Body/Body.hpp"
 #include "Check.hpp"
 #include "Config/Config.hpp"
+#include "Constants/Constants.hpp"
 #include "Logger/Logger.hpp"
 #include "TempDir.hpp"
+#include "fmt/ranges.h"
 #include "nlohmann/json.hpp"
 
 using json = nlohmann::json;
@@ -19,81 +28,61 @@ using Projection = Config::Graphics::Camera::Projection;
 
 
 namespace {
-// A valid config, whose universe is data/universe.csv next to it
+json committed;  // scenarios/solar-system.json, which has every key
+
+// The committed config with values that the tests look for: a universe of its own, data/universe.csv
+// next to it, and bodies, groups and realism options that show each kind of data
 json valid_config() {
-    return json::parse(R"({
-        "IO": {
-            "universe_infile": "data/universe.csv",
-            "universe_outfile": "output.csv",
-            "echo_config": false,
-            "echo_bodies": false
-        },
-        "Simulation": {
-            "timestep": 60,
-            "iterations": 1000,
-            "theta": 0.5,
-            "algorithm": "All Pairs",
-            "softening_length_m": 1000,
-            "threads": 4,
-            "realism": {"relativity": true, "all_pairs_relativity": false, "oblateness": false,
-                    "precessing_poles": false, "tesseral": false, "tides": false,
-                    "fourth_order": false, "extra_force_interval": 8}
-        },
-        "Graphics": {
-            "enabled": false,
-            "resolution": [1600, 900],
-            "fps": 100,
-            "vsync": false,
-            "camera": {"projection": "Perspective", "target_m": [1e11, -2e10, 3e9],
-                    "distance_m": 2e12, "yaw_deg": -90, "pitch_deg": 60, "fov_deg": 45},
-            "show_grid": false,
-            "show_commands_panel": true,
-            "show_config_panel": true,
-            "show_stats_panel": true,
-            "show_action_log_panel": true,
-            "show_inspector_panel": true,
-            "show_legend_panel": true,
-            "panel_update_hz": 1,
-            "selection": {"show": true, "show_center_of_mass": true,
-                    "show_orbit": true},
-            "named_bodies": {"show_labels": true, "scale_by_mass": false},
-            "trails_fade_time_s": 3,
-            "trails_frame": "World",
-            "render": {
-                "color_mode": "Groups",
-                "exposure_ev": 0.5,
-                "bloom": true,
-                "reference_radius_m": 6.371e6,
-                "groups": {
-                    "G1-d": {"color": "#c4d6ff", "brightness": 1.0},
-                    "star-0": {"color": "#7D6AA8", "brightness": 0.25, "radius_m": 2.5e4,
-                               "albedo": 0.05}
-                }
-            }
-        },
-        "Bodies": {
-            "Sun": {"radius_m": 695700000.0, "relativistic": true},
-            "Jupiter": {"radius_m": 71492000.0, "zonal": [0.0146965, 0.0, -0.0005866],
-                    "tesseral": [[[1e-8, -2e-8], [3e-8, 4e-8]], [[0, 0], [5e-9, 0], [0, -6e-9]]],
-                    "pole": [3.0, 0.0, 4.0], "prime_meridian": [1.0, 2.0, 0.0],
-                    "spin_rate_rad_s": 1.76e-4, "moment_of_inertia": 0.254,
-                    "love_number": 0.565, "time_lag_s": 1.5, "albedo": 0.538},
-            "Io": {}
-        }
+    json j = committed;
+    j["IO"].update({{"universe_infile", "data/universe.csv"}, {"universe_outfile", "output.csv"},
+            {"echo_config", false}});
+    j["Simulation"]["softening_length_m"] = 1000;
+    j["Simulation"]["realism"].update({{"relativity", true}, {"extra_force_interval", 8}});
+    j["Graphics"]["enabled"] = false;
+    j["Graphics"]["camera"]["target_m"] = {1e11, -2e10, 3e9};
+    j["Graphics"]["named_bodies"]["scale_by_mass"] = false;
+    j["Graphics"]["render"]["exposure_ev"] = 0.5;
+    j["Graphics"]["render"]["groups"] = json::parse(R"({
+        "G1-d": {"color": "#c4d6ff", "brightness": 1.0},
+        "star-0": {"color": "#7D6AA8", "brightness": 0.25, "radius_m": 2.5e4, "albedo": 0.05}
     })");
+    j["Bodies"] = json::parse(R"({
+        "Sun": {"radius_m": 695700000.0, "relativistic": true},
+        "Jupiter": {"radius_m": 71492000.0, "zonal": [0.0146965, 0.0, -0.0005866],
+                "tesseral": [[[1e-8, -2e-8], [3e-8, 4e-8]], [[0, 0], [5e-9, 0], [0, -6e-9]]],
+                "pole": [3.0, 0.0, 4.0], "prime_meridian": [1.0, 2.0, 0.0],
+                "spin_rate_rad_s": 1.76e-4, "moment_of_inertia": 0.254,
+                "love_number": 0.565, "time_lag_s": 1.5, "albedo": 0.538},
+        "Io": {}
+    })");
+    return j;
 }
 
 // The valid config with the value at `pointer` set, or removed
-json with(const char* pointer, const json& value) {
+json with(const std::string& pointer, const json& value) {
     json j = valid_config();
     j[json::json_pointer(pointer)] = value;
     return j;
 }
 
-json without(const char* pointer) {
+json without(const std::string& pointer) {
     json j = valid_config();
     const json::json_pointer key(pointer);
     j[key.parent_pointer()].erase(key.back());
+    return j;
+}
+
+// The valid config with the realism options `on`, every other one off, and the extra forces every
+// step
+json with_realism(const std::vector<std::string>& on) {
+    json j = valid_config();
+    json& realism = j["Simulation"]["realism"];
+    for (json& value : realism) {
+        value = value.is_boolean() ? json(false) : json(1);
+    }
+    for (const std::string& option : on) {
+        realism[option] = true;
+    }
     return j;
 }
 
@@ -110,36 +99,117 @@ Config parse(const fs::path& dir, const json& j, const Config::RealismOverrides&
     return Config(path, realism);
 }
 
+// What `run` prints
+std::string printed(const fs::path& dir, const auto& run) {
+    const fs::path path = dir / "printed.txt";
+    std::fflush(stdout);
+    const int terminal = dup(STDOUT_FILENO);
+    const int file = creat(path.c_str(), 0600);
+    dup2(file, STDOUT_FILENO);
+    close(file);
+    run();
+    std::fflush(stdout);
+    dup2(terminal, STDOUT_FILENO);
+    close(terminal);
+    std::ifstream read(path);
+    return std::string(std::istreambuf_iterator<char>(read), {});
+}
+
+// The errors that `run` logs, "Config::Graphics::fps is missing", if it logs any and then throws
+std::vector<std::string> errors(const fs::path& dir, const auto& run) {
+    bool thrown = false;
+    std::istringstream text(printed(dir, [&run, &thrown] {
+        try {
+            run();
+        }
+        catch (const std::runtime_error&) {
+            thrown = true;
+        }
+    }));
+    std::vector<std::string> logged;
+    for (std::string line; std::getline(text, line);) {
+        if (const size_t at = line.find("[Error] "); at != line.npos) {
+            logged.push_back(line.substr(at + 8));
+        }
+    }
+    CHECK(thrown == !logged.empty());
+    return logged;
+}
+
+// What errors call the key at a JSON pointer: Config::Graphics::render::bloom, or of an entry
+// Config::Bodies `Sun`: radius_m
+std::string full_name(const std::string& pointer) {
+    std::string name = "Config";
+    std::istringstream parts(pointer.substr(1));
+    for (std::string part; std::getline(parts, part, '/');) {
+        const bool is_id = name == "Config::Bodies" || name.ends_with("::groups");
+        name += is_id ? " `" + part + "`:" : (name.ends_with(':') ? " " : "::") + part;
+    }
+    return name;
+}
+
+// Checks that `run` logs these errors, in any order, and no others
+void check_errors(const fs::path& dir, const auto& run, std::vector<std::string> expected) {
+    std::vector<std::string> logged = errors(dir, run);
+    std::ranges::sort(logged);
+    std::ranges::sort(expected);
+    CHECK(logged == expected);
+    if (logged != expected) {
+        fmt::println("  logged:\n    {}\n  expected:\n    {}", fmt::join(logged, "\n    "),
+                fmt::join(expected, "\n    "));
+    }
+}
+
+// Checks that a config with this value, which isn't of the key's type, is refused for that alone
+void check_mistyped(const fs::path& dir, const std::string& pointer, const json& value) {
+    const std::vector<std::string> logged = errors(dir, [&] { parse(dir, with(pointer, value)); });
+    const bool only_that = logged.size() == 1
+                           && logged[0].starts_with(full_name(pointer) + " must be ")
+                           && logged[0].ends_with(", not " + value.dump());
+    CHECK(only_that);
+    if (!only_that) {
+        fmt::println("  {} = {}:\n    {}", pointer, value.dump(), fmt::join(logged, "\n    "));
+    }
+}
+
 void test_valid(const fs::path& dir) {
-    const Config cfg = parse(dir, valid_config());
-    CHECK(cfg.sim.timestep == 60.0);
-    CHECK(cfg.sim.iterations == 1000);
-    CHECK(cfg.sim.simtype == SimType::ALL_PAIRS);
-    CHECK(cfg.sim.theta == 0.5);
+    const json j = valid_config();
+    const Config cfg = parse(dir, j);
+    const json& j_sim = j["Simulation"];
+    CHECK(cfg.sim.timestep == j_sim["timestep"]);
+    CHECK(cfg.sim.iterations == j_sim["iterations"]);
+    CHECK(cfg.sim.simtype == SimType::ALL_PAIRS && cfg.sim.simtype_str == "All Pairs");
+    CHECK(cfg.sim.theta == j_sim["theta"]);
     CHECK(!cfg.sim.softening_factor);
     CHECK(cfg.sim.softening_length_m == 1000.0);
-    CHECK(cfg.sim.threads == 4);
+    CHECK(cfg.sim.threads == j_sim["threads"]);
     CHECK(cfg.sim.realism.relativity && !cfg.sim.realism.oblateness);
     CHECK(cfg.sim.realism.extra_force_interval == 8);
+    const json& j_graphics = j["Graphics"];
     CHECK(!cfg.graphics.enabled);
-    CHECK(cfg.graphics.resolution == sf::Vector2<uint16_t>(1600, 900));
+    CHECK(cfg.graphics.resolution.x == j_graphics["resolution"][0]
+            && cfg.graphics.resolution.y == j_graphics["resolution"][1]);
+    CHECK(cfg.graphics.fps == j_graphics["fps"]);
+    CHECK(cfg.graphics.panel_update_hz == j_graphics["panel_update_hz"]);
     const Config::Graphics::Camera& camera = cfg.graphics.camera;
+    const json& j_camera = j_graphics["camera"];
     CHECK(camera.projection == Projection::PERSPECTIVE && camera.projection_str == "Perspective");
     CHECK(camera.target_m == sf::Vector3<double>(1e11, -2e10, 3e9));
-    CHECK(camera.distance_m == 2e12);
-    CHECK(camera.yaw_deg == -90.0 && camera.pitch_deg == 60.0 && camera.fov_deg == 45.0);
+    CHECK(camera.distance_m == j_camera["distance_m"]);
+    CHECK(camera.yaw_deg == j_camera["yaw_deg"] && camera.pitch_deg == j_camera["pitch_deg"]
+            && camera.fov_deg == j_camera["fov_deg"]);
     CHECK(cfg.graphics.show_inspector_panel);
     CHECK(cfg.graphics.selection_show_orbit);
     CHECK(cfg.graphics.named_bodies_show_labels);
     CHECK(!cfg.graphics.named_bodies_scale_by_mass);
-    CHECK(cfg.graphics.trails_fade.count() == 3.0);
+    CHECK(cfg.graphics.trails_fade.count() == j_graphics["trails_fade_time_s"]);
     CHECK(cfg.graphics.trails_frame == TrailsFrame::WORLD
             && cfg.graphics.trails_frame_str == "World");
     CHECK(cfg.graphics.show_legend_panel);
     CHECK(cfg.graphics.color_mode == ColorMode::GROUPS && cfg.graphics.color_mode_str == "Groups");
     CHECK(cfg.graphics.exposure_ev == 0.5);
     CHECK(cfg.graphics.bloom);
-    CHECK(cfg.graphics.reference_radius_m == 6.371e6);
+    CHECK(cfg.graphics.reference_radius_m == j_graphics["render"]["reference_radius_m"]);
     const auto& styles = cfg.graphics.group_styles;
     CHECK(styles.size() == 2);
     CHECK(styles.at("G1-d").color == sf::Color(0xc4, 0xd6, 0xff));
@@ -152,11 +222,177 @@ void test_valid(const fs::path& dir) {
     CHECK(parse(dir, with("/Graphics/render/groups", json::object()))
                     .graphics.group_styles.empty());
 
-    json j = without("/Simulation/softening_length_m");
-    j["Simulation"]["softening_factor"] = 0.01;
-    const Config cfg_factor = parse(dir, j);
+    json by_factor = without("/Simulation/softening_length_m");
+    by_factor["Simulation"]["softening_factor"] = 0.01;
+    const Config cfg_factor = parse(dir, by_factor);
     CHECK(cfg_factor.sim.softening_factor == 0.01);
     CHECK(!cfg_factor.sim.softening_length_m);
+
+    const auto echoed = [&dir](bool echo) {
+        return printed(dir, [&] { parse(dir, with("/IO/echo_config", echo)); });
+    };
+    CHECK(echoed(true).starts_with("Configuration:") && echoed(false).empty());
+}
+
+// The JSON pointers of the keys of the IO, Simulation and Graphics sections
+std::vector<std::string> section_keys() {
+    const json j = valid_config();
+    std::vector<std::string> objects = {"/IO", "/Simulation", "/Graphics"};
+    std::vector<std::string> keys;
+    while (!objects.empty()) {
+        const std::string object = objects.back();
+        objects.pop_back();
+        for (const auto& [key, value] : j.at(json::json_pointer(object)).items()) {
+            const bool holds_keys = value.is_object() && key != "groups";
+            (holds_keys ? objects : keys).push_back(object + "/" + key);
+        }
+    }
+    return keys;
+}
+
+// The committed config has every key, and all are required but one of the softening's two: a config
+// without one, or with a null for it, is refused for that and nothing else
+void test_every_key(const fs::path& dir) {
+    const std::vector<std::string> keys = section_keys();
+    std::set<std::string> pointers;  // the keys, and the objects and sections that hold them
+    for (const std::string& key : keys) {
+        for (size_t end = key.size(); end != 0; end = key.rfind('/', end - 1)) {
+            pointers.insert(key.substr(0, end));
+        }
+    }
+    for (const std::string& pointer : pointers) {
+        std::vector<std::string> missing;  // of an object, all of its keys
+        for (const std::string& key : keys) {
+            if (key == pointer || key.starts_with(pointer + "/")) {
+                missing.push_back(key == "/Simulation/softening_length_m"
+                                          ? "Config::Simulation needs exactly one of "
+                                            "softening_factor and softening_length_m"
+                                          : full_name(key) + " is missing");
+            }
+        }
+        check_errors(dir, [&] { parse(dir, without(pointer)); }, missing);
+        if (pointer != "/Simulation") {  // which then lacks a softening too
+            check_mistyped(dir, pointer, nullptr);
+        }
+    }
+    // An entry's keys may be left out, most of them, but be nothing else either
+    const json valid = valid_config();
+    for (const std::string entry :
+            {"/Bodies/Sun", "/Bodies/Jupiter", "/Graphics/render/groups/star-0"}) {
+        for (const auto& [key, _] : valid.at(json::json_pointer(entry)).items()) {
+            check_mistyped(dir, entry + "/" + key, json::object({{"a", 1}}));
+        }
+    }
+}
+
+// Each switch fills a member of its own: flipping one changes its line of the print and no other
+void test_switches(const fs::path& dir) {
+    const auto print = [&dir](const json& j) {
+        const Config cfg = parse(dir, j);
+        std::istringstream text(
+                cfg.io.to_string() + cfg.sim.to_string() + cfg.graphics.to_string());
+        std::vector<std::string> lines;
+        for (std::string line; std::getline(text, line);) {
+            std::erase(line, ' ');
+            lines.push_back(line);
+        }
+        return lines;
+    };
+    const json j = valid_config();
+    const std::vector<std::string> before = print(j);
+    for (const std::string& key : section_keys()) {
+        const json& value = j.at(json::json_pointer(key));
+        if (!value.is_boolean() || key == "/IO/echo_config") {
+            continue;
+        }
+        const std::vector<std::string> after = print(with(key, !value.get<bool>()));
+        std::vector<std::string> changed;
+        for (size_t k = 0; k < before.size(); k++) {
+            if (after.at(k) != before[k]) {
+                changed.push_back(after[k]);
+            }
+        }
+        std::string label = key.substr(key.find('/', 1) + 1);  // render.bloom
+        std::ranges::replace(label, '/', '.');
+        CHECK(changed == std::vector{fmt::format("{}:{}", label, !value.get<bool>())});
+        if (changed.size() != 1) {
+            fmt::println("  {} changes {}", key, fmt::join(changed, ", "));
+        }
+    }
+}
+
+// Everything wrong is reported at once, by its full name: missing and mistyped keys, and values out
+// of range. What couldn't be read isn't complained about otherwise.
+void test_all_errors(const fs::path& dir) {
+    json j = valid_config();
+    j["IO"].erase("echo_bodies");
+    j["IO"]["universe_infile"] = 5;
+    j["Simulation"]["timestep"] = "60";
+    j["Simulation"]["theta"] = -1;
+    j["Simulation"]["realism"]["tides"] = "on";
+    j["Simulation"]["softening_factor"] = 0.5;
+    j["Graphics"]["resolution"] = {1600};
+    j["Graphics"]["fps"] = 0;
+    j["Graphics"]["camera"]["target_m"] = {1, 2};
+    j["Graphics"]["camera"]["projection"] = "Fisheye";
+    j["Graphics"]["selection"] = true;  // once, not for each of its keys
+    j["Graphics"]["render"]["groups"]["G1-d"].erase("color");
+    j["Graphics"]["render"]["groups"]["G1-d"]["brightness"] = 17;
+    j["Graphics"]["render"]["groups"]["star-0"] = 1;
+    j["Bodies"]["Io"] = {5};
+    j["Bodies"]["Sun"].update({{"relativistic", "yes"}, {"albedo", 3}});
+    // Which the harmonics, the prime meridian and the moment of inertia need
+    j["Bodies"]["Jupiter"].update({{"radius_m", "big"}, {"pole", {0, 0, 1, 0}},
+            {"spin_rate_rad_s", nullptr}, {"time_lag_s", -1}});
+    check_errors(dir, [&] { parse(dir, j); },
+            {"Config::IO::echo_bodies is missing",
+                    "Config::IO::universe_infile must be a string, not 5",
+                    "Config::Simulation::timestep must be a number, not \"60\"",
+                    "Config::Simulation::theta -1 not within allowed range [0, 100]",
+                    "Config::Simulation::realism::tides must be true or false, not \"on\"",
+                    "Config::Simulation::softening_factor 0.5 not within allowed range [0, 0.2]",
+                    "Config::Simulation needs exactly one of softening_factor and "
+                    "softening_length_m",
+                    "Config::Graphics::resolution must be [width, height], not [1600]",
+                    "Config::Graphics::fps 0 not within allowed range [1, 512]",
+                    "Config::Graphics::camera::target_m must be [x, y, z], not [1,2]",
+                    "Config::Graphics::camera::projection `Fisheye` is not one of `Perspective`, "
+                    "`Orthographic`",
+                    "Config::Graphics::selection must be an object, not true",
+                    "Config::Graphics::render::groups `G1-d`: color is missing",
+                    "Config::Graphics::render::groups `G1-d`: brightness 17 not within allowed "
+                    "range [0, 16]",
+                    "Config::Graphics::render::groups `star-0`: must be an object, not 1",
+                    "Config::Bodies `Io`: must be an object, not [5]",
+                    "Config::Bodies `Jupiter`: pole must be [x, y, z], not [0,0,1,0]",
+                    "Config::Bodies `Jupiter`: radius_m must be a number, not \"big\"",
+                    "Config::Bodies `Jupiter`: spin_rate_rad_s must be a number, not null",
+                    "Config::Bodies `Jupiter`: time_lag_s must be >= 0",
+                    "Config::Bodies `Sun`: albedo 3 must be >= 0 and <= 2",
+                    "Config::Bodies `Sun`: relativistic must be true or false, not \"yes\""});
+    // Nor warned about: relativity is on, and whether the Sun is relativistic isn't known
+    const std::string text = printed(dir, [&] { CHECK_THROWS(parse(dir, j)); });
+    CHECK(text.find("[Warning]") == text.npos);
+    // A section with a key that couldn't be read is marked as invalid
+    j = without("/Bodies");
+    j["Graphics"].erase("fps");
+    Log::verbosity = Log::Verbosity::INFO;
+    const std::string marks = printed(dir, [&] { CHECK_THROWS(parse(dir, j)); });
+    Log::verbosity = Log::Verbosity::WARNING;
+    for (const char* mark : {"IO Configuration: ✅", "Simulation Configuration: ✅",
+                 "Graphics Configuration: ❌", "Bodies Configuration: ❌"}) {
+        CHECK(marks.find(mark) != marks.npos);
+    }
+    // One message for a file that is no JSON, or isn't there
+    const std::string path = (dir / "config.json").string();
+    const std::vector<std::string> not_json =
+            errors(dir, [&] { parse_text(dir, "{\"IO\": }"); });
+    CHECK(not_json.size() == 1
+            && not_json[0].starts_with("`" + path + "` is not JSON: parse error at line 1, "
+                                                    "column 8"));
+    check_errors(dir, [&] { parse_text(dir, "[]"); }, {"`" + path + "` is not a JSON object"});
+    const std::string missing = (dir / "missing.json").string();
+    check_errors(dir, [&] { Config config(missing); }, {"Can't open `" + missing + "`"});
 }
 
 // Every field of an entry is optional, and the pole becomes a unit vector
@@ -257,6 +493,8 @@ void test_paths(const fs::path& dir) {
     CHECK(cfg.io.universe_outfile == fs::canonical(dir) / "output.csv");
     CHECK(parse(dir, with("/IO/universe_infile", universe.string())).io.universe_infile
             == universe);
+    CHECK(parse(dir, with("/IO/universe_outfile", "data/../new.csv")).io.universe_outfile
+            == fs::canonical(dir) / "new.csv");
 }
 
 void test_algorithm_case(const fs::path& dir) {
@@ -265,6 +503,10 @@ void test_algorithm_case(const fs::path& dir) {
     CHECK(cfg.sim.simtype_str == "Barnes-Hut");
     CHECK(parse(dir, with("/Simulation/algorithm", "all pairs")).sim.simtype
             == SimType::ALL_PAIRS);
+    for (const SimType simtype : {SimType::ALL_PAIRS, SimType::BARNES_HUT}) {
+        const std::string name(Config::Simulation::simtype_to_string(simtype));
+        CHECK(parse(dir, with("/Simulation/algorithm", name)).sim.simtype == simtype);
+    }
     // With valid_config()'s relativistic and oblate bodies
 #ifdef NBODY_CUDA
     CHECK(parse(dir, with("/Simulation/algorithm", "BARNES-HUT GPU")).sim.simtype
@@ -277,18 +519,15 @@ void test_algorithm_case(const fs::path& dir) {
 // The realism options, each on or off whatever the Bodies section holds: options without data for
 // them, or an interval without an extra force, are only warned about
 void test_realism(const fs::path& dir) {
-    json j = with("/Simulation/realism", {{"relativity", false}, {"all_pairs_relativity", false},
-            {"oblateness", true}, {"precessing_poles", false}, {"tesseral", false},
-            {"tides", false}, {"fourth_order", false}, {"extra_force_interval", 1}});
+    json j = with_realism({"oblateness"});
     const Config::Simulation::Realism realism = parse(dir, j).sim.realism;
     CHECK(!realism.relativity && realism.oblateness && realism.extra_force_interval == 1);
     j["Bodies"] = json::object();
     CHECK(parse(dir, j).sim.realism.oblateness);
     j["Simulation"]["realism"]["relativity"] = true;
     CHECK(parse(dir, j).sim.realism.relativity);
-    j["Simulation"]["realism"] = {{"relativity", false}, {"all_pairs_relativity", false},
-            {"oblateness", false}, {"precessing_poles", false}, {"tesseral", false},
-            {"tides", false}, {"fourth_order", true}, {"extra_force_interval", 1000}};
+    j["Simulation"]["realism"].update({{"relativity", false}, {"oblateness", false},
+            {"fourth_order", true}, {"extra_force_interval", 1000}});
     CHECK(parse(dir, j).sim.realism.extra_force_interval == 1000);
     CHECK(parse(dir, j).sim.realism.fourth_order);
     // Between all pairs, with or without relativity (which it refines), on All Pairs only
@@ -327,11 +566,7 @@ void test_realism_overrides(const fs::path& dir) {
     using Realism = Config::Simulation::Realism;
     // The options' names are the config's keys
     for (const auto& [name, on, needs, extra_force] : Realism::OPTIONS) {
-        json j = with("/Simulation/realism", {{"relativity", false},
-                {"all_pairs_relativity", false}, {"oblateness", false},
-                {"precessing_poles", false}, {"tesseral", false}, {"tides", false},
-                {"fourth_order", false}, {"extra_force_interval", 1}});
-        j["Simulation"]["realism"][std::string(name)] = true;
+        json j = with_realism({std::string(name)});
         CHECK(parse(dir, j).sim.realism.*on);
         CHECK(parse(dir, j).sim.realism.options_on() == name);
         CHECK(Realism::option(name) && Realism::option(name)->on == on);
@@ -360,9 +595,12 @@ void test_realism_overrides(const fs::path& dir) {
     // The command line's lists: the options named on, every other off
     using Overrides = Config::RealismOverrides;
     using Options = std::map<std::string, bool>;
-    const Options none{{"all_pairs_relativity", false}, {"fourth_order", false},
-            {"oblateness", false}, {"precessing_poles", false}, {"relativity", false},
-            {"tesseral", false}, {"tides", false}};
+    Options none;
+    for (const auto& [key, value] : committed["Simulation"]["realism"].items()) {
+        if (value.is_boolean()) {
+            none.emplace(key, false);
+        }
+    }
     const auto with_on = [&none](const std::vector<std::string>& names) {
         Options options = none;
         for (const std::string& name : names) {
@@ -390,9 +628,9 @@ void test_realism_overrides(const fs::path& dir) {
     CHECK(!Overrides({.options = none}).empty());
 
     // Bench's parser
-    Realism bench{.relativity = true, .all_pairs_relativity = false, .oblateness = true,
-            .precessing_poles = false, .tesseral = false, .tides = false, .fourth_order = true,
-            .extra_force_interval = 4};
+    Realism bench = own;
+    bench.oblateness = bench.fourth_order = true;
+    bench.extra_force_interval = 4;
     CHECK(bench.override_with({.options = Overrides::options_from_list("relativity")}));
     CHECK(bench.relativity && !bench.oblateness && !bench.fourth_order
             && bench.extra_force_interval == 4);
@@ -408,8 +646,11 @@ void test_color_mode_case(const fs::path& dir) {
             == ColorMode::WHITE);
     CHECK(parse(dir, with("/Graphics/render/color_mode", "SPEED")).graphics.color_mode
             == ColorMode::SPEED);
-    CHECK(parse(dir, with("/Graphics/render/color_mode", "Density")).graphics.color_mode
-            == ColorMode::DENSITY);
+    for (const ColorMode mode : {ColorMode::WHITE, ColorMode::GROUPS, ColorMode::SPEED,
+                 ColorMode::DOPPLER, ColorMode::DENSITY}) {
+        const std::string name(Config::Graphics::color_mode_to_string(mode));
+        CHECK(parse(dir, with("/Graphics/render/color_mode", name)).graphics.color_mode == mode);
+    }
 }
 
 void test_trails_frame_case(const fs::path& dir) {
@@ -418,6 +659,8 @@ void test_trails_frame_case(const fs::path& dir) {
             && cfg.graphics.trails_frame_str == "Followed");
     CHECK(parse(dir, with("/Graphics/trails_frame", "world")).graphics.trails_frame
             == TrailsFrame::WORLD);
+    CHECK(Config::Graphics::trails_frame_to_string(TrailsFrame::WORLD) == "World"
+            && Config::Graphics::trails_frame_to_string(TrailsFrame::FOLLOWED) == "Followed");
 }
 
 void test_projection_case(const fs::path& dir) {
@@ -426,49 +669,66 @@ void test_projection_case(const fs::path& dir) {
     CHECK(cfg.graphics.camera.projection_str == "Orthographic");
     CHECK(parse(dir, with("/Graphics/camera/projection", "perspective")).graphics.camera.projection
             == Projection::PERSPECTIVE);
+    using Camera = Config::Graphics::Camera;
+    CHECK(Camera::projection_to_string(Projection::PERSPECTIVE) == "Perspective"
+            && Camera::projection_to_string(Projection::ORTHOGRAPHIC) == "Orthographic");
 }
 
-// The camera's ranges are inclusive: the poles, any yaw within a turn either way
-void test_camera_limits(const fs::path& dir) {
-    for (const double pitch : {-90.0, 0.0, 90.0}) {
-        CHECK(parse(dir, with("/Graphics/camera/pitch_deg", pitch)).graphics.camera.pitch_deg
-                == pitch);
+// Checks that a range's ends are valid for the key, and the numbers next to them outside aren't
+template <typename T>
+void check_range(const fs::path& dir, const std::string& pointer, const Range<T>& range) {
+    const auto next = [](T x, int step) {
+        if constexpr (std::is_integral_v<T>) {
+            return static_cast<T>(x + step);
+        }
+        else {
+            return std::nextafter(x, step * std::numeric_limits<T>::infinity());
+        }
+    };
+    for (const T valid : {range.first, range.second}) {
+        check_errors(dir, [&] { parse(dir, with(pointer, valid)); }, {});
     }
-    for (const double yaw : {-360.0, 360.0}) {
-        CHECK(parse(dir, with("/Graphics/camera/yaw_deg", yaw)).graphics.camera.yaw_deg == yaw);
+    for (const T beyond : {next(range.first, -1), next(range.second, 1)}) {
+        check_errors(dir, [&] { parse(dir, with(pointer, beyond)); },
+                {fmt::format("{} {} not within allowed range [{}, {}]", full_name(pointer), beyond,
+                        range.first, range.second)});
     }
-    CHECK(parse(dir, with("/Graphics/camera/fov_deg", 1.0)).graphics.camera.fov_deg == 1.0);
-    CHECK(parse(dir, with("/Graphics/camera/fov_deg", 120.0)).graphics.camera.fov_deg == 120.0);
-    CHECK(parse(dir, with("/Graphics/camera/distance_m", 1e-9)).graphics.camera.distance_m
-            == 1e-9);
+}
+
+void test_ranges(const fs::path& dir) {
+    using namespace Constants::Simulation;
+    using namespace Constants::Graphics;
+    check_range(dir, "/Simulation/timestep", TIMESTEP_RANGE);
+    check_range(dir, "/Simulation/theta", THETA_RANGE);
+    check_range(dir, "/Simulation/threads", THREADS_RANGE);
+    check_range(dir, "/Simulation/realism/extra_force_interval", EXTRA_FORCE_INTERVAL_RANGE);
+    check_range(dir, "/Graphics/fps", FPS_RANGE);
+    check_range(dir, "/Graphics/camera/distance_m", CAMERA_DISTANCE_RANGE);
+    check_range(dir, "/Graphics/camera/yaw_deg", CAMERA_YAW_DEG_RANGE);
+    check_range(dir, "/Graphics/camera/pitch_deg", CAMERA_PITCH_DEG_RANGE);
+    check_range(dir, "/Graphics/camera/fov_deg", CAMERA_FOV_DEG_RANGE);
+    check_range(dir, "/Graphics/panel_update_hz", PANEL_UPDATE_HZ_RANGE);
+    check_range(dir, "/Graphics/render/exposure_ev", EXPOSURE_EV_RANGE);
+    check_range(dir, "/Graphics/render/groups/G1-d/brightness", GROUP_BRIGHTNESS_RANGE);
+    const auto [narrowest, widest] = WINDOW_WIDTH_RANGE;
+    const auto [lowest, highest] = WINDOW_HEIGHT_RANGE;
+    for (const auto& [size, valid] : {std::pair{json{narrowest, highest}, true},
+                 {json{widest, lowest}, true}, {json{narrowest - 1, lowest}, false},
+                 {json{widest + 1, lowest}, false}, {json{widest, lowest - 1}, false},
+                 {json{widest, highest + 1}, false}}) {
+        CHECK(errors(dir, [&] { parse(dir, with("/Graphics/resolution", size)); }).empty()
+                == valid);
+    }
 }
 
 void test_invalid(const fs::path& dir) {
     fmt::println("Invalid configs, the errors below are expected:");
-    CHECK_THROWS(parse(dir, without("/IO/echo_config")));
-    CHECK_THROWS(parse(dir, without("/Simulation/timestep")));
-    CHECK_THROWS(parse(dir, without("/Graphics/show_inspector_panel")));
-    CHECK_THROWS(parse(dir, without("/Graphics/selection/show_orbit")));
-    CHECK_THROWS(parse(dir, without("/Graphics/named_bodies/show_labels")));
-    CHECK_THROWS(parse(dir, without("/Graphics/named_bodies/scale_by_mass")));
     CHECK_THROWS(parse(dir, with("/IO/universe_infile", "missing.csv")));
+    CHECK_THROWS(parse(dir, with("/IO/universe_outfile", "missing/output.csv")));
     CHECK_THROWS(parse(dir, with("/Simulation/algorithm", "Barnes Hut")));
     CHECK_THROWS(parse(dir, with("/Simulation/softening_factor", 0.01)));  // both softenings
-    CHECK_THROWS(parse(dir, without("/Simulation/softening_length_m")));  // neither
     CHECK_THROWS(parse(dir, with("/Simulation/softening_length_m", -1.0)));
-    CHECK_THROWS(parse(dir, with("/Simulation/timestep", 0.0)));
-    CHECK_THROWS(parse(dir, with("/Simulation/timestep", 1e20)));
-    CHECK_THROWS(parse(dir, without("/Simulation/realism")));
-    for (const char* key : {"relativity", "all_pairs_relativity", "oblateness",
-                 "precessing_poles", "tesseral", "tides", "fourth_order",
-                 "extra_force_interval"}) {
-        CHECK_THROWS(parse(dir, without(fmt::format("/Simulation/realism/{}", key).c_str())));
-    }
-    CHECK_THROWS(parse(dir, with("/Simulation/realism", true)));
-    CHECK_THROWS(parse(dir, with("/Simulation/realism/relativity", "yes")));
-    for (const int interval : {0, 1001, -1}) {
-        CHECK_THROWS(parse(dir, with("/Simulation/realism/extra_force_interval", interval)));
-    }
+    CHECK_THROWS(parse(dir, with("/Simulation/realism/extra_force_interval", -1)));
     // Overrides as the file's options
     CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tide", true}}}));
     CHECK_THROWS(parse(dir, valid_config(), {.options = {{"tide", false}}}));
@@ -482,161 +742,143 @@ void test_invalid(const fs::path& dir) {
     }
     CHECK_THROWS(parse(dir, with("/Simulation/algorithm", "Barnes-Hut"),
             {.options = {{"all_pairs_relativity", true}}}));
-    CHECK_THROWS(parse(dir, without("/Graphics/render")));
-    CHECK_THROWS(parse(dir, without("/Graphics/show_legend_panel")));
-    CHECK_THROWS(parse(dir, without("/Graphics/render/groups")));
-    CHECK_THROWS(parse(dir, without("/Graphics/render/bloom")));
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups", json::array())));
     CHECK_THROWS(parse(dir, without("/Graphics/render/groups/G1-d/brightness")));
     CHECK_THROWS(parse(dir, with("/Graphics/render/color_mode", "Rainbow")));
-    CHECK_THROWS(parse(dir, without("/Graphics/trails_frame")));
     CHECK_THROWS(parse(dir, with("/Graphics/trails_frame", "Screen")));
-    for (const char* color : {"#12345", "red", "#gg0000", "12345678", "#1234567", "#-12345"}) {
+    CHECK_THROWS(parse(dir, with("/Graphics/trails_fade_time_s", -0.1)));
+    CHECK(parse(dir, with("/Graphics/trails_fade_time_s", 0)).graphics.trails_fade.count() == 0.0);
+    for (const char* color :
+            {"#12345", "red", "#gg0000", "#12345g", "1234567", "#1234567", "#-12345"}) {
         CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/color", color)));
     }
-    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/brightness", -0.1)));
-    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/brightness", 16.1)));
-    // A group's radius above 0 and finite, its albedo within its range, both numbers
+    // A group's radius above 0, its albedo within its range
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", 0.0)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", -3.0)));
-    CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", "big")));
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/albedo", -0.01)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/groups/G1-d/albedo", 2.01)));
     CHECK(parse(dir, with("/Graphics/render/groups/G1-d/albedo", 0.0))
                     .graphics.group_styles.at("G1-d").albedo == 0.0);
     CHECK(parse(dir, with("/Graphics/render/groups/G1-d/radius_m", 1e-3))
                     .graphics.group_styles.at("G1-d").radius_m == 1e-3);
-    CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", 10.5)));
-    CHECK_THROWS(parse(dir, with("/Graphics/render/exposure_ev", -10.5)));
     // The cues: a reference radius above 0; the depth cue of configs generated before it was
     // fixed at 2 is ignored, whatever its value
     CHECK(parse(dir, with("/Graphics/render/depth_cue", 9.0)).graphics.reference_radius_m
-            == 6.371e6);
-    CHECK_THROWS(parse(dir, without("/Graphics/render/reference_radius_m")));
+            == committed["Graphics"]["render"]["reference_radius_m"]);
     CHECK_THROWS(parse(dir, with("/Graphics/render/reference_radius_m", 0.0)));
     CHECK_THROWS(parse(dir, with("/Graphics/render/reference_radius_m", -1.0)));
-    // The camera, which pixel_scale was before it
-    CHECK_THROWS(parse(dir, without("/Graphics/camera")));
-    for (const char* key : {"projection", "target_m", "distance_m", "yaw_deg", "pitch_deg",
-                 "fov_deg"}) {
-        CHECK_THROWS(parse(dir, without(fmt::format("/Graphics/camera/{}", key).c_str())));
-    }
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/projection", "Fisheye")));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/target_m", json::array({1.0, 2.0}))));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/target_m", 0.0)));
     // A number beyond a double's range, which the parser refuses, as JSON has no infinities
     std::string infinite = with("/Graphics/camera/target_m/1", 4321.0).dump(4);
     infinite.replace(infinite.find("4321.0"), 6, "1e400");
     CHECK_THROWS(parse_text(dir, infinite));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/distance_m", 0.0)));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/distance_m", -1e12)));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/distance_m", 1e55)));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/yaw_deg", 360.5)));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/pitch_deg", 90.5)));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/pitch_deg", -91.0)));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/fov_deg", 0.5)));
-    CHECK_THROWS(parse(dir, with("/Graphics/camera/fov_deg", 150.0)));
-    json old = without("/Graphics/camera");  // a config from before the camera
+    json old = without("/Graphics/camera");  // which pixel_scale was before it
     old["Graphics"]["pixel_scale"] = 1e9;
     CHECK_THROWS(parse(dir, old));
-    // The Bodies section
-    CHECK_THROWS(parse(dir, without("/Bodies")));
-    CHECK_THROWS(parse(dir, with("/Bodies", json::array())));
-    CHECK_THROWS(parse(dir, with("/Bodies/Io", 5.0)));
-    for (const double radius : {0.0, -7e7}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Sun/radius_m", radius)));
-    }
-    CHECK_THROWS(parse(dir, with("/Bodies/Sun/radius_m", "big")));
-    CHECK_THROWS(parse(dir, with("/Bodies/Sun/relativistic", "yes")));
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/zonal", std::vector<double>(8, 1e-3))));
-    for (const double j : {1.0, -1.5}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/zonal/1", j)));
-    }
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/zonal", 1e-3)));
-    CHECK_THROWS(parse(dir, without("/Bodies/Jupiter/radius_m")));  // which the harmonics need
-    CHECK_THROWS(parse(dir, without("/Bodies/Jupiter/pole")));      // as they do the pole
-    for (const json& pole : {json::array({0.0, 0.0, 0.0}), json::array({1.0, 2.0}),
-                 json::array({1.0, 2.0, 3.0, 4.0}), json("north")}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/pole", pole)));
-    }
-    // Tesseral harmonics: n orders of degree n, at most to the 8th, each below 1, with the radius,
-    // the pole, the prime meridian and the spin rate
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/1", json::array({{0, 0}, {0, 0}}))));
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/1", json::array({1e-8}))));
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/1", 1e-8)));
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/1/1", 1.0)));
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral/0/0/0", -1.0)));
+}
+
+// What is wrong with a body's data, its values or what its keys need of each other, and no more
+void test_invalid_bodies(const fs::path& dir) {
+    check_errors(dir, [&] { parse(dir, without("/Bodies")); }, {"Config::Bodies is missing"});
+    check_errors(dir, [&] { parse(dir, with("/Bodies", json::array())); },
+            {"Config::Bodies must be an object, not []"});
+    // The errors about Jupiter, whose entry has every kind of data, with `changes` to it, of which
+    // a null leaves a key out
+    const auto check = [&dir](const json& changes, std::vector<std::string> expected) {
+        json j = valid_config();
+        j["Bodies"]["Jupiter"].merge_patch(changes);
+        for (std::string& error : expected) {
+            error.insert(0, "Config::Bodies `Jupiter`: ");
+        }
+        check_errors(dir, [&] { parse(dir, j); }, expected);
+    };
+    const std::string zonal_needs = "zonal needs radius_m and pole";
+    const std::string tesseral_needs =
+            "tesseral needs radius_m, pole, prime_meridian and spin_rate_rad_s";
+    const std::string moment_needs =
+            "moment_of_inertia needs radius_m and a spin_rate_rad_s above 0";
+
+    check(R"({"radius_m": 0})"_json, {"radius_m 0 must be > 0"});
+    check(R"({"radius_m": -7e7})"_json, {"radius_m -70000000 must be > 0"});
+    check(R"({"radius_m": null})"_json,
+            {zonal_needs, tesseral_needs, moment_needs, "love_number needs radius_m"});
+    // J2 to J8, each below 1
+    check(R"({"zonal": [0, 0, 0, 0, 0, 0, 0]})"_json, {});
+    check(R"({"zonal": [0, 0, 0, 0, 0, 0, 0, 0]})"_json,
+            {"zonal has 8 coefficients, more than J2 to J8"});
+    check(R"({"zonal": [1e-3, 1.0]})"_json, {"zonal J3 = 1 must be below 1 in magnitude"});
+    check(R"({"zonal": [-1.5]})"_json, {"zonal J2 = -1.5 must be below 1 in magnitude"});
+    // n orders of degree n, to the 8th, pairs of coefficients that are each below 1
     json degrees = json::array();
-    for (int n = 2; n <= 9; n++) {
+    for (int n = 2; n <= 8; n++) {
         degrees.push_back(json(std::vector<std::array<double, 2>>(n, {0.0, 0.0})));
     }
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/tesseral", degrees)));
-    degrees.erase(degrees.end() - 1);
-    CHECK(parse(dir, with("/Bodies/Jupiter/tesseral", degrees)).body_data.at("Jupiter")
-                    .tesseral.size() == 7);
-    for (const char* key : {"radius_m", "pole", "prime_meridian", "spin_rate_rad_s"}) {
-        json j = without(fmt::format("/Bodies/Jupiter/{}", key).c_str());
-        j["Bodies"]["Jupiter"].erase("zonal");  // which needs the radius and the pole too
-        j["Bodies"]["Jupiter"].erase("moment_of_inertia");  // which needs the radius and spin
-        j["Bodies"]["Jupiter"].erase("love_number");        // which needs the radius
-        j["Bodies"]["Jupiter"].erase("time_lag_s");
-        if (std::string_view(key) == "pole") {
-            j["Bodies"]["Jupiter"].erase("prime_meridian");  // which needs the pole too
-            j["Bodies"]["Jupiter"].erase("spin_rate_rad_s");
-        }
-        CHECK_THROWS(parse(dir, j));
-        j["Bodies"]["Jupiter"].erase("tesseral");
-        CHECK(parse(dir, j).body_data.at("Jupiter").tesseral.empty());
+    check({{"tesseral", degrees}}, {});
+    degrees.push_back(json(std::vector<std::array<double, 2>>(9, {0.0, 0.0})));
+    check({{"tesseral", degrees}}, {"tesseral has 8 degrees, more than 2 to 8"});
+    check(R"({"tesseral": [[[0, 0], [0, 0]], [[0, 0], [0, 0]]]})"_json,
+            {"tesseral degree 3 has 2 orders, not 3"});
+    check(R"({"tesseral": [[[0, 0], [1, 0]]]})"_json,
+            {"tesseral C22 = 1, S22 = 0 must be below 1 in magnitude"});
+    check(R"({"tesseral": [[[0, -1], [0, 0]]]})"_json,
+            {"tesseral C21 = 0, S21 = -1 must be below 1 in magnitude"});
+    for (const char* tesseral : {"[[[0,0],[0]]]", "[[[0,0],[0,0,0]]]", "[[[0,0],0]]"}) {
+        check({{"tesseral", json::parse(tesseral)}},
+                {fmt::format("tesseral must be an array of arrays of [C, S] pairs, not {}",
+                        tesseral)});
     }
-    // The prime meridian: a direction away from the pole, with a pole
-    for (const json& meridian : {json::array({0.0, 0.0, 0.0}), json::array({3.0, 0.0, 4.0}),
-                 json::array({-3e-7, 0.0, -4e-7}), json::array({1.0, 2.0})}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/prime_meridian", meridian)));
-    }
-    CHECK_THROWS(parse(dir, with("/Bodies/Sun/prime_meridian", json::array({1.0, 0.0, 0.0}))));
-    // The spin: a rate of at least 0 about a pole, a moment of inertia in (0, 1] with a radius
-    // and a rate above 0
-    for (const double rate : {-1e-5, std::numeric_limits<double>::infinity()}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/spin_rate_rad_s", rate)));
-    }
-    CHECK_THROWS(parse(dir, with("/Bodies/Sun/spin_rate_rad_s", 2.9e-6)));  // no pole
-    for (const double moment : {0.0, -0.3, 1.01}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/moment_of_inertia", moment)));
-    }
-    CHECK(parse(dir, with("/Bodies/Jupiter/moment_of_inertia", 1.0)).body_data.at("Jupiter")
-                    .moment_of_inertia == 1.0);
-    json still = with("/Bodies/Jupiter/spin_rate_rad_s", 0.0);
-    CHECK_THROWS(parse(dir, still));  // a moment of inertia needs a spin
-    still["Bodies"]["Jupiter"].erase("moment_of_inertia");
-    CHECK(parse(dir, still).body_data.at("Jupiter").spin_rate_rad_s == 0.0);
-    // Tides: a Love number in [0, 1.5] with a radius, a time lag of at least 0 with a Love number
-    for (const double k2 : {-0.1, 1.6}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/love_number", k2)));
-    }
-    CHECK(parse(dir, with("/Bodies/Jupiter/love_number", 0.0)).body_data.at("Jupiter")
-                    .love_number == 0.0);
-    CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/time_lag_s", -1.0)));
-    CHECK_THROWS(parse(dir, with("/Bodies/Io/love_number", 0.03)));  // no radius
-    CHECK_THROWS(parse(dir, with("/Bodies/Sun/time_lag_s", 600.0)));  // no Love number
-    CHECK(parse(dir, with("/Bodies/Sun/love_number", 0.03)).body_data.at("Sun").love_number);
-    // An albedo in [0, 2], needing nothing else
-    for (const double albedo : {-0.01, 2.01}) {
-        CHECK_THROWS(parse(dir, with("/Bodies/Jupiter/albedo", albedo)));
-    }
+    // The pole, and a prime meridian away from it
+    check(R"({"pole": [0, 0, 0]})"_json, {"pole (0, 0, 0) is not a direction"});
+    check(R"({"pole": [1, 2]})"_json, {"pole must be [x, y, z], not [1,2]"});
+    check(R"({"pole": null})"_json,
+            {zonal_needs, tesseral_needs, "spin_rate_rad_s needs pole",
+                    "prime_meridian (1, 2, 0) needs a pole, and a direction away from it"});
+    check(R"({"prime_meridian": [0, 0, 0]})"_json,
+            {"prime_meridian (0, 0, 0) needs a pole, and a direction away from it"});
+    check(R"({"prime_meridian": [3, 0, 4]})"_json,
+            {"prime_meridian (3, 0, 4) needs a pole, and a direction away from it"});
+    check(R"({"prime_meridian": [-3e-7, 0, -4.000001e-7]})"_json,
+            {"prime_meridian (-3e-07, 0, -4.000001e-07) needs a pole, and a direction away from "
+             "it"});
+    check(R"({"prime_meridian": [3, 0, 4.00002]})"_json, {});
+    check(R"({"prime_meridian": null})"_json, {tesseral_needs});
+    // The spin, which a moment of inertia needs, and the tides
+    check(R"({"spin_rate_rad_s": -1e-5})"_json, {"spin_rate_rad_s must be >= 0", moment_needs});
+    check(R"({"spin_rate_rad_s": 0})"_json, {moment_needs});
+    check(R"({"spin_rate_rad_s": 0, "moment_of_inertia": null})"_json, {});
+    check(R"({"spin_rate_rad_s": null})"_json, {tesseral_needs, moment_needs});
+    check(R"({"moment_of_inertia": 0})"_json, {"moment_of_inertia 0 must be > 0 and <= 1"});
+    check(R"({"moment_of_inertia": 1.01})"_json, {"moment_of_inertia 1.01 must be > 0 and <= 1"});
+    check(R"({"love_number": -0.1})"_json, {"love_number -0.1 must be >= 0 and <= 1.5"});
+    check(R"({"love_number": 1.6})"_json, {"love_number 1.6 must be >= 0 and <= 1.5"});
+    check(R"({"love_number": null})"_json, {"time_lag_s needs love_number"});
+    check(R"({"time_lag_s": -1})"_json, {"time_lag_s must be >= 0"});
+    check(R"({"albedo": -0.01})"_json, {"albedo -0.01 must be >= 0 and <= 2"});
+    check(R"({"albedo": 2.01})"_json, {"albedo 2.01 must be >= 0 and <= 2"});
+    check(R"({"moment_of_inertia": 1, "love_number": 1.5, "time_lag_s": 0, "albedo": 2})"_json, {});
+    check(R"({"love_number": 0, "albedo": 0})"_json, {});
+    // An albedo needs nothing else
     CHECK(parse(dir, with("/Bodies/Io/albedo", 0.63)).body_data.at("Io").albedo == 0.63);
-    CHECK(parse(dir, with("/Bodies/Io/albedo", 0.0)).body_data.at("Io").albedo == 0.0);
 }
 }  // namespace
 
 
-int main() {
+// test-config <scenarios/solar-system.json>
+int main(int argc, const char* argv[]) {
     Log::verbosity = Log::Verbosity::WARNING;
+    if (argc != 2) {
+        fmt::println("Usage: {} <solar-system.json>", argv[0]);
+        return 2;
+    }
+    committed = json::parse(std::ifstream(argv[1]));
     const TempDir dir;
     fs::create_directory(dir.path / "data");
     std::ofstream(dir.path / "data" / "universe.csv") << "id,mass,x,y,vel_x,vel_y\n"
                                                       << "sun,2e30,0,0,0,0\n";
 
     test_valid(dir.path);
+    test_every_key(dir.path);
+    test_switches(dir.path);
+    test_all_errors(dir.path);
     test_body_data(dir.path);
     test_paths(dir.path);
     test_algorithm_case(dir.path);
@@ -645,7 +887,8 @@ int main() {
     test_color_mode_case(dir.path);
     test_trails_frame_case(dir.path);
     test_projection_case(dir.path);
-    test_camera_limits(dir.path);
+    test_ranges(dir.path);
     test_invalid(dir.path);
+    test_invalid_bodies(dir.path);
     return Check::result();
 }

@@ -2,10 +2,13 @@ project(tests)
 
 # Every test executable returns non-zero if one of its checks failed. `ctest -L <label>` runs some:
 # unit (a second in all), physics (test-simulation), gpu, scenarios (the generator's).
+
+# test-config <solar-system.json>: what makes a config valid or not and how it is refused, from the
+# committed config, which has every key
 add_executable(test-config ${CMAKE_CURRENT_LIST_DIR}/ConfigTest.cpp)
-target_link_libraries(test-config PRIVATE lib-config lib-body lib-logger
+target_link_libraries(test-config PRIVATE lib-config lib-body lib-constants lib-logger
         nlohmann_json::nlohmann_json)
-add_test(NAME config COMMAND test-config)
+add_test(NAME config COMMAND test-config ${CMAKE_SOURCE_DIR}/scenarios/solar-system.json)
 
 add_executable(test-input-output ${CMAKE_CURRENT_LIST_DIR}/InputOutputTest.cpp)
 target_link_libraries(test-input-output PRIVATE lib-input-output lib-logger)
