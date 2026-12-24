@@ -37,7 +37,8 @@ AllPairsSim::AllPairsSim(const Config::Simulation& sim_cfg, Bodies& bodies,
         const std::vector<Config::IndexedBodyData>& body_data)
         : Simulation(sim_cfg, bodies, body_data), x(bodies.n), y(bodies.n), z(bodies.n),
           vel_x(bodies.n), vel_y(bodies.n), vel_z(bodies.n), mass(bodies.n),
-          extra_acc(extra_forces ? bodies.n : 0), extra_reactions(extra_sources.size()),
+          extra_acc(extra_forces.act() ? bodies.n : 0),
+          extra_reactions(extra_forces.get_sources().size()),
           dv_x(extra_acc.size()), dv_y(extra_acc.size()), dv_z(extra_acc.size()) {}
 
 AllPairsSim::~AllPairsSim() {
@@ -62,8 +63,8 @@ void AllPairsSim::step(double kick, double drift, const Cadence::Kick& extra) {
     // The extra forces come from `bodies`, which holds the arrays' positions and velocities until
     // the step has kicked and drifted them
     if (extra.evaluate) {
-        extra_accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
-        add_extra_reactions(extra_acc.data(), extra_reactions.data(), 1);
+        extra_forces.accelerations(0, bodies.n, extra_acc.data(), extra_reactions.data());
+        extra_forces.add_reactions(extra_acc.data(), extra_reactions.data(), 1);
     }
     if (extra.kick != 0.0) {
         kick_with_extra(kick, extra.kick);

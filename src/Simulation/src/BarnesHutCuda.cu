@@ -1425,9 +1425,9 @@ void BarnesHutCuda::init_device_resources() {
     CUDA_CHECK(cudaMemcpy(mass_d, mass.data(), sizeof(float) * n, cudaMemcpyHostToDevice));
     CUDA_CHECK(cudaMemcpy(id_d, id.data(), sizeof(uint32_t) * n, cudaMemcpyHostToDevice));
 
-    if (!extra_sources.empty()) {
+    if (extra_forces.act()) {
         // By index, for locate_sources to find them
-        std::vector<ExtraForces::Source> sources = extra_sources;
+        std::vector<ExtraForces::Source> sources = extra_forces.get_sources();
         std::sort(sources.begin(), sources.end(),
                 [](const ExtraForces::Source& a, const ExtraForces::Source& b) {
                     return a.index < b.index;
@@ -1501,14 +1501,14 @@ void BarnesHutCuda::release_device_resources() {
 // sources' in return
 void BarnesHutCuda::queue_extra_forces() {
     const uint32_t grid = (n + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    const uint32_t sources = static_cast<uint32_t>(extra_sources.size());
+    const uint32_t sources = static_cast<uint32_t>(extra_forces.get_sources().size());
     Kernel::locate_sources<<<grid, BLOCK_SIZE, 0, stream>>>(id_d, n, sources_d, sources,
             source_slot_d);
-    const auto extra_kernel = get_extra_lag() != 0.0 ? Kernel::compute_extra_forces<true>
-                                                     : Kernel::compute_extra_forces<false>;
+    const double lag = extra_forces.get_velocity_lag(), extra_lag = extra_forces.get_extra_lag();
+    const auto extra_kernel = extra_lag != 0.0 ? Kernel::compute_extra_forces<true>
+                                               : Kernel::compute_extra_forces<false>;
     extra_kernel<<<grid, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d, sources, pos_d, vel_d,
-            id_d, mass_kg_d, n, get_velocity_lag(), get_extra_lag(), extra_acc_d,
-            reaction_sums_d);
+            id_d, mass_kg_d, n, lag, extra_lag, extra_acc_d, reaction_sums_d);
     Kernel::add_extra_reactions<<<sources, BLOCK_SIZE, 0, stream>>>(sources_d, source_slot_d,
             reaction_sums_d, grid, extra_acc_d);
 }

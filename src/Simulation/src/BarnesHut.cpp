@@ -127,8 +127,8 @@ BarnesHut::BarnesHut(const Config::Simulation& sim_cfg, Bodies& bodies,
           sorted_mass(bodies.n), splitters(n_threads * n_threads), body_buckets(bodies.n),
           bucket_sizes(n_threads * n_threads), bucket_offsets(n_threads * n_threads),
           sort_items(bodies.n), sort_scratch(bodies.n), interactions(n_threads),
-          extra_acc(extra_sources.empty() ? 0 : bodies.n),
-          extra_reactions(n_threads * extra_sources.size()) {
+          extra_acc(extra_forces.act() ? bodies.n : 0),
+          extra_reactions(n_threads * extra_forces.get_sources().size()) {
     if (sim_cfg.threads == 0)
         throw std::runtime_error("Thread count 0 is invalid");
     // The tree refers to bodies and to its nodes (fewer than three per body) by 32-bit signed
@@ -156,7 +156,7 @@ BarnesHut::~BarnesHut() {
     }
 
     StopWatch sw_total = sw_extra + sw_sort + sw_build + sw_walk;
-    if (!extra_sources.empty()) {
+    if (extra_forces.act()) {
         Log::debug("Extra: [{}] ({})", sw_extra, sw_extra / sw_total);
     }
     Log::debug("Sort:  [{}] ({})", sw_sort, sw_sort / sw_total);
@@ -250,10 +250,11 @@ void BarnesHut::step(double kick, double drift, const Cadence::Kick& extra) {
     if (extra.evaluate) {
         sw_extra.resume();
         parallel([this](uint32_t thread) {
-            extra_accelerations(bodies.n * thread / n_threads, bodies.n * (thread + 1) / n_threads,
-                    extra_acc.data(), &extra_reactions[thread * extra_sources.size()]);
+            extra_forces.accelerations(bodies.n * thread / n_threads,
+                    bodies.n * (thread + 1) / n_threads, extra_acc.data(),
+                    &extra_reactions[thread * extra_forces.get_sources().size()]);
         });
-        add_extra_reactions(extra_acc.data(), extra_reactions.data(), n_threads);
+        extra_forces.add_reactions(extra_acc.data(), extra_reactions.data(), n_threads);
         sw_extra.pause();
     }
 

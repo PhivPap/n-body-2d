@@ -11,8 +11,7 @@
 #include "Constants/Constants.hpp"
 #include "RLCaller/RLCaller.hpp"
 #include "Simulation/Cadence.hpp"
-#include "Simulation/Eih.hpp"
-#include "Simulation/ExtraForces.hpp"
+#include "Simulation/ExtraForceModel.hpp"
 #include "StopWatch/StopWatch.hpp"
 
 class Simulation {
@@ -57,39 +56,12 @@ protected:
     const Config::Simulation sim_cfg;
     Bodies& bodies;
     const double epsilon_squared;
-    // The bodies whose extra forces the realism options model, if they have a mass: relativistic
-    // ones with relativity (unless between all pairs), oblate ones with oblateness, those with
-    // tesseral harmonics with tesseral, those with a Love number with tides. The others' extra
-    // forces are 0. Their frames turn and their poles precess before every evaluation.
-    std::vector<ExtraForces::Source> extra_sources;
-    // Whether relativity acts between all pairs (the EIH equations, All Pairs only), on bodies of
-    // which at least one has a mass
-    const bool all_pairs_relativity;
-    // Whether any extra force acts: without, the simulation is the plain one
-    const bool extra_forces;
+    // The forces beyond the bodies' Newtonian pulls, if any act
+    ExtraForceModel extra_forces;
 
     static double compute_plummer_softening(const Bodies& bodies, const Config::Simulation& sim_cfg,
             double max_samples = Constants::Simulation::MAX_PAIRWISE_SOFTENING_COMPUTATIONS);
     static double distance(const sf::Vector3<double>& pos_a, const sf::Vector3<double>& pos_b);
-    // How far behind the positions in time the velocities that step() starts from are: half the
-    // last (sub-)step while the simulation runs, 0 after a synchronization
-    double get_velocity_lag() const;
-    // How much further behind the positions the extra forces' share of those velocities is, when
-    // step() evaluates them (Cadence::Kick::lag)
-    double get_extra_lag() const;
-    // Sets acc[first..last - 1] to the extra forces' accelerations of those bodies, from their
-    // positions and velocities in `bodies` before the step changes them, and reactions[s] to the
-    // acceleration that they give extra_sources[s] in return. The velocities may lag the positions
-    // (velocity_lag, extra_lag): the relativistic terms bring them to the positions' time. Slices
-    // of the bodies may be evaluated at once on several threads, but between all pairs, which
-    // takes them all, on one.
-    void extra_accelerations(uint64_t first, uint64_t last, sf::Vector3<double>* acc,
-            ExtraForces::Reaction* reactions) const;
-    // Adds to the sources' accelerations the reactions of `slices` slices of the bodies, one
-    // after the other in `reactions`, each as extra_accelerations() gave them, and keeps their
-    // torques for the spins
-    void add_extra_reactions(sf::Vector3<double>* acc, const ExtraForces::Reaction* reactions,
-            uint32_t slices);
 
     // Updates the velocities by the accelerations at the current positions times `kick` and, unless
     // `extra.kick` is 0, as it always is without extra forces, by the extra forces' accelerations
@@ -125,31 +97,13 @@ private:
     // The velocities are this much time behind the positions, ahead if negative (the fourth-order
     // integrator's middle sub-step goes back in time)
     double velocity_lag = 0.0;
-    double extra_lag = 0.0;  // see get_extra_lag()
-    Cadence cadence;         // of the extra forces
-    // The tesseral harmonics of the extra forces' sources, by source
-    const std::vector<ExtraForces::Tesseral> tesseral;
+    Cadence cadence;  // of the extra forces
     // The time of the positions since the start, which the sources' frames turn with: the steps'
     // time (see simulate()), and within a step the sum of its sub-steps' drifts
     double positions_time = 0.0;
-    // The spins (angular momenta) of the sources whose poles precess, by source (0 for the
-    // others), their polar moments of inertia (0 for the others), the torques of the last
-    // evaluation of the extra forces, and the extra kicks since then, which the spins take with
-    // those torques before the next evaluation (see prepare_extra_sources())
-    std::vector<ExtraForces::Vec> spins;
-    std::vector<double> moments;
-    std::vector<ExtraForces::Vec> extra_torques;
-    double spin_kick = 0.0;
-    // The torques of the last evaluation that opened a block of steps, which bring the spins
-    // forward to the positions' time (see prepare_extra_sources()): a synchronization's in the
-    // middle of a block, whose kick the next step takes back, leaves them as they were
-    std::vector<ExtraForces::Vec> opening_torques;
-    // The pass between all pairs' copy of the bodies
-    mutable Eih::Arrays all_pairs;
 
     void simulate();
     void take_step(double kick, double drift, const Cadence::Kick& extra);
-    void prepare_extra_sources();
     void post_iteration();
     void update_stats();
 };
