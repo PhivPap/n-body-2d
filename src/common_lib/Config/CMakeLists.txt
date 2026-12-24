@@ -1,7 +1,10 @@
 project(lib-config)
 
 # Add library
-add_library(${PROJECT_NAME} ${CMAKE_CURRENT_LIST_DIR}/src/Config.cpp)
+add_library(${PROJECT_NAME}
+    ${CMAKE_CURRENT_LIST_DIR}/src/BodyData.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/Config.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/Realism.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)
 
 # Link libraries & Set include paths
