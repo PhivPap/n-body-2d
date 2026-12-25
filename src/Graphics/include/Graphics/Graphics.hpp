@@ -18,6 +18,7 @@
 #include "Graphics/Orbits.hpp"
 #include "Graphics/Picker.hpp"
 #include "Graphics/Scene.hpp"
+#include "Graphics/VelocityColors.hpp"
 #include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
 #include "Options/Options.hpp"
@@ -124,14 +125,7 @@ private:
     Grid grid;
     double last_frame_s = 0.0;  // when the last frame was drawn
     double frame_time_s = 0.0;  // since the last frame, at most FRAME_TIME_MAX
-    // Speed and Doppler: velocities relative to the followed selection's, else to the
-    // barycentre's, coloured up to velocity_scale (m/s), measured on screen
-    sf::Vector3<double> barycentre_velocity;
-    float velocity_scale = 1.f;
-    bool velocity_scale_known = false;
-    RateLimiter velocity_scale_rate_limiter{Constants::Graphics::VELOCITY_SCALE_UPDATE_TIMER};
-    double velocity_scale_time_s = 0.0;  // when it was last measured
-    std::vector<float> velocity_samples;
+    VelocityColors velocity_colors{bodies, options};
     ActionLog action_log{};
     CameraRig rig;
     const Camera& camera = rig.camera();
@@ -185,8 +179,6 @@ private:
     void update_tracked_bodies();
     double exposure_gain() const;
     void update_named_discs();
-    sf::Vector3<double> reference_velocity() const;
-    void update_velocity_scale();
     void draw_grid();
     void draw_bodies();
     void update_marker_colors();

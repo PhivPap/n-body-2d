@@ -60,13 +60,6 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
         }
         Log::warning("Config::Graphics::render::groups: no body has the id or id group {}", keys);
     }
-    // The velocity frame without a followed selection: the barycentre's, of all the bodies
-    if (bodies.n > 0) {
-        std::vector<uint32_t> all(bodies.n);
-        std::iota(all.begin(), all.end(), 0u);
-        barycentre_velocity = Orbit::barycentre(all, bodies.mass_data(), bodies.pos_data(),
-                bodies.vel_data()).vel;
-    }
     update_marker_colors();
 
     glEnable(GL_PROGRAM_POINT_SIZE);
@@ -204,35 +197,6 @@ void Graphics::update_named_discs() {
     named_bodies.set_discs(named_hidden, named_disc_reach);
 }
 
-// What Speed and Doppler colours are relative to: what the camera follows
-sf::Vector3<double> Graphics::reference_velocity() const {
-    return rig.followed() ? rig.followed()->at.vel : barycentre_velocity;
-}
-
-// The colours' velocity scale, of the drawn bodies on screen, followed in log space. Too few of
-// them keep the old one.
-void Graphics::update_velocity_scale() {
-    using namespace Constants::Graphics;
-    const std::optional<float> measured = velocity_quantile(scene.vertices(),
-            render_groups.visibility(), sf::Vector2f(camera.window_size()),
-            options.color_mode == Config::Graphics::ColorMode::DOPPLER, velocity_samples);
-    if (!measured) {
-        return;
-    }
-    const double scale = std::max<double>(*measured, VELOCITY_SCALE_MIN);
-    const double elapsed_s = input.time_s - velocity_scale_time_s;
-    velocity_scale_time_s = input.time_s;
-    if (velocity_scale_known) {
-        velocity_scale = static_cast<float>(ToneMath::smoothed(velocity_scale, scale, elapsed_s,
-                std::chrono::duration<double>(VELOCITY_SCALE_ADAPT_TIME).count()));
-    }
-    else {  // a new mode: its scale at once, also in the legend
-        velocity_scale = static_cast<float>(scale);
-        velocity_scale_known = true;
-        update_legend_panel();
-    }
-}
-
 // The reference grid in the x-y plane, behind the frame's discs: the bodies' light covers it
 void Graphics::draw_grid() {
     if (options.grid) {
@@ -241,25 +205,24 @@ void Graphics::draw_grid() {
 }
 
 // The bodies as light and their trails, in the renderer's buffers, which draw_frame() shows over
-// the grid. Trails freeze while paused. Speed and Doppler write the bodies' velocities into their
-// vertices, read live like their positions, in a loop of their own so that Scene::project()
-// stays vectorized. The world trails are sampled every frame, and clipped beyond the reach of the
-// widest one's light. The bodies with a radius go with their vertices' colours and velocities.
+// the grid. Trails freeze while paused. The world trails are sampled every frame, and clipped
+// beyond the reach of the widest one's light. The bodies with a radius go with their vertices'
+// colours and velocities.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     const ColorMode color_mode = options.color_mode;
+    const std::optional<CameraRig::Anchor>& followed = rig.followed();
+    if (velocity_colors.update(scene, render_groups,
+                followed ? std::optional(followed->at.vel) : std::nullopt, input.time_s)) {
+        update_legend_panel();
+    }
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
-        write_velocities(scene.vertices(), camera.projection(), scene.positions().data(),
-                bodies.vel_data(), reference_velocity(), color_mode == ColorMode::DOPPLER);
-        // At once in a new mode, so that it doesn't start with another mode's scale
-        if (!velocity_scale_known || velocity_scale_rate_limiter.due(input.time_s)) {
-            update_velocity_scale();
-        }
         update_marker_colors();
     }
     world_trails.update(scene.vertices(),
             {.positions = scene.positions().data(), .velocities = scene.velocities().data(),
-                    .reference = reference_velocity(), .frame_time_s = paused ? 0.0 : frame_time_s,
+                    .reference = velocity_colors.reference(),
+                    .frame_time_s = paused ? 0.0 : frame_time_s,
                     .fade_s = options.trails_fade.count(), .sized = scene.sized()});
     const Disc::View view = scene.disc_view();
     const double reach_px =
@@ -272,7 +235,7 @@ void Graphics::draw_bodies() {
     HdrRenderer::Frame frame{.color_mode = color_mode,
             .body_diameter_px = options.body_diameter_px,
             .trails_fade_s = options.trails_fade.count(), .paused = paused,
-            .frame_time_s = frame_time_s, .velocity_scale = velocity_scale,
+            .frame_time_s = frame_time_s, .velocity_scale = velocity_colors.scale(),
             .exposure_ev = options.exposure_ev,
             .locked_white = locked ? std::optional(static_cast<float>(*locked / gain))
                                    : std::nullopt,
@@ -296,7 +259,8 @@ void Graphics::update_marker_colors() {
     const ColorMode color_mode = options.color_mode;
     const std::vector<uint32_t>& named = named_bodies.indices();
     marker_colors.assign(named.size(), NAMED_BODY_COLOR);
-    const sf::Vector3<double> reference = reference_velocity();
+    const sf::Vector3<double> reference = velocity_colors.reference();
+    const float velocity_scale = velocity_colors.scale();
     const Projection projection = camera.projection();
     for (size_t rank = 0; rank < named.size(); rank++) {
         const uint32_t index = named[rank];
@@ -414,6 +378,7 @@ void Graphics::update_legend_panel() {
                             : Colors::display_hue(Colors::ramp_linear(ramp, t)));
         }
     }
+    const float velocity_scale = velocity_colors.scale();
     data.scale = color_mode == ColorMode::SPEED ? "0 – " + LegendFormat::speed(velocity_scale)
                  : color_mode == ColorMode::DOPPLER
                          ? "±" + LegendFormat::speed(velocity_scale) + " (red recedes)"
@@ -835,7 +800,7 @@ void Graphics::cycle_color_mode() {
     constexpr int modes = static_cast<int>(ColorMode::DENSITY) + 1;
     options.color_mode =
             static_cast<ColorMode>((static_cast<int>(options.color_mode) + 1) % modes);
-    velocity_scale_known = false;  // Speed and Doppler measure it differently
+    velocity_colors.restart();
     update_marker_colors();
     update_legend_panel();
     restart_paused_trails();
@@ -1031,7 +996,8 @@ ViewState Graphics::state() {
             .paused = paused, .selected = ids(selector.selected()),
             .followed = rig.followed() ? ids(rig.followed()->bodies) : std::vector<std::string>(),
             .tracked = rig.tracked() ? ids(rig.tracked()->bodies) : std::vector<std::string>(),
-            .hovered = picker.hovered() ? bodies.id(*picker.hovered()) : "", .finding = is_finding(),
+            .hovered = picker.hovered() ? bodies.id(*picker.hovered()) : "",
+            .finding = is_finding(),
             .white_point = options.locked_white ? *options.locked_white
                                         : renderer.read_white_point() * exposure_gain(),
             .trails_frame = rig.trails_frame(), .options = options, .hidden_groups = {},
