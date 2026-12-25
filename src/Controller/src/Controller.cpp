@@ -59,13 +59,13 @@ void Controller::handle_event(const sf::Event& event, bool shift) {
         }
         graphics.close_finder();  // a press beside it
         if (mouse_clicked->button == sf::Mouse::Button::Left && !view_button) {
-            graphics.grab_view(graphics.is_flying() ? Graphics::ViewDrag::LOOK
-                               : shift              ? Graphics::ViewDrag::PAN
-                                                    : Graphics::ViewDrag::TURN);
+            graphics.grab_view(graphics.is_flying() ? CameraRig::ViewDrag::LOOK
+                               : shift              ? CameraRig::ViewDrag::PAN
+                                                    : CameraRig::ViewDrag::TURN);
             view_button = mouse_clicked->button;
         }
         else if (mouse_clicked->button == sf::Mouse::Button::Middle && !view_button) {
-            graphics.grab_view(Graphics::ViewDrag::PAN);
+            graphics.grab_view(CameraRig::ViewDrag::PAN);
             view_button = mouse_clicked->button;
         }
         else if (mouse_clicked->button == sf::Mouse::Button::Right) {

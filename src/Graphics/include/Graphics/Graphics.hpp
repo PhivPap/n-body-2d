@@ -9,9 +9,8 @@
 #include "ActionLog/ActionLog.hpp"
 #include "Body/Body.hpp"
 #include "BufferedMeanCalculator/BufferedMeanCalculator.hpp"
-#include "Camera/Camera.hpp"
-#include "Camera/Motion.hpp"
 #include "Camera/Projection.hpp"
+#include "CameraRig/CameraRig.hpp"
 #include "Finder/BodyFinder.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
@@ -50,9 +49,6 @@ public:
         double simulated_elapsed_s;
         double timestep_s;
     };
-    // What dragging the grabbed view does to the camera: turn it around its target, pan it, or
-    // turn it around its eye (looking around, in flight)
-    enum class ViewDrag { TURN, PAN, LOOK };
     // The CPU's time for the parts of all frames so far: copying the bodies' positions and
     // velocities, projecting them, the renderer's, and the whole of draw_frame()
     struct Times {
@@ -74,17 +70,15 @@ public:
     // The cursor and the time that what follows takes, and the next frame is drawn at
     void set_input(const FrameInput& input);
     void resize_view(sf::Vector2f new_size);  // after the target's
-    // A wheel step dollies towards the point under `position` (the event's) at the target's depth
+    // What moves the camera, as CameraRig has it: the wheel (`position`: the event's), a drag of
+    // the view by the cursor until it is released, and the keys
     void zoom_view(double delta, sf::Vector2i position);
-    // The view follows the cursor until it is released: it turns around the camera's target, pans
-    // it or looks around
-    void grab_view(ViewDrag kind);
+    void grab_view(CameraRig::ViewDrag kind);
     void release_view();
-    std::optional<ViewDrag> grabbed_view() const;  // what the drag does, while there is one
+    std::optional<CameraRig::ViewDrag> grabbed_view() const;
     void toggle_projection();
     void reset_view();
     void top_view();
-    // Any view, exactly, as a script gives it; the one it is changes nothing
     void set_view(const Camera::View& view);
     // A right press released within CLICK_MAX_DRAG_PX is a click, which selects the body drawn
     // under the press (or clears the selection on empty space); dragged further, it selects a box.
@@ -105,11 +99,8 @@ public:
     void toggle_grid();
     void toggle_selection_show();
     void toggle_selection_show_center_of_mass();
-    // The camera moves with the bodies selected now (their centre of mass), or looks at them,
-    // from now on, whatever is selected later; with them still selected, or nothing, it stops
     void toggle_follow();
     void toggle_track();
-    // Trails fixed in space, or moving with the followed bodies
     void toggle_trails_frame();
     void toggle_selection_orbit();
     void toggle_named_orbits();
@@ -128,13 +119,8 @@ public:
     void toggle_group(uint32_t row);
     void solo_group(uint32_t row);
     void show_all_groups();
-    // Both go to the selection's centre of mass over GO_TO_TIME, following it meanwhile, and from
-    // then on if the camera followed other bodies; framing it also sets the distance to show the
-    // selection (Camera::framing_distance())
     void center_on_selection_center_of_mass();
     void frame_selection();
-    // Free flight: the flight keys move and roll the camera while it is on (Flight); pressed
-    // while it is off, they say how to turn it on
     void toggle_flight();
     bool is_flying() const;
     void set_flight_key(Flight::Key key, bool held);
@@ -174,7 +160,6 @@ private:
     bool show_named_orbits = false;  // not in the config
     bool scale_named_by_mass = graphics_cfg.named_bodies_scale_by_mass;
     std::chrono::duration<double> trails_fade = graphics_cfg.trails_fade;
-    Config::Graphics::TrailsFrame trails_frame = graphics_cfg.trails_frame;
     Config::Graphics::ColorMode color_mode = graphics_cfg.color_mode;
     double exposure_ev = graphics_cfg.exposure_ev;
     std::optional<float> locked_white{};  // bodies/px in absolute terms, while locked
@@ -228,23 +213,9 @@ private:
     RateLimiter velocity_scale_rate_limiter{Constants::Graphics::VELOCITY_SCALE_UPDATE_TIMER};
     double velocity_scale_time_s = 0.0;  // when it was last measured
     std::vector<float> velocity_samples;
-    Camera camera;
-    bool flying = false;
-    Flight flight;
-    Drag drag;  // the grabbed view's, taken in gradually
-    // Whether following, and turning onto the tracked bodies, leave the trails on screen
-    Steady follow_steady, track_steady;
-    // To the selection, while it goes: any other camera input stops it where it is
-    std::optional<GoTo> go_to{};
-    // What the camera follows (it moves with them) and what it tracks (it looks at them): the
-    // bodies that were selected when each was set, whatever is selected since, and their centre of
-    // mass as of the last frame
-    struct Anchor {
-        std::vector<uint32_t> bodies;
-        Orbit::Target at;
-    };
-    std::optional<Anchor> followed{}, tracked{};
-    std::optional<Track> track{};  // the view's turn onto the tracked bodies, while there are any
+    ActionLog action_log{};
+    CameraRig rig;
+    const Camera& camera = rig.camera();
     Selector selector;
     IdGroups id_groups = group_ids(bodies, Constants::Graphics::NAMED_GROUP_MAX_SIZE,
             Constants::Graphics::NAMED_SEQUENCE_MAX_SIZE);
@@ -267,8 +238,6 @@ private:
     std::optional<Selector::SelectionStats> cached_selection_stats{};
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
-    std::optional<sf::Vector2i> opt_view_grabbed_pos{};
-    ViewDrag view_drag = ViewDrag::TURN;  // while the view is grabbed
     std::optional<sf::Vector2i> opt_select_grabbed_pos{};
     float select_grab_max_drag_px = 0.f;  // how far the cursor went from the right press
     // Hovering: the cursor if bodies under it are looked for this frame, and the hovered body
@@ -290,7 +259,6 @@ private:
     InspectorPanel inspector_panel{Constants::Graphics::INSPECTOR_PANEL_WIDTH};
     ActionLogPanel action_log_panel{Constants::Graphics::COMMANDS_PANEL_WIDTH};
     LegendPanel legend_panel{Constants::Graphics::LEGEND_PANEL_WIDTH};
-    ActionLog action_log{};
     Finder::BodyFinder finder{};
     std::vector<uint32_t> finder_bodies;  // the finder's items' bodies
     BufferedMeanCalculator<float, 60> fps_calculator{};
@@ -300,8 +268,9 @@ private:
     RateLimiter stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
     uint8_t body_diameter_pixels = Constants::Graphics::INIT_BODY_PIXEL_DIAMETER;
 
-    void drag_view();
-    void fly();
+    // Lets the trails on screen and the config panel go along with what moved the camera
+    void apply(const CameraRig::Change& change);
+    CameraRig::Selection selection() const;
     void update_select_drag();
     bool is_box_selecting() const;
     void cancel_select();
@@ -351,12 +320,6 @@ private:
     void draw_named_orbits();
     void draw_selection_orbit();
     void draw_named_bodies();
-    Anchor selected_anchor() const;
-    std::string anchor_name(const Anchor& anchor) const;
-    bool is_selection(const std::optional<Anchor>& anchor) const;
-    void stop_tracking(std::string_view why);
-    void go_to_selection(double distance_m);
-    void update_camera_anchors();
     void update_selection_orbit();
     void update_inspector_panel();
     void update_legend_panel();

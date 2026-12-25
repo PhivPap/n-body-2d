@@ -35,20 +35,20 @@ bool shift_held() {
 
 // The cursor shows what a drag of the view does: four arrows while turning or looking around, a
 // cross while panning, and else it is an arrow
-void show_drag(sf::RenderWindow& window, std::optional<Graphics::ViewDrag> drag) {
+void show_drag(sf::RenderWindow& window, std::optional<CameraRig::ViewDrag> drag) {
     using Type = sf::Cursor::Type;
     static const std::optional arrow = sf::Cursor::createFromSystem(Type::Arrow);
     static const std::optional turn = sf::Cursor::createFromSystem(Type::SizeAll);
     static const std::optional pan = sf::Cursor::createFromSystem(Type::Cross);
-    const std::optional<sf::Cursor>& cursor = !drag                             ? arrow
-                                              : *drag == Graphics::ViewDrag::PAN ? pan
-                                                                                 : turn;
+    const std::optional<sf::Cursor>& cursor = !drag                               ? arrow
+                                              : *drag == CameraRig::ViewDrag::PAN ? pan
+                                                                                  : turn;
     if (cursor) {
         window.setMouseCursor(*cursor);
     }
     else {
         Log::warning("Failed to create the {} cursor",
-                !drag ? "default" : *drag == Graphics::ViewDrag::PAN ? "cross" : "size-all");
+                !drag ? "default" : *drag == CameraRig::ViewDrag::PAN ? "cross" : "size-all");
     }
 }
 
@@ -78,7 +78,7 @@ std::optional<std::filesystem::path> Loops::run(sf::RenderWindow& window, Sessio
     Simulation& sim = *session.sim;
     const StopWatch sw;
     sim.run();
-    std::optional<Graphics::ViewDrag> shown_drag;
+    std::optional<CameraRig::ViewDrag> shown_drag;
     std::optional<std::filesystem::path> next;
     while (!next && !sim.is_finished() && !sigint_flag && window.isOpen()) {
         controller.set_input(frame_input(window));

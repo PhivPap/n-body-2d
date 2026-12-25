@@ -70,13 +70,6 @@ json vector(const sf::Vector3<double>& v) {
     return {v.x, v.y, v.z};
 }
 
-std::string_view projection_name(Projection::Kind kind) {
-    using ConfigProjection = Config::Graphics::Camera::Projection;
-    return Config::Graphics::Camera::projection_to_string(kind == Projection::Kind::PERSPECTIVE
-                    ? ConfigProjection::PERSPECTIVE
-                    : ConfigProjection::ORTHOGRAPHIC);
-}
-
 json view_json(const Camera::View& view) {
     return {{"projection", projection_name(view.kind)}, {"target_m", vector(view.target)},
             {"distance_m", view.distance_m}, {"yaw_deg", view.yaw_rad / DEG},

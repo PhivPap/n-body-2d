@@ -28,6 +28,12 @@ add_executable(test-camera ${CMAKE_CURRENT_LIST_DIR}/CameraTest.cpp)
 target_link_libraries(test-camera PRIVATE lib-graphics-camera lib-constants lib-logger)
 add_test(NAME camera COMMAND test-camera)
 
+# test-camera-rig: what moves the view's camera, and what each move does to the trails, without
+# drawing
+add_executable(test-camera-rig ${CMAKE_CURRENT_LIST_DIR}/CameraRigTest.cpp)
+target_link_libraries(test-camera-rig PRIVATE lib-graphics-camera-rig lib-constants lib-logger)
+add_test(NAME camera-rig COMMAND test-camera-rig)
+
 # test-render [name]: what lib/Render works out on the CPU, a file per module; only the tests whose
 # names contain an argument
 add_executable(test-render
@@ -102,8 +108,8 @@ copy_assets(test-app)
 add_test(NAME app COMMAND test-app ${CMAKE_SOURCE_DIR}/scenarios/solar-system.json)
 set_tests_properties(app PROPERTIES SKIP_RETURN_CODE 77)
 
-set_tests_properties(config input-output kepler camera render renderer-gl ui hub controller
-        named-bodies app PROPERTIES LABELS unit)
+set_tests_properties(config input-output kepler camera camera-rig render renderer-gl ui hub
+        controller named-bodies app PROPERTIES LABELS unit)
 
 # test-cadence: when the extra forces kick and by how much, without a simulation
 add_executable(test-cadence ${CMAKE_CURRENT_LIST_DIR}/CadenceTest.cpp)
