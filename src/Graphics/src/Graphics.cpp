@@ -151,37 +151,6 @@ void Graphics::set_input(const FrameInput& input) {
     action_log.set_time(input.time_s);
 }
 
-// How far the cursor went from a right press, which stays a click until it passes
-// CLICK_MAX_DRAG_PX
-void Graphics::update_select_drag() {
-    if (opt_select_grabbed_pos) {
-        select_grab_max_drag_px = std::max(select_grab_max_drag_px,
-                sf::Vector2f(input.cursor - *opt_select_grabbed_pos).length());
-    }
-}
-
-bool Graphics::is_box_selecting() const {
-    return opt_select_grabbed_pos
-           && select_grab_max_drag_px > Constants::Graphics::CLICK_MAX_DRAG_PX;
-}
-
-// Bodies under the cursor are looked for while it is in the window, not over the scenario hub,
-// and the view isn't dragged nor a box selected. XWayland may not update the cursor position once
-// it left the window.
-void Graphics::update_hover_cursor() {
-    hover_cursor = std::nullopt;
-    if (!cursor_in_window || ImGui::GetIO().WantCaptureMouse || rig.grabbed()
-            || is_box_selecting()) {
-        return;
-    }
-    const sf::Vector2i cursor = input.cursor;
-    const sf::Vector2u size = target.getSize();
-    if (cursor.x >= 0 && cursor.y >= 0 && static_cast<uint32_t>(cursor.x) < size.x
-            && static_cast<uint32_t>(cursor.y) < size.y) {
-        hover_cursor = sf::Vector2f(cursor);
-    }
-}
-
 // World trails for every body of a universe of at most WORLD_TRAILS_ALL_MAX bodies, else for those
 // with a radius, which have no others, for the named bodies, and for the selected ones if there are
 // at most WORLD_TRAILS_SELECTION_MAX of them
@@ -236,26 +205,6 @@ double Graphics::exposure_gain() const {
     return ratio * ratio;
 }
 
-// The heaviest body drawn under `point`: of the named bodies whose markers it is on (those drawn),
-// of the disc there, and `heaviest_near`, the heaviest body within hover_radius() not behind it.
-// A marker behind the disc there isn't what the window shows.
-std::optional<uint32_t> Graphics::pick_body(sf::Vector2f point,
-        std::optional<uint32_t> heaviest_near) const {
-    const std::optional<Scene::DiscHit> hit = scene.disc_at(point);
-    std::optional<uint32_t> picked = named_bodies.pick(point, scene.vertices(),
-            options.body_diameter_px, options.mass_sizes);
-    if (picked && hit && scene.behind(*hit, *picked)) {
-        picked = std::nullopt;
-    }
-    for (const std::optional<uint32_t> body :
-            {heaviest_near, hit ? std::optional(scene.discs()[hit->disc].index) : std::nullopt}) {
-        if (body && (!picked || bodies.mass(*body) > bodies.mass(*picked))) {
-            picked = body;
-        }
-    }
-    return picked;
-}
-
 // The named bodies hidden behind discs, or with the eye inside them, and how far right of their
 // centres their own discs reach: their markers give way to discs as wide, their labels go right
 // of them, and hidden ones have neither (NamedBodies::set_discs())
@@ -284,15 +233,6 @@ void Graphics::update_named_discs() {
         }
     }
     named_bodies.set_discs(named_hidden, named_disc_reach);
-}
-
-// The body under the hover cursor. Its velocity is read now if the frame's copy didn't.
-void Graphics::update_hover(std::optional<uint32_t> heaviest_near_cursor) {
-    hovered_body = hover_cursor ? pick_body(*hover_cursor, heaviest_near_cursor) : std::nullopt;
-    if (hovered_body && !named_bodies.rank(*hovered_body)
-            && hovered_body != selector.selected_body()) {
-        scene.copy_velocity(*hovered_body);
-    }
 }
 
 // What Speed and Doppler colours are relative to: what the camera follows
@@ -608,9 +548,9 @@ void Graphics::update_groups() {
 }
 
 void Graphics::draw_selection_overlay() {
-    if (is_box_selecting()) {
-        sf::RectangleShape selector(sf::Vector2f(input.cursor - *opt_select_grabbed_pos));
-        selector.setPosition(sf::Vector2f(*opt_select_grabbed_pos));
+    if (const std::optional<sf::FloatRect> box = picker.box()) {
+        sf::RectangleShape selector(box->size);
+        selector.setPosition(box->position);
         selector.setFillColor(sf::Color(255, 0, 0, 64));
         selector.setOutlineColor(Constants::Graphics::SELECT_COLOR);
         selector.setOutlineThickness(1.f);
@@ -640,10 +580,10 @@ void Graphics::draw_selection_overlay() {
 
 // Around the hovered body's marker, or its splat, or its disc (its silhouette's bounds' circle)
 void Graphics::draw_hover_ring() {
-    if (!hovered_body) {
+    if (!picker.hovered()) {
         return;
     }
-    const uint32_t index = *hovered_body;
+    const uint32_t index = *picker.hovered();
     const std::span<const Disc::Disc> discs = scene.discs();
     const auto disc = std::find_if(discs.begin(), discs.end(),
             [index](const Disc::Disc& disc) { return disc.index == index; });
@@ -678,19 +618,20 @@ void Graphics::draw_hover_ring() {
 // The hovered body's id, mass, and what it orbits or else its speed, next to the cursor
 void Graphics::draw_tooltip() {
     using Constants::Graphics::TOOLTIP_OFFSET_PX;
-    if (!hovered_body || !hover_cursor) {
+    if (!picker.hovered() || !picker.cursor()) {
         return;
     }
-    const uint32_t index = *hovered_body;
+    const uint32_t index = *picker.hovered();
+    const sf::Vector2f cursor = *picker.cursor();
     // Below right of the cursor, or left of it or above it if it doesn't fit there, by its size
     // when it was last drawn
     const sf::Vector2f window_size(target.getSize());
-    sf::Vector2f pos = *hover_cursor + sf::Vector2f(TOOLTIP_OFFSET_PX, TOOLTIP_OFFSET_PX);
+    sf::Vector2f pos = cursor + sf::Vector2f(TOOLTIP_OFFSET_PX, TOOLTIP_OFFSET_PX);
     if (pos.x + tooltip_size.x > window_size.x) {
-        pos.x = hover_cursor->x - TOOLTIP_OFFSET_PX - tooltip_size.x;
+        pos.x = cursor.x - TOOLTIP_OFFSET_PX - tooltip_size.x;
     }
     if (pos.y + tooltip_size.y > window_size.y) {
-        pos.y = hover_cursor->y - TOOLTIP_OFFSET_PX - tooltip_size.y;
+        pos.y = cursor.y - TOOLTIP_OFFSET_PX - tooltip_size.y;
     }
     ImGui::SetNextWindowPos({std::round(pos.x), std::round(pos.y)});
     if (ImGui::Begin("##tooltip", nullptr, Ui::OVERLAY_FLAGS | ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -810,8 +751,9 @@ void Graphics::zoom_view(double delta, sf::Vector2i position) {
     apply(rig.zoom(delta, position));
 }
 
+// A press that grabs the view during a right press cancels the selection
 void Graphics::grab_view(CameraRig::ViewDrag kind) {
-    cancel_select();
+    picker.cancel();
     apply(rig.grab(kind, input.cursor));
 }
 
@@ -830,37 +772,20 @@ void Graphics::set_view(const Camera::View& view) {
 // A right press while the view is dragged cancels the drag
 void Graphics::grab_select(sf::Vector2i position) {
     rig.cancel_drag();
-    opt_select_grabbed_pos = position;
-    select_grab_max_drag_px = 0.f;
-}
-
-// A press that grabs the view during a right press cancels the selection
-void Graphics::cancel_select() {
-    opt_select_grabbed_pos = std::nullopt;
+    picker.press(position);
 }
 
 void Graphics::release_select(sf::Vector2i position) {
-    if (!opt_select_grabbed_pos) {
+    const std::optional<Picker::Selection> picked = picker.release(position);
+    if (!picked) {
         return;
     }
-    const sf::Vector2i press = *opt_select_grabbed_pos;
-    select_grab_max_drag_px =
-            std::max(select_grab_max_drag_px, sf::Vector2f(position - press).length());
-    const bool click = !is_box_selecting();
-    opt_select_grabbed_pos = std::nullopt;
-    const bool had_selection = selector.has_selection();
-    if (click) {
-        // What the window shows under the press, which may not have been hovered: the last frame's
-        // vertices, searched once
-        if (const std::optional<uint32_t> clicked = pick_body(sf::Vector2f(press),
-                    scene.heaviest_near(sf::Vector2f(press)))) {
-            select_body(*clicked);
-            return;
-        }
+    if (picked->body) {
+        select_body(*picked->body);
+        return;
     }
-    // A click on empty space selects nothing, like an empty box
-    const sf::Rect<float> box(sf::Vector2f(press), sf::Vector2f(position - press));
-    selector.select(click ? sf::Rect<float>{} : box, render_groups.visibility());
+    const bool had_selection = selector.has_selection();
+    selector.select(picked->box, render_groups.visibility());
     if (const auto num_selected = selector.num_selected(); num_selected > 0) {
         action_log.log(fmt::format("Selected {} bodies", num_selected));
     }
@@ -1109,7 +1034,7 @@ void Graphics::release_flight_keys() {
 }
 
 void Graphics::set_cursor_in_window(bool in_window) {
-    cursor_in_window = in_window;
+    picker.set_cursor_in_window(in_window);
 }
 
 void Graphics::notify_paused() {
@@ -1158,8 +1083,9 @@ void Graphics::draw_frame() {
     frame_time_s = std::min(input.time_s - last_frame_s,
             std::chrono::duration<double>(Constants::Graphics::FRAME_TIME_MAX).count());
     last_frame_s = input.time_s;
-    update_select_drag();
-    update_hover_cursor();
+    // Neither the scenario hub nor a drag of the view has the cursor
+    picker.move(input.cursor, target.getSize(),
+            !ImGui::GetIO().WantCaptureMouse && !rig.grabbed());
     frame_times.copy.resume();
     // The velocities of the bodies whose orbits the frame works out, and of those tracked before,
     // whose world trails may take a last sample this frame
@@ -1175,13 +1101,17 @@ void Graphics::draw_frame() {
                               .trails_fade_s = options.trails_fade.count()},
             selection()));
     frame_times.project.resume();
-    const std::optional<uint32_t> heaviest_near_cursor = scene.project(camera, hover_cursor);
+    const std::optional<uint32_t> near_cursor = scene.project(camera, picker.cursor());
     frame_times.project.pause();
     if (const auto rings = scene.take_rings()) {
         renderer.set_rings(*rings);
     }
     update_named_discs();
-    update_hover(heaviest_near_cursor);
+    picker.hover(near_cursor);
+    if (const auto body = picker.hovered();
+            body && !named_bodies.rank(*body) && body != selector.selected_body()) {
+        scene.copy_velocity(*body);  // which the frame's copy didn't take
+    }
     update_selection_orbit();
     if (inspector_update_pending) {
         update_inspector_panel();
@@ -1220,7 +1150,7 @@ ViewState Graphics::state() {
             .paused = paused, .selected = ids(selector.selected()),
             .followed = rig.followed() ? ids(rig.followed()->bodies) : std::vector<std::string>(),
             .tracked = rig.tracked() ? ids(rig.tracked()->bodies) : std::vector<std::string>(),
-            .hovered = hovered_body ? bodies.id(*hovered_body) : "", .finding = is_finding(),
+            .hovered = picker.hovered() ? bodies.id(*picker.hovered()) : "", .finding = is_finding(),
             .white_point = options.locked_white ? *options.locked_white
                                         : renderer.read_white_point() * exposure_gain(),
             .trails_frame = rig.trails_frame(), .options = options, .hidden_groups = {},

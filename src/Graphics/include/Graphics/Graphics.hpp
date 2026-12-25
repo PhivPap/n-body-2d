@@ -15,6 +15,7 @@
 #include "Constants/Constants.hpp"
 #include "Graphics/Action.hpp"
 #include "Graphics/FrameInput.hpp"
+#include "Graphics/Picker.hpp"
 #include "Graphics/Scene.hpp"
 #include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
@@ -80,9 +81,8 @@ public:
     void release_flight_keys();
     bool is_flying() const;
     void set_view(const Camera::View& view);
-    // A right press released within CLICK_MAX_DRAG_PX is a click, which selects the body drawn
-    // under the press (or clears the selection on empty space); dragged further, it selects a box.
-    // `position`: the event's.
+    // The right button's, which selects what Picker says that it picked; a click on empty space
+    // clears the selection. `position`: the event's.
     void grab_select(sf::Vector2i position);
     void release_select(sf::Vector2i position);
     void select_body(uint32_t index);  // as a click on it does
@@ -136,6 +136,7 @@ private:
     CameraRig rig;
     const Camera& camera = rig.camera();
     Selector selector;
+    Picker picker{bodies, scene, named_bodies, options};
     std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
     std::vector<double> marker_depths;     // per named body, along the view's axis
     WorldTrails world_trails;  // the tracked bodies', see update_tracked_bodies()
@@ -151,12 +152,6 @@ private:
     std::optional<Selector::SelectionStats> cached_selection_stats{};
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
-    std::optional<sf::Vector2i> opt_select_grabbed_pos{};
-    float select_grab_max_drag_px = 0.f;  // how far the cursor went from the right press
-    // Hovering: the cursor if bodies under it are looked for this frame, and the hovered body
-    bool cursor_in_window = true;
-    std::optional<sf::Vector2f> hover_cursor{};
-    std::optional<uint32_t> hovered_body{};
     sf::Vector2f tooltip_size{};  // when it was last drawn
     // Orbits' segments and dashes (the selection's, every named body's), reused every frame
     std::vector<Orbit::Segment> orbit_segments;
@@ -194,20 +189,13 @@ private:
     // selected, as a click selects it. Without such bodies it says so and doesn't open.
     void open_finder();
     const RenderGroup& legend_group(uint32_t row) const;
-    void update_select_drag();
-    bool is_box_selecting() const;
-    void cancel_select();
     // What follows a change of the selection: its stats, orbit, inspector, world trails
     void selection_changed();
-    void update_hover_cursor();
     void update_tracked_bodies();
     void update_primaries();
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     double exposure_gain() const;
-    std::optional<uint32_t> pick_body(sf::Vector2f point,
-            std::optional<uint32_t> heaviest_near) const;
     void update_named_discs();
-    void update_hover(std::optional<uint32_t> heaviest_near_cursor);
     sf::Vector3<double> reference_velocity() const;
     void update_velocity_scale();
     void draw_grid();
