@@ -60,8 +60,7 @@ public:
     // The groups' light: of a group with a radius, (radius / reference radius)^2, as a body's
     // size factor is (Cue.hpp), and where stars light the scene (`lit`), of one with an albedo,
     // that over the default one, which every body without one of its own reflects by
-    // (Lighting.hpp). A body with a radius of its own in such a group is drawn by its own
-    // (Graphics::add_sized_body()).
+    // (Lighting.hpp). A body with a radius of its own in such a group is drawn by its own (Scene).
     void set_light(double reference_radius_m, bool lit);
 
 private:

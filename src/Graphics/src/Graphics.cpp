@@ -38,128 +38,20 @@ void main() {
 }
 )glsl";
 
-namespace {
-// The heaviest of the bodies offered to it, the nearest of equal masses
-struct HeaviestBody {
-    std::optional<uint32_t> index;
-    double mass = -1.0;
-    float distance_squared = 0.f;
-
-    void offer(uint32_t i, double body_mass, float body_distance_squared) {
-        if (body_mass > mass || (body_mass == mass && body_distance_squared < distance_squared)) {
-            index = i;
-            mass = body_mass;
-            distance_squared = body_distance_squared;
-        }
-    }
-};
-
-// Offers `heaviest` the bodies begin..end whose vertices are within `radius` of `point`, of the
-// render groups drawn (`group_visible`), that `shown` takes (those not behind a disc there)
-template <typename Shown>
-void find_bodies_near(HeaviestBody& heaviest, sf::Vector2f point, float radius,
-        const sf::VertexArray& vertices, const double* mass,
-        const std::vector<uint8_t>& group_visible, uint64_t begin, uint64_t end, Shown shown) {
-    for (uint64_t i = begin; i < end; i++) {
-        const float distance_squared = (vertices[i].position - point).lengthSquared();
-        if (distance_squared < radius * radius && group_visible[BodyVertex::group(vertices[i])]
-                && shown(static_cast<uint32_t>(i))) {
-            heaviest.offer(static_cast<uint32_t>(i), mass[i], distance_squared);
-        }
-    }
-}
-
-// The window positions of `n` bodies through `projection`, of kind K, which stop OFF_SCREEN_PX out
-// along x and y: bodies behind the near plane go there too (NaN, which the clamp from below takes
-// to -OFF_SCREEN_PX). With DEPTH, each body's code of `depth` too (Cue.hpp): in perspective at its
-// distance from the eye, in orthographic at its depth. Chunks of HOVER_CHUNK_SIZE bodies with one
-// within sqrt(radius_squared) of `cursor` (none for a negative radius) are passed to `search`. Each
-// chunk is projected one body per lane into arrays, tested against the cursor, then interleaved
-// into the vertices: projected straight into them, GCC builds the interleaved pairs and works out
-// the cursor test apart (at 1M bodies, 0.57 ms against 0.45 orthographic, 0.92 against 0.63 in
-// perspective). Clamping, not selecting, what is stored keeps the float conversion out of a
-// branch: a conversion may trap, and the loop wouldn't vectorize. Positions are taken from the
-// projection's origin first only FROM_ORIGIN, where it isn't zero: that costs the pass 5%, and the
-// same with the eye's coordinates added to the sums as FMAs (registers spill).
-template <Projection::Kind K, bool FROM_ORIGIN, bool DEPTH, typename Search>
-void project_bodies(const Projection& projection, const Cue::Depth& depth,
-        const sf::Vector3<double>* positions, sf::Vertex* vertices, uint64_t n,
-        sf::Vector2f cursor, float radius_squared, Search search) {
-    using namespace Constants::Graphics;
-    constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
-    // In camera coordinates, scaled
-    const sf::Vector3<double> origin = projection.origin, eye = projection.eye,
-                              right = projection.scale * projection.right,
-                              down = projection.scale * projection.down;
-    const sf::Vector3<double> forward = projection.forward;
-    const sf::Vector2<double> axis = projection.axis_px;
-    const double near_m = projection.near_m;
-    alignas(64) float xs[HOVER_CHUNK_SIZE], ys[HOVER_CHUNK_SIZE];
-    alignas(64) uint32_t codes[DEPTH ? HOVER_CHUNK_SIZE : 1];
-    for (uint64_t begin = 0; begin < n; begin += HOVER_CHUNK_SIZE) {
-        const uint64_t count = std::min(n - begin, HOVER_CHUNK_SIZE);
-        const sf::Vector3<double>* chunk = positions + begin;
-        for (uint64_t i = 0; i < count; i++) {
-            const sf::Vector3<double> offset =
-                    FROM_ORIGIN ? (chunk[i] - origin) - eye : chunk[i] - eye;
-            double x = offset.dot(right), y = offset.dot(down);
-            if constexpr (K == Projection::Kind::PERSPECTIVE) {
-                // NaN behind the near plane: selecting between constants keeps the division, which
-                // may trap, out of a branch
-                const double depth = offset.dot(forward);
-                const double hidden = depth >= near_m ? 0.0 : NaN;
-                x = (x + hidden) / depth;
-                y = (y + hidden) / depth;
-            }
-            xs[i] = std::min(OFF_SCREEN_PX,
-                    std::max(-OFF_SCREEN_PX, static_cast<float>(x + axis.x)));
-            ys[i] = std::min(OFF_SCREEN_PX,
-                    std::max(-OFF_SCREEN_PX, static_cast<float>(y + axis.y)));
-            if constexpr (DEPTH && K == Projection::Kind::PERSPECTIVE) {
-                codes[i] = Cue::depth_bits(depth.ratio_sq(offset.dot(offset)));
-            }
-            else if constexpr (DEPTH) {
-                codes[i] = Cue::depth_bits(depth.behind_sq(offset.dot(forward)));
-            }
-        }
-        bool near = false;
-        for (uint64_t i = 0; i < count; i++) {
-            const float dx = xs[i] - cursor.x, dy = ys[i] - cursor.y;
-            near |= dx * dx + dy * dy < radius_squared;
-        }
-        for (uint64_t i = 0; i < count; i++) {
-            vertices[begin + i].position = {xs[i], ys[i]};
-            if constexpr (DEPTH) {
-                BodyVertex::set_depth(vertices[begin + i], static_cast<uint16_t>(codes[i]));
-            }
-        }
-        if (near) {
-            search(begin, begin + count);
-        }
-    }
-}
-}  // namespace
-
- Graphics::Graphics(const Config& cfg, const Bodies& bodies,
+Graphics::Graphics(const Config& cfg, const Bodies& bodies,
         std::span<const Config::IndexedBodyData> body_data,
         std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
         bool uses_tree, sf::RenderTarget& target)
         : graphics_cfg(cfg.graphics), bodies(bodies),
-          body_positions_cache(bodies.pos_data(), bodies.pos_data() + bodies.n),
-          body_velocities_cache(bodies.n), body_vertex_array(sf::PrimitiveType::Points, bodies.n),
+          scene(bodies, body_data, named_bodies, render_groups, graphics_cfg, options),
           target(target),
-          rig(graphics_cfg, sf::Vector2<double>(target.getSize()), bodies, body_positions_cache,
+          rig(graphics_cfg, sf::Vector2<double>(target.getSize()), bodies, scene.positions(),
                   action_log),
-          selector(bodies, body_positions_cache, body_vertex_array),
+          selector(bodies, scene.positions(), scene.vertices()),
           apsis_label(Text::font(), "", Constants::Graphics::APSIS_CHARACTER_SIZE) {
     target.setView(sf::View(sf::FloatRect({0.f, 0.f}, sf::Vector2f(target.getSize()))));
 
-    // A default vertex is white, which decodes as render group 255
-    for (uint64_t i = 0; i < body_vertex_array.getVertexCount(); i++) {
-        BodyVertex::set_group(body_vertex_array[i], render_groups.of_body()[i]);
-    }
     selector.set_show(options.selection_highlight);
-    renderer.set_groups(render_groups.groups());
     target.resetGLStates();  // the renderer's raw GL could fool SFML's state cache
     if (const auto& unmatched = render_groups.unmatched_styles(); !unmatched.empty()) {
         std::string keys;
@@ -242,134 +134,16 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
     primaries.assign(named_bodies.indices().size(), -1);
     named_poles.assign(named_bodies.indices().size(), {});
     for (const Config::IndexedBodyData& entry : body_data) {
-        const auto index = static_cast<uint32_t>(entry.index);
-        const auto rank = named_bodies.rank(index);
+        const auto rank = named_bodies.rank(static_cast<uint32_t>(entry.index));
         if (entry.data.pole && rank) {
             named_poles[*rank] = *entry.data.pole;
         }
-        if (entry.data.radius_m) {
-            add_sized_body(index, *entry.data.radius_m);
-        }
     }
-    // Named bodies without a radius get one from their masses (BodyRadius.hpp): black holes
-    // their horizons'
-    for (const uint32_t index : named_bodies.indices()) {
-        if (!body_radii.contains(index) && bodies.mass(index) > 0.0) {
-            add_sized_body(index, BodyRadius::from_mass_m(bodies.mass(index)));
-        }
-    }
-    std::sort(sized_bodies.begin(), sized_bodies.end(),
-            [](const Cue::SizedBody& a, const Cue::SizedBody& b) { return a.index < b.index; });
-    sized_looks.assign(sized_bodies.size(), Disc::Look::POINT);
-    classify_light(body_data);
     update_groups();
-    make_shadow_scene();
+    if (const auto rings = scene.take_rings()) {
+        renderer.set_rings(*rings);
+    }
     update_tracked_bodies();
-}
-
-// What each sized body does with light (Lighting.hpp): a star glows and lights the others, a black
-// hole is dark, any other body reflects, at its albedo in the Bodies section or the default
-void Graphics::classify_light(std::span<const Config::IndexedBodyData> body_data) {
-    std::unordered_map<uint32_t, double> albedos;
-    for (const Config::IndexedBodyData& entry : body_data) {
-        if (entry.data.albedo) {
-            albedos[static_cast<uint32_t>(entry.index)] = *entry.data.albedo;
-        }
-    }
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        const uint32_t index = sized_bodies[k].index;
-        const double solar_masses = bodies.mass(index) / BodyRadius::SOLAR_MASS_KG;
-        const bool star = solar_masses >= BodyRadius::STAR_MASS_MIN_SOLAR
-                          && solar_masses <= BodyRadius::STAR_MASS_MAX_SOLAR;
-        sized_light.push_back(BodyRadius::black_hole(bodies.mass(index)) ? Light::DARK
-                              : star                                     ? Light::GLOWS
-                                                                         : Light::REFLECTS);
-        // Over its group's light, which every body of the group is drawn with
-        // (RenderGroups::set_light())
-        const std::optional<double> group_albedo =
-                render_groups.groups()[render_groups.of_body()[index]].albedo;
-        const auto albedo = albedos.find(index);
-        sized_albedo.push_back(
-                (albedo != albedos.end() ? albedo->second : Lighting::DEFAULT_ALBEDO)
-                * (group_albedo && *group_albedo > 0.0 ? Lighting::DEFAULT_ALBEDO / *group_albedo
-                                                       : 1.0));
-        if (star) {
-            star_ranks.push_back(k);
-        }
-    }
-    std::sort(star_ranks.begin(), star_ranks.end(), [this](size_t a, size_t b) {
-        return sized_bodies[a].radius_m > sized_bodies[b].radius_m;
-    });
-    const auto unlit = std::count_if(sized_light.begin(), sized_light.end(),
-            [](Light light) { return light != Light::REFLECTS; });
-    has_reflectors = bodies.n > static_cast<uint32_t>(unlit);
-}
-
-// What may cast shadows where stars light the scene (Shadow.hpp): the bodies with a radius, and
-// as rings the particles of the groups whose style gives them one, each a sphere's cross-section
-void Graphics::make_shadow_scene() {
-    if (star_ranks.empty()) {
-        return;
-    }
-    std::vector<Shadow::Caster> casters;
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        const Cue::SizedBody& body = sized_bodies[k];
-        casters.push_back({.index = body.index, .radius_m = body.radius_m,
-                .mass = bodies.mass(body.index), .star = sized_light[k] == Light::GLOWS});
-    }
-    std::vector<double> cross_sections;
-    for (const RenderGroup& group : render_groups.groups()) {
-        const double radius_m = group.radius_m.value_or(0.0);
-        cross_sections.push_back(std::numbers::pi * radius_m * radius_m);
-    }
-    shadow_scene.emplace(std::move(casters), render_groups.of_body(), std::move(cross_sections));
-    shadow_scene->measure(bodies.pos_data(), bodies.mass_data());
-    renderer.set_rings(shadow_scene->ring_texels());
-}
-
-bool Graphics::lit() const {
-    return options.sunlit && !star_ranks.empty();
-}
-
-// The stars a lit scene doesn't meter (HdrRenderer::Frame::unmetered): their discs, or their
-// points, two pixels wider, on screen
-void Graphics::add_unmetered_stars(HdrRenderer::Frame& frame) const {
-    using Constants::Graphics::OFF_SCREEN_PX;
-    for (const size_t k : star_ranks) {
-        if (frame.unmetered_count == static_cast<int>(Lighting::UNMETERED_MAX)) {
-            return;
-        }
-        const uint32_t index = sized_bodies[k].index;
-        const sf::Vector2f at = body_vertex_array[index].position;
-        if (!(std::abs(at.x) < OFF_SCREEN_PX && std::abs(at.y) < OFF_SCREEN_PX)) {
-            continue;
-        }
-        double radius_px = options.body_diameter_px / 2.0;
-        for (const Disc::Disc& disc : discs) {
-            if (disc.index == index) {
-                radius_px = disc.radius_px;
-            }
-        }
-        frame.unmetered[frame.unmetered_count++] = {at.x, at.y,
-                static_cast<float>(std::min(radius_px, 1e7) + 2.0)};
-    }
-}
-
-// A body drawn with a radius, (radius / R_ref)^2 as bright, or none at all if it is a black hole.
-// In a group with a radius, which gives every body of it that radius' light
-// (RenderGroups::set_light()), its own radius against the group's makes that.
-void Graphics::add_sized_body(uint32_t index, double radius_m) {
-    body_radii[index] = radius_m;
-    const std::optional<double> group_radius_m =
-            render_groups.groups()[render_groups.of_body()[index]].radius_m;
-    const float size_log2 =
-            BodyRadius::black_hole(bodies.mass(index))
-                    ? -std::numeric_limits<float>::infinity()
-                    : Cue::size_log2(radius_m,
-                              group_radius_m.value_or(graphics_cfg.reference_radius_m));
-    sized_bodies.push_back({.index = index, .size_code = Cue::size_code(size_log2),
-            .size_log2 = size_log2, .radius_m = radius_m});
-    BodyVertex::set_size(body_vertex_array[index], sized_bodies.back().size_code);
 }
 
 void Graphics::set_input(const FrameInput& input) {
@@ -408,23 +182,6 @@ void Graphics::update_hover_cursor() {
     }
 }
 
-// The velocities of the bodies whose orbits the frame works out, read right after the positions:
-// at a million steps a second, a moon's velocity read a few hundred microseconds later is some
-// way further round its orbit, which then looks eccentric. The tracked bodies' (the named ones,
-// the attractors' and A's, and the selected ones, a single body's or a small selection's, see
-// update_tracked_bodies()), and those of the bodies tracked before, whose world trails may take a
-// last sample this frame; update_hover() reads the hovered body's, which only the tooltip's
-// distance and speed show. While the simulation runs, velocities still lag positions by half a
-// step, which the elements reflect slightly.
-void Graphics::snapshot_velocities() {
-    for (const std::vector<uint32_t>* indices : {&tracked_bodies, &previously_tracked}) {
-        for (const uint32_t index : *indices) {
-            body_velocities_cache[index] = bodies.vel(index);
-        }
-    }
-    previously_tracked.clear();
-}
-
 // World trails for every body of a universe of at most WORLD_TRAILS_ALL_MAX bodies, else for those
 // with a radius, which have no others, for the named bodies, and for the selected ones if there are
 // at most WORLD_TRAILS_SELECTION_MAX of them
@@ -439,7 +196,7 @@ void Graphics::update_tracked_bodies() {
         return;
     }
     tracked_bodies = named_bodies.indices();
-    for (const Cue::SizedBody& body : sized_bodies) {
+    for (const Cue::SizedBody& body : scene.sized()) {
         tracked_bodies.push_back(body.index);
     }
     if (selector.num_selected() <= WORLD_TRAILS_SELECTION_MAX) {
@@ -455,249 +212,28 @@ void Graphics::update_tracked_bodies() {
 // Every named body's primary, which attractors are found from. Primaries change slowly.
 void Graphics::update_primaries() {
     primaries = Orbit::find_primaries(named_bodies.indices(), bodies.mass_data(),
-            body_positions_cache.data());
+            scene.positions().data());
 }
 
 // A body's orbit, with its satellites, for a named, selected or hovered body: those whose
-// velocities the frame read (snapshot_velocities()). Primaries are only refreshed while orbits
+// velocities the frame has (Scene::copy()). Primaries are only refreshed while orbits
 // are worked out.
 std::optional<Orbit::BodyOrbit> Graphics::body_orbit(uint32_t index) {
     if (primaries_update_rate_limiter.due(input.time_s)) {
         update_primaries();
     }
     return Orbit::body_orbit(index, named_bodies.rank(index), named_bodies.indices(), primaries,
-            bodies.mass_data(), body_positions_cache.data(), body_velocities_cache.data(),
+            bodies.mass_data(), scene.positions().data(), scene.velocities().data(),
             named_poles);
-}
-
-// How far from a body's centre the cursor is on it: bodies drawn bigger give it more room
-float Graphics::hover_radius() const {
-    using namespace Constants::Graphics;
-    return std::max(HOVER_RADIUS_PX, options.body_diameter_px / 2.f + HOVER_MARGIN_PX);
-}
-
-// What decides which bodies are drawn at their real size: the splats
-Disc::View Graphics::disc_view(const Projection& projection) const {
-    return {.projection = projection,
-            .body_diameter_px = static_cast<double>(options.body_diameter_px)};
-}
-
-// The distance the frame's light is relative to, d_t (Cue.hpp)
-double Graphics::light_distance() const {
-    return Cue::light_distance(camera.view().distance_m, graphics_cfg.camera.distance_m);
 }
 
 // The frame's light in absolute terms over its light relative to d_t (Cue.hpp): (d_ref / d_t)^2,
 // d_ref the configured starting distance, in both projections (orthographic's scale is the
 // target's, so P changes nothing)
 double Graphics::exposure_gain() const {
-    const double ratio = graphics_cfg.camera.distance_m / light_distance();
+    const double start_m = graphics_cfg.camera.distance_m;
+    const double ratio = start_m / Cue::light_distance(camera.view().distance_m, start_m);
     return ratio * ratio;
-}
-
-// The bodies at their real size this frame (Disc.hpp), at most DISCS_MAX of them (the others stay
-// points), and the depth codes the frame takes: in perspective always (the light's falloff), in
-// orthographic while discs show, measured behind a plane two radii in front of the nearest
-void Graphics::update_discs() {
-    disc_projection = camera.projection();
-    const Disc::View view = disc_view(disc_projection);
-    const sf::Vector2<double> window_size = camera.window_size();
-    discs.clear();
-    disc_lit.clear();
-    disc_sized.clear();
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        const Cue::SizedBody& body = sized_bodies[k];
-        const Projection::Vec centre = disc_projection.to_camera(body_positions_cache[body.index]);
-        sized_looks[k] = Disc::look(view, centre, body.radius_m);
-        if (sized_looks[k] != Disc::Look::DISC
-                || !render_groups.visibility()[render_groups.of_body()[body.index]]) {
-            continue;
-        }
-        if (discs.size() == Constants::Graphics::DISCS_MAX) {
-            sized_looks[k] = Disc::Look::POINT;
-        }
-        else if (auto disc = Disc::make(view, body.index, centre, body.radius_m, window_size)) {
-            discs.push_back(*disc);
-            disc_lit.push_back(lit() && sized_light[k] == Light::REFLECTS);
-            disc_sized.push_back(k);
-        }
-    }
-    if (camera.view().kind == Projection::Kind::PERSPECTIVE) {
-        depth_codes = Cue::depth(light_distance(), true);
-    }
-    else if (!discs.empty()) {
-        double front_m = std::numeric_limits<double>::infinity();
-        for (const Disc::Disc& disc : discs) {
-            front_m = std::min(front_m, disc.centre.z - 2.0 * disc.radius_m);
-        }
-        depth_codes = Cue::orthographic_depth(light_distance(), front_m);
-    }
-    else {
-        depth_codes = {};
-    }
-}
-
-// The bodies' window positions and depth codes, and the heaviest body within hover_radius() of the
-// hover cursor (the nearest of equal masses), but behind a disc there. The vectorized projection
-// also tells whether chunks of bodies have one near the cursor, with a pixel to spare for the
-// rounding of the search's own sums, and only those chunks are searched: a search in the pass
-// would keep it from vectorizing. It works out the depth codes only while the frame takes them
-// (update_discs()), so that they cost nothing otherwise: the renderer's k is 0 then, and no disc
-// reads them.
-std::optional<uint32_t> Graphics::transform_bodies() {
-    using Kind = Projection::Kind;
-    if (bodies.n == 0) {
-        return std::nullopt;
-    }
-    const Projection& projection = disc_projection;
-    const Cue::Depth& depth = depth_codes;
-    const float radius = hover_radius();
-    const sf::Vector2f cursor = hover_cursor.value_or(sf::Vector2f());
-    const float radius_squared = hover_cursor ? (radius + 1.f) * (radius + 1.f) : -1.f;
-    const std::optional<DiscHit> hit = hover_cursor ? disc_at(*hover_cursor) : std::nullopt;
-    HeaviestBody heaviest;
-    const auto search = [&](uint64_t begin, uint64_t end) {
-        find_bodies_near(heaviest, *hover_cursor, radius, body_vertex_array, bodies.mass_data(),
-                render_groups.visibility(), begin, end,
-                [&](uint32_t i) { return !eye_inside(i) && (!hit || !behind(*hit, i)); });
-    };
-    const sf::Vector3<double>* positions = body_positions_cache.data();
-    sf::Vertex* vertices = &body_vertex_array[0];
-    const bool from_origin = projection.origin != sf::Vector3<double>();
-    const bool perspective = projection.kind == Kind::PERSPECTIVE;
-    if (depth.active && perspective && from_origin) {
-        project_bodies<Kind::PERSPECTIVE, true, true>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    else if (depth.active && perspective) {
-        project_bodies<Kind::PERSPECTIVE, false, true>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    else if (depth.active && from_origin) {
-        project_bodies<Kind::ORTHOGRAPHIC, true, true>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    else if (depth.active) {
-        project_bodies<Kind::ORTHOGRAPHIC, false, true>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    else if (perspective && from_origin) {
-        project_bodies<Kind::PERSPECTIVE, true, false>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    else if (perspective) {
-        project_bodies<Kind::PERSPECTIVE, false, false>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    else if (from_origin) {
-        project_bodies<Kind::ORTHOGRAPHIC, true, false>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    else {
-        project_bodies<Kind::ORTHOGRAPHIC, false, false>(projection, depth, positions, vertices,
-                bodies.n, cursor, radius_squared, search);
-    }
-    update_reflected_light();
-    update_sized_vertices();
-    return heaviest.index;
-}
-
-// Sunlit, every body's size code from its reflected light (Lighting.hpp) in one pass, which the
-// sized bodies' then replace: the stars and their positions this frame, and what shadows the
-// bodies (Shadow.hpp: the scene kept up, the rings uploaded again once measured anew). Out of line:
-// inlined with the shadows into transform_bodies(), it made the projection's loops 5% slower
-// (galaxy-collision, no star: 0.99 -> 1.03 ms at 1M bodies) by where they then lay.
-[[gnu::noinline]] void Graphics::update_reflected_light() {
-    lights.clear();
-    if (!lit()) {
-        return;
-    }
-    for (size_t s = 0; s < std::min<size_t>(star_ranks.size(), Lighting::LIGHTS_MAX); s++) {
-        const Cue::SizedBody& star = sized_bodies[star_ranks[s]];
-        lights.push_back({.position = body_positions_cache[star.index], .radius_m = star.radius_m});
-    }
-    if (shadow_scene->refresh(body_positions_cache.data(), bodies.mass_data())) {
-        renderer.set_rings(shadow_scene->ring_texels());
-    }
-    shadows = shadow_scene->frame(body_positions_cache.data(), lights, disc_projection,
-            render_groups.visibility());
-    reflected_codes.resize(bodies.n);
-    Lighting::reflected_codes(body_positions_cache.data(), bodies.n, lights,
-            Lighting::DEFAULT_ALBEDO, disc_projection, reflected_codes.data(), &shadows);
-    for (uint32_t i = 0; i < bodies.n; i++) {
-        BodyVertex::set_size(body_vertex_array[i], reflected_codes[i]);
-    }
-}
-
-// The sized bodies' codes, after transform_bodies() gave every body its own: depths at least their
-// radii away from the eye, flagged as drawn apart (BodyVertex::SIZED); their light (the size
-// factor's, a lit body's reflected light as a point, less what its host's shadow takes, its albedo
-// as a disc, which the renderer shades and shadows)
-void Graphics::update_sized_vertices() {
-    const bool lighting = lit();
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        Cue::SizedBody& body = sized_bodies[k];
-        const Projection::Vec position = body_positions_cache[body.index];
-        uint16_t code = Cue::DEPTH_NEUTRAL;
-        if (depth_codes.active) {
-            code = depth_codes.code(disc_projection.to_camera(position), body.radius_m);
-        }
-        sf::Vertex& vertex = body_vertex_array[body.index];
-        BodyVertex::set_depth(vertex, code | BodyVertex::SIZED);
-        uint8_t size = body.size_code;
-        if (lighting && sized_light[k] == Light::REFLECTS) {
-            std::array<double, Lighting::LIGHTS_MAX> seen;
-            for (uint32_t s = 0; s < lights.size(); s++) {
-                seen[s] = shadows.visible(body.index, s, position);
-            }
-            const double light = Lighting::reflected(position, lights, sized_albedo[k],
-                    disc_projection, std::span(seen).first(lights.size()));
-            const float light_log2 = light > 0.0 ? static_cast<float>(std::log2(light))
-                                                 : -std::numeric_limits<float>::infinity();
-            size = sized_looks[k] == Disc::Look::POINT
-                           ? Cue::size_code(body.size_log2 + light_log2)
-                           : Cue::size_code(body.size_log2
-                                            + static_cast<float>(std::log2(sized_albedo[k])));
-        }
-        BodyVertex::set_size(vertex, size);
-    }
-}
-
-std::optional<Graphics::DiscHit> Graphics::disc_at(sf::Vector2f point) const {
-    std::optional<DiscHit> nearest;
-    for (size_t k = 0; k < discs.size(); k++) {
-        const std::optional<double> distance =
-                Disc::hit(discs[k], disc_projection, sf::Vector2<double>(point));
-        if (distance && (!nearest || *distance < nearest->distance)) {
-            nearest = DiscHit{.disc = k, .distance = *distance};
-        }
-    }
-    return nearest;
-}
-
-// Whether the eye is inside a body with a radius, which then shows nothing of itself: neither
-// its disc nor its point, its marker or its label, and nothing to hover or click
-bool Graphics::eye_inside(uint32_t body) const {
-    const Cue::SizedBody* sized = Cue::find_sized(sized_bodies, body);
-    return sized && sized_looks[sized - sized_bodies.data()] == Disc::Look::INSIDE;
-}
-
-// Whether a body is farther along the line of sight than where it meets the disc it hit
-bool Graphics::behind(const DiscHit& hit, uint32_t body) const {
-    return body != discs[hit.disc].index
-           && Disc::distance(disc_projection, disc_projection.to_camera(body_positions_cache[body]))
-                      > hit.distance;
-}
-
-// The heaviest body within hover_radius() of a window position, but behind a disc there or with
-// the eye inside it, as the last frame drew them: every body searched
-std::optional<uint32_t> Graphics::heaviest_near(sf::Vector2f point) const {
-    const std::optional<DiscHit> hit = disc_at(point);
-    HeaviestBody heaviest;
-    find_bodies_near(heaviest, point, hover_radius(), body_vertex_array, bodies.mass_data(),
-            render_groups.visibility(), 0, bodies.n,
-            [&](uint32_t i) { return !eye_inside(i) && (!hit || !behind(*hit, i)); });
-    return heaviest.index;
 }
 
 // The heaviest body drawn under `point`: of the named bodies whose markers it is on (those drawn),
@@ -705,14 +241,14 @@ std::optional<uint32_t> Graphics::heaviest_near(sf::Vector2f point) const {
 // A marker behind the disc there isn't what the window shows.
 std::optional<uint32_t> Graphics::pick_body(sf::Vector2f point,
         std::optional<uint32_t> heaviest_near) const {
-    const std::optional<DiscHit> hit = disc_at(point);
-    std::optional<uint32_t> picked = named_bodies.pick(point, body_vertex_array,
+    const std::optional<Scene::DiscHit> hit = scene.disc_at(point);
+    std::optional<uint32_t> picked = named_bodies.pick(point, scene.vertices(),
             options.body_diameter_px, options.mass_sizes);
-    if (picked && hit && behind(*hit, *picked)) {
+    if (picked && hit && scene.behind(*hit, *picked)) {
         picked = std::nullopt;
     }
     for (const std::optional<uint32_t> body :
-            {heaviest_near, hit ? std::optional(discs[hit->disc].index) : std::nullopt}) {
+            {heaviest_near, hit ? std::optional(scene.discs()[hit->disc].index) : std::nullopt}) {
         if (body && (!picked || bodies.mass(*body) > bodies.mass(*picked))) {
             picked = body;
         }
@@ -727,21 +263,22 @@ void Graphics::update_named_discs() {
     const std::vector<uint32_t>& named = named_bodies.indices();
     named_hidden.assign(named.size(), 0);
     named_disc_reach.assign(named.size(), 0.f);
+    const std::span<const Disc::Disc> discs = scene.discs();
     for (const Disc::Disc& disc : discs) {
         if (const std::optional<uint32_t> rank = named_bodies.rank(disc.index)) {
             named_disc_reach[*rank] =
-                    static_cast<float>(disc.hi.x - body_vertex_array[disc.index].position.x);
+                    static_cast<float>(disc.hi.x - scene.vertices()[disc.index].position.x);
         }
     }
     for (size_t rank = 0; rank < named.size() && !discs.empty(); rank++) {
-        const Projection::Vec c = disc_projection.to_camera(body_positions_cache[named[rank]]);
+        const Projection::Vec c = scene.projection().to_camera(scene.positions()[named[rank]]);
         named_hidden[rank] = std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
-            return disc.index != named[rank] && Disc::hides(disc, disc_projection, c);
+            return disc.index != named[rank] && Disc::hides(disc, scene.projection(), c);
         });
     }
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        if (sized_looks[k] == Disc::Look::INSIDE) {
-            if (const std::optional<uint32_t> rank = named_bodies.rank(sized_bodies[k].index)) {
+    for (size_t k = 0; k < scene.sized().size(); k++) {
+        if (scene.look(k) == Disc::Look::INSIDE) {
+            if (const std::optional<uint32_t> rank = named_bodies.rank(scene.sized()[k].index)) {
                 named_hidden[*rank] = 1;
             }
         }
@@ -749,12 +286,12 @@ void Graphics::update_named_discs() {
     named_bodies.set_discs(named_hidden, named_disc_reach);
 }
 
-// The body under the hover cursor. Its velocity is read now if snapshot_velocities() didn't.
+// The body under the hover cursor. Its velocity is read now if the frame's copy didn't.
 void Graphics::update_hover(std::optional<uint32_t> heaviest_near_cursor) {
     hovered_body = hover_cursor ? pick_body(*hover_cursor, heaviest_near_cursor) : std::nullopt;
     if (hovered_body && !named_bodies.rank(*hovered_body)
             && hovered_body != selector.selected_body()) {
-        body_velocities_cache[*hovered_body] = bodies.vel(*hovered_body);
+        scene.copy_velocity(*hovered_body);
     }
 }
 
@@ -767,7 +304,7 @@ sf::Vector3<double> Graphics::reference_velocity() const {
 // them keep the old one.
 void Graphics::update_velocity_scale() {
     using namespace Constants::Graphics;
-    const std::optional<float> measured = velocity_quantile(body_vertex_array,
+    const std::optional<float> measured = velocity_quantile(scene.vertices(),
             render_groups.visibility(), sf::Vector2f(camera.window_size()),
             options.color_mode == Config::Graphics::ColorMode::DOPPLER, velocity_samples);
     if (!measured) {
@@ -790,20 +327,20 @@ void Graphics::update_velocity_scale() {
 // The reference grid in the x-y plane, behind the frame's discs: the bodies' light covers it
 void Graphics::draw_grid() {
     if (options.grid) {
-        grid.draw(target, disc_projection, renderer.disc_cover(), depth_codes);
+        grid.draw(target, scene.projection(), renderer.disc_cover(), scene.depth());
     }
 }
 
 // The bodies as light and their trails, in the renderer's buffers, which draw_frame() shows over
 // the grid. Trails freeze while paused. Speed and Doppler write the bodies' velocities into their
-// vertices, read live like their positions, in a loop of their own so that transform_bodies()
+// vertices, read live like their positions, in a loop of their own so that Scene::project()
 // stays vectorized. The world trails are sampled every frame, and clipped beyond the reach of the
 // widest one's light. The bodies with a radius go with their vertices' colours and velocities.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     const ColorMode color_mode = options.color_mode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
-        write_velocities(body_vertex_array, camera.projection(), body_positions_cache.data(),
+        write_velocities(scene.vertices(), camera.projection(), scene.positions().data(),
                 bodies.vel_data(), reference_velocity(), color_mode == ColorMode::DOPPLER);
         // At once in a new mode, so that it doesn't start with another mode's scale
         if (!velocity_scale_known || velocity_scale_rate_limiter.due(input.time_s)) {
@@ -811,39 +348,16 @@ void Graphics::draw_bodies() {
         }
         update_marker_colors();
     }
-    world_trails.update(body_vertex_array,
-            {.positions = body_positions_cache.data(), .velocities = body_velocities_cache.data(),
+    world_trails.update(scene.vertices(),
+            {.positions = scene.positions().data(), .velocities = scene.velocities().data(),
                     .reference = reference_velocity(), .frame_time_s = paused ? 0.0 : frame_time_s,
-                    .fade_s = options.trails_fade.count(), .sized = sized_bodies});
-    const Disc::View view = disc_view(disc_projection);
+                    .fade_s = options.trails_fade.count(), .sized = scene.sized()});
+    const Disc::View view = scene.disc_view();
     const double reach_px =
             Disc::trail_radius_px(view, std::numeric_limits<double>::infinity()) + 2.0;
-    world_trails.build(body_vertex_array, view, sf::Vector2f(camera.window_size()),
-            static_cast<float>(reach_px), color_mode, depth_codes);
-    // The bodies with a radius: those that look like points, and the discs, in a lit scene with
-    // the shadows on the lit ones, over d_t as the lights are
-    const double inverse_target = 1.0 / light_distance();
-    disc_batch.clear();
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        if (sized_looks[k] == Disc::Look::POINT) {
-            sf::Vertex point = body_vertex_array[sized_bodies[k].index];
-            BodyVertex::set_depth(point, BodyVertex::depth(point) & ~BodyVertex::SIZED);
-            disc_batch.points.append(point);
-        }
-    }
-    for (size_t k = 0; k < discs.size(); k++) {
-        Disc::append(disc_batch, discs[k], body_vertex_array[discs[k].index], disc_projection,
-                depth_codes, camera.window_size(), disc_lit[k]);
-        if (disc_lit[k]) {
-            shadows.append_disc(disc_batch.shadows, discs[k].index,
-                    body_positions_cache[discs[k].index], discs[k].radius_m, disc_projection,
-                    inverse_target);
-        }
-        else if (lit()) {
-            disc_batch.shadows.resize(disc_batch.shadows.size() + Shadow::DISC_TEXELS);
-        }
-    }
-    const bool perspective = disc_projection.kind == Projection::Kind::PERSPECTIVE;
+    world_trails.build(scene.vertices(), view, sf::Vector2f(camera.window_size()),
+            static_cast<float>(reach_px), color_mode, scene.depth());
+    const bool perspective = scene.projection().kind == Projection::Kind::PERSPECTIVE;
     const double gain = exposure_gain();
     const std::optional<float>& locked = options.locked_white;
     HdrRenderer::Frame frame{.color_mode = color_mode,
@@ -858,51 +372,11 @@ void Graphics::draw_bodies() {
             .bloom = options.bloom,
             .depth_cue = perspective ? Constants::Graphics::CUE_DEPTH_EXPONENT : 0.f,
             .exposure_gain = gain};
-    // The stars, as lit discs take them: camera coordinates and radii over d_t
-    for (const Lighting::Star& star : lights) {
-        const Projection::Vec c = disc_projection.to_camera(star.position) * inverse_target;
-        frame.lights[frame.light_count++] = sf::Glsl::Vec4(static_cast<float>(c.x),
-                static_cast<float>(c.y), static_cast<float>(c.z),
-                static_cast<float>(star.radius_m * inverse_target));
-    }
-    if (lit() && has_reflectors) {
-        frame.reflected = true;
-        add_unmetered_stars(frame);
-    }
-    // How far the white point goes to that of the light on discs, by the largest disc it meters:
-    // not a lit scene's stars, which it leaves out, nor black holes, which give no light
-    double largest_px = 0.0;
-    for (size_t k = 0; k < discs.size(); k++) {
-        const Light light = sized_light[disc_sized[k]];
-        if (light == Light::REFLECTS || (light == Light::GLOWS && !frame.reflected)) {
-            largest_px = std::max(largest_px, discs[k].radius_px);
-        }
-    }
-    frame.disc_white_share = ToneMath::disc_white_share(largest_px);
+    scene.light(frame);
+    const Disc::Batch& batch = scene.batch();
     frame_times.render.resume();
-    renderer.render(body_vertex_array, frame, world_trails.segments(), disc_batch);
+    renderer.render(scene.vertices(), frame, world_trails.segments(), batch);
     frame_times.render.pause();
-}
-
-// Whether a body at its real size hides a world position: behind its disc's sphere's near
-// surface or inside it (but the disc of the body `except`, whose own position it is), or inside a
-// body that the eye is inside too, which shows nothing of itself
-bool Graphics::hidden_by_body(sf::Vector3<double> position, std::optional<uint32_t> except) const {
-    const Projection::Vec c = disc_projection.to_camera(position);
-    if (std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
-            return disc.index != except && Disc::hides(disc, disc_projection, c);
-        })) {
-        return true;
-    }
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        const Cue::SizedBody& body = sized_bodies[k];
-        if (sized_looks[k] == Disc::Look::INSIDE
-                && (position - body_positions_cache[body.index]).lengthSquared()
-                           < body.radius_m * body.radius_m) {
-            return true;
-        }
-    }
-    return false;
 }
 
 // Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
@@ -917,7 +391,7 @@ void Graphics::update_marker_colors() {
     const Projection projection = camera.projection();
     for (size_t rank = 0; rank < named.size(); rank++) {
         const uint32_t index = named[rank];
-        const sf::Vector3<double> v = body_velocities_cache[index] - reference;
+        const sf::Vector3<double> v = scene.velocities()[index] - reference;
         if (color_mode == ColorMode::GROUPS) {
             const RenderGroup& group = render_groups.groups()[render_groups.of_body()[index]];
             marker_colors[rank] = Colors::display_hue(Colors::to_linear(group.color));
@@ -927,7 +401,7 @@ void Graphics::update_marker_colors() {
             marker_colors[rank] = Colors::display_hue(Colors::ramp_linear(SPEED_STOPS, t));
         }
         else if (color_mode == ColorMode::DOPPLER) {
-            const double receding = v.dot(projection.line_of_sight(body_positions_cache[index]));
+            const double receding = v.dot(projection.line_of_sight(scene.positions()[index]));
             const auto t = static_cast<float>(0.5 + 0.5 * receding / velocity_scale);
             marker_colors[rank] = Colors::display_hue(Colors::ramp_linear(DOPPLER_STOPS, t));
         }
@@ -948,11 +422,11 @@ bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const Projection& pro
     orbit_segments.clear();
     Orbit::trace(el, orbit.attractor.pos, projection, sf::Vector2f(camera.window_size()),
             orbit_segments, ORBIT_TOLERANCE_PX, ORBIT_CLIP_MARGIN_PX);
-    const Orbit::DepthCode depth{.perspective = !depth_codes.orthographic,
-            .scale = !depth_codes.active        ? 0.0
-                     : depth_codes.orthographic ? depth_codes.inverse_target
-                                                : 1.0 / depth_codes.inverse_target,
-            .front_m = depth_codes.front_m};
+    const Orbit::DepthCode depth{.perspective = !scene.depth().orthographic,
+            .scale = !scene.depth().active        ? 0.0
+                     : scene.depth().orthographic ? scene.depth().inverse_target
+                                                : 1.0 / scene.depth().inverse_target,
+            .front_m = scene.depth().front_m};
     Orbit::append_dashes(orbit_segments, ORBIT_DASH_PX, ORBIT_GAP_PX, color, lines, depth);
     return true;
 }
@@ -964,7 +438,7 @@ void Graphics::draw_named_orbits() {
     }
     const std::optional<uint32_t> selected =
             options.selection_orbit && selection_orbit ? selector.selected_body() : std::nullopt;
-    const Projection& projection = disc_projection;
+    const Projection& projection = scene.projection();
     named_orbit_lines.clear();
     for (const uint32_t index : named_bodies.indices()) {
         if (index != selected) {
@@ -985,7 +459,7 @@ void Graphics::draw_selection_orbit() {
     }
     const Orbit::Elements& el = selection_orbit->elements;
     const Orbit::Vec focus = selection_orbit->attractor.pos;
-    const Projection& projection = disc_projection;
+    const Projection& projection = scene.projection();
     orbit_lines.clear();
     if (!append_orbit(*selection_orbit, projection, ORBIT_COLOR, orbit_lines)) {
         return;
@@ -999,7 +473,7 @@ void Graphics::draw_selection_orbit() {
         const sf::Vector2f pos(static_cast<float>(window_pos.x), static_cast<float>(window_pos.y));
         if (projection.in_front(apsis) && window_pos.x >= 0.0 && window_pos.x <= window_size.x
                 && window_pos.y >= 0.0 && window_pos.y <= window_size.y
-                && !hidden_by_body(apsis)) {
+                && !scene.hides(apsis)) {
             apsis_marker.setPosition(pos);
             target.draw(apsis_marker);
             const sf::Vector2f label_pos = pos + APSIS_LABEL_OFFSET_PX;
@@ -1022,19 +496,19 @@ void Graphics::draw_named_bodies() {
     const std::vector<uint32_t>& named = named_bodies.indices();
     marker_depths.resize(named.size());
     for (size_t rank = 0; rank < named.size(); rank++) {
-        marker_depths[rank] = projection.to_camera(body_positions_cache[named[rank]]).z;
+        marker_depths[rank] = projection.to_camera(scene.positions()[named[rank]]).z;
     }
-    named_bodies.draw_markers(target, marker_shader, body_vertex_array, base_px,
+    named_bodies.draw_markers(target, marker_shader, scene.vertices(), base_px,
             options.mass_sizes, marker_colors, marker_depths, selector.selection_mask(),
             options.selection_highlight);
     if (options.labels) {
         // A selected body that isn't named has a label too, unless a body hides it
         std::optional<uint32_t> selected = selector.selected_body();
         if (selected && !named_bodies.rank(*selected)
-                && hidden_by_body(body_positions_cache[*selected], selected)) {
+                && scene.hides(scene.positions()[*selected], selected)) {
             selected = std::nullopt;
         }
-        named_bodies.draw_labels(target, body_vertex_array, base_px, options.mass_sizes,
+        named_bodies.draw_labels(target, scene.vertices(), base_px, options.mass_sizes,
                 selected, selector.selection_mask(), options.selection_highlight);
     }
 }
@@ -1127,7 +601,7 @@ void Graphics::update_legend_panel() {
 // their bodies' light (their styles' radii, and their albedos while stars light the scene), and
 // the panel
 void Graphics::update_groups() {
-    render_groups.set_light(graphics_cfg.reference_radius_m, lit());
+    render_groups.set_light(graphics_cfg.reference_radius_m, scene.lit());
     renderer.set_groups(render_groups.groups());
     update_legend_panel();
     restart_paused_trails();
@@ -1147,7 +621,7 @@ void Graphics::draw_selection_overlay() {
     const Projection projection = camera.projection();
     if (!cached_selection_stats || !options.selection_center_of_mass
             || !projection.in_front(cached_selection_stats->center_of_mass)
-            || hidden_by_body(cached_selection_stats->center_of_mass)) {
+            || scene.hides(cached_selection_stats->center_of_mass)) {
         return;
     }
     const sf::Vector3<double> CoM_pos =
@@ -1170,9 +644,10 @@ void Graphics::draw_hover_ring() {
         return;
     }
     const uint32_t index = *hovered_body;
+    const std::span<const Disc::Disc> discs = scene.discs();
     const auto disc = std::find_if(discs.begin(), discs.end(),
             [index](const Disc::Disc& disc) { return disc.index == index; });
-    sf::Vector2f centre = body_vertex_array[index].position;
+    sf::Vector2f centre = scene.vertices()[index].position;
     float diameter = named_bodies.rank(index)
                              ? named_bodies.marker_diameter(index, options.body_diameter_px,
                                        options.mass_sizes)
@@ -1378,7 +853,7 @@ void Graphics::release_select(sf::Vector2i position) {
         // What the window shows under the press, which may not have been hovered: the last frame's
         // vertices, searched once
         if (const std::optional<uint32_t> clicked = pick_body(sf::Vector2f(press),
-                    heaviest_near(sf::Vector2f(press)))) {
+                    scene.heaviest_near(sf::Vector2f(press)))) {
             select_body(*clicked);
             return;
         }
@@ -1438,7 +913,9 @@ void Graphics::perform(const Press& press) {
         apply(rig.centre_selection(selection()));
         break;
     case Action::FRAME:
-        apply(rig.frame_selection(selection(), selection_radius()));
+        // A single body with a radius fills the view, one without keeps the distance
+        apply(rig.frame_selection(selection(),
+                scene.bounding_radius(selector.selected(), selection().centre_of_mass)));
         break;
     case Action::PROJECTION:
         apply(rig.toggle_projection());
@@ -1510,14 +987,9 @@ void Graphics::toggle(bool Options::* option) {
         restart_paused_trails();
     }
     else if (option == &Options::sunlit) {
-        if (!on) {  // every particle glows again (the sized bodies' codes are written every frame)
-            for (uint32_t i = 0; i < bodies.n; i++) {
-                BodyVertex::set_size(body_vertex_array[i], Cue::SIZE_NEUTRAL);
-            }
-        }
         update_groups();  // their albedos act while lit
         action_log.log(fmt::format("Light: {}{}", on ? "Sunlit" : "Camera",
-                star_ranks.empty() ? " (no star in this scenario)" : ""));
+                scene.has_stars() ? "" : " (no star in this scenario)"));
     }
     else if (option == &Options::bloom) {
         update_legend_panel();
@@ -1588,21 +1060,6 @@ void Graphics::set_exposure(double ev) {
 
 const RenderGroup& Graphics::legend_group(uint32_t row) const {
     return render_groups.groups()[render_groups.legend()[row]];
-}
-
-// The selection's bounding sphere's radius around its centre of mass, with the radii of the bodies
-// that have one: framed, a single body with a radius fills the view, and one without (0) keeps
-// the distance
-double Graphics::selection_radius() const {
-    const sf::Vector3<double> centre = selection().centre_of_mass;
-    double radius_m = 0.0;
-    for (const uint32_t index : selector.selected()) {
-        const auto body_radius = body_radii.find(index);
-        radius_m = std::max(radius_m,
-                std::sqrt((body_positions_cache[index] - centre).lengthSquared())
-                        + (body_radius != body_radii.end() ? body_radius->second : 0.0));
-    }
-    return radius_m;
 }
 
 // The finder's bodies are those that clicks and boxes take, from the positions' copy: not before
@@ -1704,21 +1161,25 @@ void Graphics::draw_frame() {
     update_select_drag();
     update_hover_cursor();
     frame_times.copy.resume();
-    if (bodies.n > 0) {  // an empty universe's data() may be null, which memcpy may not take
-        std::memcpy(body_positions_cache.data(), bodies.pos_data(),
-                bodies.n * sizeof(sf::Vector3<double>));
+    // The velocities of the bodies whose orbits the frame works out, and of those tracked before,
+    // whose world trails may take a last sample this frame
+    scene.copy(tracked_bodies);
+    for (const uint32_t body : previously_tracked) {
+        scene.copy_velocity(body);
     }
-    snapshot_velocities();
+    previously_tracked.clear();
     frame_times.copy.pause();
     cached_selection_stats = selector.has_selection() ? std::optional(selector.compute_stats())
                                                       : std::nullopt;
     apply(rig.advance({.cursor = input.cursor, .time_s = frame_time_s,
                               .trails_fade_s = options.trails_fade.count()},
             selection()));
-    update_discs();
     frame_times.project.resume();
-    const std::optional<uint32_t> heaviest_near_cursor = transform_bodies();
+    const std::optional<uint32_t> heaviest_near_cursor = scene.project(camera, hover_cursor);
     frame_times.project.pause();
+    if (const auto rings = scene.take_rings()) {
+        renderer.set_rings(*rings);
+    }
     update_named_discs();
     update_hover(heaviest_near_cursor);
     update_selection_orbit();
@@ -1763,7 +1224,7 @@ ViewState Graphics::state() {
             .white_point = options.locked_white ? *options.locked_white
                                         : renderer.read_white_point() * exposure_gain(),
             .trails_frame = rig.trails_frame(), .options = options, .hidden_groups = {},
-            .messages = {}, .discs = discs.size(),
+            .messages = {}, .discs = scene.discs().size(),
             .world_trail_lines = world_trails.segments().getVertexCount() / 2, .sized_bodies = {}};
     target.resetGLStates();  // reading back is raw GL
     for (const uint32_t g : render_groups.legend()) {
@@ -1774,13 +1235,13 @@ ViewState Graphics::state() {
     for (const ActionLog::Entry& entry : action_log.entries()) {
         state.messages.push_back(entry.text);
     }
-    for (size_t k = 0; k < sized_bodies.size(); k++) {
-        const Cue::SizedBody& body = sized_bodies[k];
-        const Projection::Vec centre = disc_projection.to_camera(body_positions_cache[body.index]);
+    for (size_t k = 0; k < scene.sized().size(); k++) {
+        const Cue::SizedBody& body = scene.sized()[k];
+        const Projection::Vec centre = scene.projection().to_camera(scene.positions()[body.index]);
         state.sized_bodies.push_back({.id = bodies.id(body.index),
-                .window_px = body_vertex_array[body.index].position, .depth_m = centre.z,
-                .look = sized_looks[k],
-                .radius_px = Disc::radius_px(disc_projection, centre, body.radius_m)});
+                .window_px = scene.vertices()[body.index].position, .depth_m = centre.z,
+                .look = scene.look(k),
+                .radius_px = Disc::radius_px(scene.projection(), centre, body.radius_m)});
     }
     return state;
 }

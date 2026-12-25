@@ -3,7 +3,6 @@
 #include <chrono>
 #include <optional>
 #include <span>
-#include <unordered_map>
 #include <vector>
 
 #include "ActionLog/ActionLog.hpp"
@@ -16,6 +15,7 @@
 #include "Constants/Constants.hpp"
 #include "Graphics/Action.hpp"
 #include "Graphics/FrameInput.hpp"
+#include "Graphics/Scene.hpp"
 #include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
 #include "Options/Options.hpp"
@@ -29,13 +29,9 @@
 #include "Panel/PanelManager.hpp"
 #include "Panel/StatsPanel.hpp"
 #include "RLCaller/RLCaller.hpp"
-#include "Render/Cue.hpp"
-#include "Render/Disc.hpp"
-#include "Render/Lighting.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
-#include "Render/Shadow.hpp"
 #include "Render/WorldTrails.hpp"
 #include "Selector/Selector.hpp"
 #include "StopWatch/StopWatch.hpp"
@@ -115,40 +111,14 @@ private:
     const Bodies& bodies;
     FrameInput input;
     Options options{graphics_cfg};
-    // The bodies with a radius in the Bodies section, by index, whose light their size scales, and
-    // how each shows this frame
-    std::vector<Cue::SizedBody> sized_bodies;
-    std::vector<Disc::Look> sized_looks;
-    // Sunlit (Lighting.hpp), which I switches with Camera (every body glowing): what each sized
-    // body does with light, its albedo, the stars (by sized rank; the LIGHTS_MAX biggest light the
-    // others) and this frame's lights; the particles' size codes are their reflected light's
-    enum class Light : uint8_t { GLOWS, REFLECTS, DARK };
-    std::vector<Light> sized_light;
-    std::vector<double> sized_albedo;
-    std::vector<size_t> star_ranks;  // the biggest first
-    bool has_reflectors = false;     // a body that isn't a star or dark
-    std::vector<Lighting::Star> lights;
-    std::vector<uint8_t> reflected_codes;
-    // Shadows (Shadow.hpp), in a universe with a star: what may cast them, kept up a few bodies a
-    // frame, and this frame's
-    std::optional<Shadow::Scene> shadow_scene;
-    Shadow::Frame shadows;
-    // This frame's bodies at their real size, the projection they are seen through, the depth codes
-    // (Cue.hpp) and what the renderer draws of them
-    std::vector<Disc::Disc> discs;
-    Projection disc_projection{};
-    Cue::Depth depth_codes{};
-    Disc::Batch disc_batch;
-    std::vector<uint8_t> disc_lit;  // by disc: stars light it
-    std::vector<size_t> disc_sized;  // by disc: its sized body's rank
+    IdGroups id_groups = group_ids(bodies, Constants::Graphics::NAMED_GROUP_MAX_SIZE,
+            Constants::Graphics::NAMED_SEQUENCE_MAX_SIZE);
+    NamedBodies named_bodies{bodies, id_groups};
+    RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
+    Scene scene;
     // Per named body: hidden behind a disc, and how far right of its centre its own disc reaches
     std::vector<uint8_t> named_hidden;
     std::vector<float> named_disc_reach;
-    std::vector<sf::Vector3<double>> body_positions_cache;
-    // Velocities read right after the positions, for the bodies whose orbits are worked out this
-    // frame: see snapshot_velocities()
-    std::vector<sf::Vector3<double>> body_velocities_cache;
-    sf::VertexArray body_vertex_array;
     sf::RenderTarget& target;
     HdrRenderer renderer{target.getSize()};
     Grid grid;
@@ -166,10 +136,6 @@ private:
     CameraRig rig;
     const Camera& camera = rig.camera();
     Selector selector;
-    IdGroups id_groups = group_ids(bodies, Constants::Graphics::NAMED_GROUP_MAX_SIZE,
-            Constants::Graphics::NAMED_SEQUENCE_MAX_SIZE);
-    NamedBodies named_bodies{bodies, id_groups};
-    RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
     std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
     std::vector<double> marker_depths;     // per named body, along the view's axis
     WorldTrails world_trails;  // the tracked bodies', see update_tracked_bodies()
@@ -178,8 +144,6 @@ private:
     std::vector<uint32_t> tracked_bodies, previously_tracked;
     std::vector<int32_t> primaries;  // per named body, see Orbit::find_primaries
     std::vector<Orbit::Vec> named_poles;  // per named body, its pole or zero, see Orbit::body_orbit
-    // Of the bodies with one in the Bodies section, and of the named bodies with a mass, from it
-    std::unordered_map<uint32_t, double> body_radii;
     RateLimiter primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
     std::optional<Orbit::BodyOrbit> selection_orbit{};
     uint64_t frame = 0;
@@ -230,40 +194,16 @@ private:
     // selected, as a click selects it. Without such bodies it says so and doesn't open.
     void open_finder();
     const RenderGroup& legend_group(uint32_t row) const;
-    double selection_radius() const;
     void update_select_drag();
     bool is_box_selecting() const;
     void cancel_select();
     // What follows a change of the selection: its stats, orbit, inspector, world trails
     void selection_changed();
     void update_hover_cursor();
-    void snapshot_velocities();
     void update_tracked_bodies();
     void update_primaries();
     std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
-    float hover_radius() const;
-    Disc::View disc_view(const Projection& projection) const;
-    double light_distance() const;
     double exposure_gain() const;
-    void add_sized_body(uint32_t index, double radius_m);
-    void classify_light(std::span<const Config::IndexedBodyData> body_data);
-    void make_shadow_scene();
-    bool lit() const;  // sunlit, with a star
-    void update_reflected_light();
-    void add_unmetered_stars(HdrRenderer::Frame& frame) const;
-    void update_discs();
-    std::optional<uint32_t> transform_bodies();
-    void update_sized_vertices();
-    // The disc nearest along the line of sight through a window position, and how far along it
-    // (Disc::distance())
-    struct DiscHit {
-        size_t disc;
-        double distance;
-    };
-    std::optional<DiscHit> disc_at(sf::Vector2f point) const;
-    bool eye_inside(uint32_t body) const;
-    bool behind(const DiscHit& hit, uint32_t body) const;
-    std::optional<uint32_t> heaviest_near(sf::Vector2f point) const;
     std::optional<uint32_t> pick_body(sf::Vector2f point,
             std::optional<uint32_t> heaviest_near) const;
     void update_named_discs();
@@ -272,8 +212,6 @@ private:
     void update_velocity_scale();
     void draw_grid();
     void draw_bodies();
-    bool hidden_by_body(sf::Vector3<double> position,
-            std::optional<uint32_t> except = std::nullopt) const;
     void update_marker_colors();
     bool append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
             sf::Color color, sf::VertexArray& lines);
