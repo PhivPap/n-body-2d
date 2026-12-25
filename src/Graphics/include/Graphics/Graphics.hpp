@@ -31,6 +31,19 @@
 #include "StopWatch/StopWatch.hpp"
 
 
+// The view of a universe. It composes a frame of its parts, each a class with a header of its own,
+// and passes on to them what the input and the simulation change; a part that needs another one is
+// given it.
+//   Options         what the keys switch and step (lib/Options)
+//   Scene           where the bodies are, copied and on screen, and their light (Sunlight)
+//   CameraRig       the camera and all that moves it (lib/CameraRig)
+//   Selector        who is selected (lib/Selector), as Picker's clicks and boxes pick them
+//   Trails          who has trails kept in the world, and when all trails start anew
+//   VelocityColors  what the Speed and Doppler modes go by
+//   HdrRenderer     the bodies' light and the trails, on the GPU (lib/Render), over the Grid
+//   Orbits, Marks   what is drawn over it: orbits; named bodies, the selection, the tooltip
+//   Panels          the panels and what they show, and the body finder (lib/Finder)
+// draw_frame() has their order, and Action.cpp what the keys do.
 class Graphics {
 public:
     using SimulationStats = Panels::SimulationStats;
@@ -55,8 +68,7 @@ public:
     // The cursor and the time that what follows takes, and the next frame is drawn at
     void set_input(const FrameInput& input);
     void resize_view(sf::Vector2f new_size);  // after the target's
-    // Does what a key does to the view: all but the app's actions
-    void perform(const Press& press);
+    void perform(const Press& press);  // what a key does to the view: all but the app's actions
     // What moves the camera, as CameraRig has it: the wheel (`position`: the event's), a drag of
     // the view by the cursor until it is released, the flight keys, and a script
     void zoom_view(double delta, sf::Vector2i position);
@@ -89,57 +101,55 @@ public:
 private:
     const Config::Graphics& graphics_cfg;
     const Bodies& bodies;
+    sf::RenderTarget& target;
     FrameInput input;
+    double last_frame_s = 0.0;  // when the last frame was drawn
+    double frame_time_s = 0.0;  // since the last frame, at most FRAME_TIME_MAX
+    uint64_t frame = 0;         // drawn so far
+    bool paused = false;        // the simulation
+    Times frame_times;
+
     Options options{graphics_cfg};
+    ActionLog action_log{};
     IdGroups id_groups = group_ids(bodies, Constants::Graphics::NAMED_GROUP_MAX_SIZE,
             Constants::Graphics::NAMED_SEQUENCE_MAX_SIZE);
     NamedBodies named_bodies{bodies, id_groups};
     RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
     Scene scene;
-    sf::RenderTarget& target;
-    HdrRenderer renderer{target.getSize()};
-    Grid grid;
-    double last_frame_s = 0.0;  // when the last frame was drawn
-    double frame_time_s = 0.0;  // since the last frame, at most FRAME_TIME_MAX
-    VelocityColors velocity_colors{bodies, options};
-    ActionLog action_log{};
     CameraRig rig;
     const Camera& camera = rig.camera();
     Selector selector;
-    Picker picker{bodies, scene, named_bodies, options};
-    Trails trails{bodies.n, named_bodies.indices(), scene.sized()};
-    Orbits orbits;
-    uint64_t frame = 0;
-    bool paused = false;
-    std::optional<Selector::SelectionStats> cached_selection_stats{};
+    std::optional<Selector::SelectionStats> selection_stats{};  // as of the last frame
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
+    Picker picker{bodies, scene, named_bodies, options};
+    Trails trails{bodies.n, named_bodies.indices(), scene.sized()};
+    VelocityColors velocity_colors{bodies, options};
+    HdrRenderer renderer{target.getSize()};
+    Grid grid;
+    Orbits orbits;
     Marks marks{bodies, scene, render_groups, named_bodies, options};
     Panels panels;
     Finder::BodyFinder finder{};
-    Times frame_times;
 
-    // Lets the trails on screen and the config panel go along with what moved the camera
     void apply(const CameraRig::Change& change);
     CameraRig::Selection selection() const;
-    // Switches an option, says so, and does what has to happen with it
-    void toggle(bool Options::* option);
-    void step_body_size(int step);
-    void step_trails_length(int step);
-    void cycle_color_mode();
-    // Locks the white point the auto exposure has reached, or lets it go on
-    void toggle_exposure_lock();
-    // The named bodies that are shown, heaviest first, each with what it orbits: the one picked is
-    // selected, as a click selects it. Without such bodies it says so and doesn't open.
-    void open_finder();
-    const RenderGroup& legend_group(uint32_t row) const;
-    // What follows a change of the selection: its stats, orbit, inspector, world trails
     void selection_changed();
-    double exposure_gain() const;
-    void draw_grid();
-    void draw_bodies();
+    void update_selection_stats();
     void update_legend();
     void update_groups();
-    void draw_ui();
     void restart_paused_trails();
+    void draw_bodies();
+    HdrRenderer::Frame light_frame() const;
+    double exposure_gain() const;
+    void draw_ui();
+
+    // The keys' (Action.cpp)
+    void toggle(bool Options::* option);
+    void cycle_color_mode();
+    void step_body_size(int step);
+    void step_trails_length(int step);
+    void toggle_exposure_lock();
+    const RenderGroup& legend_group(uint32_t row) const;
+    void open_finder();
 };
