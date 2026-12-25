@@ -69,11 +69,11 @@ Scene::Scene(const Bodies& bodies, std::span<const Config::IndexedBodyData> body
 // few hundred microseconds later is some way further round its orbit, which then looks eccentric.
 // While the simulation runs, velocities still lag positions by half a step, which the elements
 // reflect slightly.
-void Scene::copy(std::span<const uint32_t> moving) {
+void Scene::copy(std::span<const uint32_t> needed) {
     if (bodies.n > 0) {  // an empty universe's data() may be null, which memcpy may not take
         std::memcpy(positions_.data(), bodies.pos_data(), bodies.n * sizeof(Vec));
     }
-    for (const uint32_t body : moving) {
+    for (const uint32_t body : needed) {
         copy_velocity(body);
     }
 }

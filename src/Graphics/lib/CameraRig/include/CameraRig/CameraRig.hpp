@@ -68,12 +68,12 @@ public:
     CameraRig(const Config::Graphics& cfg, sf::Vector2<double> window_size, const Bodies& bodies,
             const std::vector<Vec>& positions, ActionLog& log);
 
-    // The frame's motions, once the positions are the frame's: what is left of a drag, flight, and
-    // the bodies that the camera follows, goes to (the selection) and tracks
+    // The frame's motions, once the positions are the frame's: a drag's, flight's, and those of the
+    // bodies that the camera follows, goes to (the selection) and tracks
     Change advance(const Frame& frame, const Selection& selection);
 
-    // The grabbed view follows the cursor until it is released, or let go of at once: taken in
-    // gradually, a drag goes on for a moment after its release
+    // The grabbed view follows the cursor until it is released. Taken in gradually (Drag), the
+    // drag goes on for a moment then, unless it is cancelled instead.
     Change grab(ViewDrag kind, sf::Vector2i cursor);
     void release();
     void cancel_drag();
@@ -96,8 +96,8 @@ public:
     // Trails fixed in space, or moving with the followed bodies
     Change toggle_trails_frame();
     // Both go to the selection's centre of mass over GO_TO_TIME, unless something else moves the
-    // camera meanwhile, and follow it from then on; framing it also sets the distance to show a
-    // sphere of `radius_m` around it, which holds it (Camera::framing_distance()), but for 0
+    // camera meanwhile, and follow it from then on. Framing it also goes to the distance that shows
+    // a sphere of `radius_m` around it (Camera::framing_distance()), unless that is 0.
     Change centre_selection(const Selection& selection);
     Change frame_selection(const Selection& selection, double radius_m);
     void selection_changed();  // it no longer goes to the old one

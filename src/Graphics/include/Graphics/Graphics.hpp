@@ -9,9 +9,9 @@
 #include "Body/Body.hpp"
 #include "Camera/Projection.hpp"
 #include "CameraRig/CameraRig.hpp"
-#include "Finder/BodyFinder.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
+#include "Finder/BodyFinder.hpp"
 #include "Graphics/Action.hpp"
 #include "Graphics/FrameInput.hpp"
 #include "Graphics/Marks.hpp"
@@ -119,7 +119,7 @@ private:
     CameraRig rig;
     const Camera& camera = rig.camera();
     Selector selector;
-    std::optional<Selector::SelectionStats> selection_stats{};  // as of the last frame
+    std::optional<Selector::SelectionStats> selection_stats{};  // none without a selection
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
     Picker picker{bodies, scene, named_bodies, options};

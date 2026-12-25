@@ -35,9 +35,9 @@ public:
     Scene(const Scene&) = delete;
     Scene& operator=(const Scene&) = delete;
 
-    // The frame's copies: every body's position, and right after them the velocities of the
-    // bodies `moving`, those that it needs them of; any other's that turns out to be needed
-    void copy(std::span<const uint32_t> moving);
+    // The frame's copies: every body's position, and right after them the velocities of `needed`;
+    // and another body's velocity, which turned out to be needed too
+    void copy(std::span<const uint32_t> needed);
     void copy_velocity(uint32_t body);
     const std::vector<Vec>& positions() const;
     const std::vector<Vec>& velocities() const;  // as of the frames that they were copied in
