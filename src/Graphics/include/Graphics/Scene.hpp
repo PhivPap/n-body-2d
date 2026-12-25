@@ -28,7 +28,8 @@ public:
     using Vec = Projection::Vec;
 
     // The bodies with a radius are those that the Bodies section (`body_data`) gives one, and the
-    // named ones with a mass, from it (BodyRadius.hpp). All of these must outlive the scene.
+    // named ones with a mass, from it (BodyRadius.hpp). `bodies`, `groups` and `options` must
+    // outlive the scene.
     Scene(const Bodies& bodies, std::span<const Config::IndexedBodyData> body_data,
             const NamedBodies& named_bodies, const RenderGroups& groups,
             const Config::Graphics& cfg, const Options& options);
@@ -52,6 +53,7 @@ public:
     std::span<const Disc::Disc> discs() const;
     // What decides which bodies are drawn at their real size: the projection and the splats
     Disc::View disc_view() const;
+    // The Selector writes who is highlighted into them, and VelocityColors the velocities
     sf::VertexArray& vertices();
     const sf::VertexArray& vertices() const;
 
