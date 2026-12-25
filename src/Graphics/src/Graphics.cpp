@@ -39,24 +39,6 @@ void main() {
 )glsl";
 
 namespace {
-// A number with three significant digits, without an exponent from 1000 on: "4.5", "401", "1016"
-std::string three_digits(double x) {
-    return x < 999.5 ? fmt::format("{:.3g}", x) : fmt::format("{:.0f}", x);  // not "1e+03"
-}
-
-// A speed with three significant digits: "230 km/s", "4.5 m/s"
-std::string speed_text(double m_s) {
-    const bool km = m_s >= 999.5;
-    return three_digits(km ? m_s / 1000.0 : m_s) + (km ? " km/s" : " m/s");
-}
-
-// A stretch of `steps` STRETCH_FACTOR steps: "x4", "x1/4"
-std::string stretch_text(int steps) {
-    const auto factor = static_cast<int>(
-            std::lround(std::pow(Constants::Graphics::STRETCH_FACTOR, std::abs(steps))));
-    return steps >= 0 ? fmt::format("x{}", factor) : fmt::format("x1/{}", factor);
-}
-
 // The heaviest of the bodies offered to it, the nearest of equal masses
 struct HeaviestBody {
     std::optional<uint32_t> index;
@@ -176,7 +158,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
     for (uint64_t i = 0; i < body_vertex_array.getVertexCount(); i++) {
         BodyVertex::set_group(body_vertex_array[i], render_groups.of_body()[i]);
     }
-    selector.set_show(selection_show);
+    selector.set_show(options.selection_highlight);
     renderer.set_groups(render_groups.groups());
     target.resetGLStates();  // the renderer's raw GL could fool SFML's state cache
     if (const auto& unmatched = render_groups.unmatched_styles(); !unmatched.empty()) {
@@ -204,18 +186,13 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
     apsis_marker.setOrigin({apsis_radius, apsis_radius});
     apsis_marker.setFillColor(Constants::Graphics::ORBIT_COLOR);
     apsis_label.setFillColor(Constants::Graphics::ORBIT_COLOR);
-    panel_manager.register_panel(&config_panel, PanelManager::Position::TOP_LEFT);
-    panel_manager.register_panel(&stats_panel, PanelManager::Position::TOP_LEFT);
-    panel_manager.register_panel(&commands_panel, PanelManager::Position::TOP_RIGHT);
-    panel_manager.register_panel(&inspector_panel, PanelManager::Position::TOP_RIGHT);
-    panel_manager.register_panel(&action_log_panel, PanelManager::Position::BOTTOM_RIGHT);
-    panel_manager.register_panel(&legend_panel, PanelManager::Position::BOTTOM_LEFT);
-    config_panel.set_visible(graphics_cfg.show_config_panel);
-    stats_panel.set_visible(graphics_cfg.show_stats_panel);
-    commands_panel.set_visible(graphics_cfg.show_commands_panel);
-    inspector_panel.set_visible(graphics_cfg.show_inspector_panel);
-    action_log_panel.set_visible(graphics_cfg.show_action_log_panel);
-    legend_panel.set_visible(graphics_cfg.show_legend_panel);
+    using Corner = PanelManager::Position;
+    panel_manager.register_panel(&config_panel, Corner::TOP_LEFT, &options.config_panel);
+    panel_manager.register_panel(&stats_panel, Corner::TOP_LEFT, &options.stats_panel);
+    panel_manager.register_panel(&commands_panel, Corner::TOP_RIGHT, &options.commands_panel);
+    panel_manager.register_panel(&inspector_panel, Corner::TOP_RIGHT, &options.inspector_panel);
+    panel_manager.register_panel(&action_log_panel, Corner::BOTTOM_RIGHT, &options.messages_panel);
+    panel_manager.register_panel(&legend_panel, Corner::BOTTOM_LEFT, &options.legend_panel);
 
     {
         ConfigDisplayedData& data = config_panel.data();
@@ -243,15 +220,7 @@ void project_bodies(const Projection& projection, const Cue::Depth& depth,
         data.extra_force_interval = realism.extra_force_interval;
         data.fov_deg = graphics_cfg.camera.fov_deg;
         data.vsync = graphics_cfg.vsync_enabled;
-        data.grid = show_grid;
         data.max_fps = graphics_cfg.fps;
-        data.selection_show = selection_show;
-        data.selection_show_center_of_mass = selection_show_center_of_mass;
-        data.selection_show_orbit = selection_show_orbit;
-        data.show_labels = show_labels;
-        data.show_named_orbits = show_named_orbits;
-        data.body_diameter_px = body_diameter_pixels;
-        data.scale_named_by_mass = scale_named_by_mass;
     }
     update_camera_panel();
 
@@ -359,7 +328,7 @@ void Graphics::make_shadow_scene() {
 }
 
 bool Graphics::lit() const {
-    return sunlit && !star_ranks.empty();
+    return options.sunlit && !star_ranks.empty();
 }
 
 // The stars a lit scene doesn't meter (HdrRenderer::Frame::unmetered): their discs, or their
@@ -375,7 +344,7 @@ void Graphics::add_unmetered_stars(HdrRenderer::Frame& frame) const {
         if (!(std::abs(at.x) < OFF_SCREEN_PX && std::abs(at.y) < OFF_SCREEN_PX)) {
             continue;
         }
-        double radius_px = body_diameter_pixels / 2.0;
+        double radius_px = options.body_diameter_px / 2.0;
         for (const Disc::Disc& disc : discs) {
             if (disc.index == index) {
                 radius_px = disc.radius_px;
@@ -504,13 +473,13 @@ std::optional<Orbit::BodyOrbit> Graphics::body_orbit(uint32_t index) {
 // How far from a body's centre the cursor is on it: bodies drawn bigger give it more room
 float Graphics::hover_radius() const {
     using namespace Constants::Graphics;
-    return std::max(HOVER_RADIUS_PX, body_diameter_pixels / 2.f + HOVER_MARGIN_PX);
+    return std::max(HOVER_RADIUS_PX, options.body_diameter_px / 2.f + HOVER_MARGIN_PX);
 }
 
 // What decides which bodies are drawn at their real size: the splats
 Disc::View Graphics::disc_view(const Projection& projection) const {
     return {.projection = projection,
-            .body_diameter_px = static_cast<double>(body_diameter_pixels)};
+            .body_diameter_px = static_cast<double>(options.body_diameter_px)};
 }
 
 // The distance the frame's light is relative to, d_t (Cue.hpp)
@@ -737,8 +706,8 @@ std::optional<uint32_t> Graphics::heaviest_near(sf::Vector2f point) const {
 std::optional<uint32_t> Graphics::pick_body(sf::Vector2f point,
         std::optional<uint32_t> heaviest_near) const {
     const std::optional<DiscHit> hit = disc_at(point);
-    std::optional<uint32_t> picked =
-            named_bodies.pick(point, body_vertex_array, body_diameter_pixels, scale_named_by_mass);
+    std::optional<uint32_t> picked = named_bodies.pick(point, body_vertex_array,
+            options.body_diameter_px, options.mass_sizes);
     if (picked && hit && behind(*hit, *picked)) {
         picked = std::nullopt;
     }
@@ -800,7 +769,7 @@ void Graphics::update_velocity_scale() {
     using namespace Constants::Graphics;
     const std::optional<float> measured = velocity_quantile(body_vertex_array,
             render_groups.visibility(), sf::Vector2f(camera.window_size()),
-            color_mode == Config::Graphics::ColorMode::DOPPLER, velocity_samples);
+            options.color_mode == Config::Graphics::ColorMode::DOPPLER, velocity_samples);
     if (!measured) {
         return;
     }
@@ -820,7 +789,7 @@ void Graphics::update_velocity_scale() {
 
 // The reference grid in the x-y plane, behind the frame's discs: the bodies' light covers it
 void Graphics::draw_grid() {
-    if (show_grid) {
+    if (options.grid) {
         grid.draw(target, disc_projection, renderer.disc_cover(), depth_codes);
     }
 }
@@ -832,6 +801,7 @@ void Graphics::draw_grid() {
 // widest one's light. The bodies with a radius go with their vertices' colours and velocities.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
+    const ColorMode color_mode = options.color_mode;
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
         write_velocities(body_vertex_array, camera.projection(), body_positions_cache.data(),
                 bodies.vel_data(), reference_velocity(), color_mode == ColorMode::DOPPLER);
@@ -844,7 +814,7 @@ void Graphics::draw_bodies() {
     world_trails.update(body_vertex_array,
             {.positions = body_positions_cache.data(), .velocities = body_velocities_cache.data(),
                     .reference = reference_velocity(), .frame_time_s = paused ? 0.0 : frame_time_s,
-                    .fade_s = trails_fade.count(), .sized = sized_bodies});
+                    .fade_s = options.trails_fade.count(), .sized = sized_bodies});
     const Disc::View view = disc_view(disc_projection);
     const double reach_px =
             Disc::trail_radius_px(view, std::numeric_limits<double>::infinity()) + 2.0;
@@ -875,14 +845,17 @@ void Graphics::draw_bodies() {
     }
     const bool perspective = disc_projection.kind == Projection::Kind::PERSPECTIVE;
     const double gain = exposure_gain();
-    HdrRenderer::Frame frame{.color_mode = color_mode, .body_diameter_px = body_diameter_pixels,
-            .trails_fade_s = trails_fade.count(), .paused = paused, .frame_time_s = frame_time_s,
-            .velocity_scale = velocity_scale, .exposure_ev = exposure_ev,
-            .locked_white = locked_white ? std::optional(static_cast<float>(*locked_white / gain))
-                                         : std::nullopt,
+    const std::optional<float>& locked = options.locked_white;
+    HdrRenderer::Frame frame{.color_mode = color_mode,
+            .body_diameter_px = options.body_diameter_px,
+            .trails_fade_s = options.trails_fade.count(), .paused = paused,
+            .frame_time_s = frame_time_s, .velocity_scale = velocity_scale,
+            .exposure_ev = options.exposure_ev,
+            .locked_white = locked ? std::optional(static_cast<float>(*locked / gain))
+                                   : std::nullopt,
             .stretch = std::pow(Constants::Graphics::STRETCH_FACTOR,
-                    static_cast<float>(stretch_steps)),
-            .bloom = bloom,
+                    static_cast<float>(options.stretch_steps)),
+            .bloom = options.bloom,
             .depth_cue = perspective ? Constants::Graphics::CUE_DEPTH_EXPONENT : 0.f,
             .exposure_gain = gain};
     // The stars, as lit discs take them: camera coordinates and radii over d_t
@@ -937,6 +910,7 @@ bool Graphics::hidden_by_body(sf::Vector3<double> position, std::optional<uint32
 void Graphics::update_marker_colors() {
     using namespace Constants::Graphics;
     using ColorMode = Config::Graphics::ColorMode;
+    const ColorMode color_mode = options.color_mode;
     const std::vector<uint32_t>& named = named_bodies.indices();
     marker_colors.assign(named.size(), NAMED_BODY_COLOR);
     const sf::Vector3<double> reference = reference_velocity();
@@ -985,11 +959,11 @@ bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const Projection& pro
 
 // Every named body's orbit, under the selection's, which is drawn in its own colour instead
 void Graphics::draw_named_orbits() {
-    if (!show_named_orbits) {
+    if (!options.named_orbits) {
         return;
     }
     const std::optional<uint32_t> selected =
-            selection_show_orbit && selection_orbit ? selector.selected_body() : std::nullopt;
+            options.selection_orbit && selection_orbit ? selector.selected_body() : std::nullopt;
     const Projection& projection = disc_projection;
     named_orbit_lines.clear();
     for (const uint32_t index : named_bodies.indices()) {
@@ -1006,7 +980,7 @@ void Graphics::draw_named_orbits() {
 // The selection's orbit, with its apsides, but those that a body hides
 void Graphics::draw_selection_orbit() {
     using namespace Constants::Graphics;
-    if (!selection_show_orbit || !selection_orbit) {
+    if (!options.selection_orbit || !selection_orbit) {
         return;
     }
     const Orbit::Elements& el = selection_orbit->elements;
@@ -1043,7 +1017,7 @@ void Graphics::draw_selection_orbit() {
 // Markers above the trails, so that big bodies don't paint wide trails, nearer ones over farther
 // ones, then labels
 void Graphics::draw_named_bodies() {
-    const float base_px = body_diameter_pixels;
+    const float base_px = options.body_diameter_px;
     const Projection projection = camera.projection();
     const std::vector<uint32_t>& named = named_bodies.indices();
     marker_depths.resize(named.size());
@@ -1051,17 +1025,17 @@ void Graphics::draw_named_bodies() {
         marker_depths[rank] = projection.to_camera(body_positions_cache[named[rank]]).z;
     }
     named_bodies.draw_markers(target, marker_shader, body_vertex_array, base_px,
-            scale_named_by_mass, marker_colors, marker_depths, selector.selection_mask(),
-            selection_show);
-    if (show_labels) {
+            options.mass_sizes, marker_colors, marker_depths, selector.selection_mask(),
+            options.selection_highlight);
+    if (options.labels) {
         // A selected body that isn't named has a label too, unless a body hides it
         std::optional<uint32_t> selected = selector.selected_body();
         if (selected && !named_bodies.rank(*selected)
                 && hidden_by_body(body_positions_cache[*selected], selected)) {
             selected = std::nullopt;
         }
-        named_bodies.draw_labels(target, body_vertex_array, base_px, scale_named_by_mass,
-                selected, selector.selection_mask(), selection_show);
+        named_bodies.draw_labels(target, body_vertex_array, base_px, options.mass_sizes,
+                selected, selector.selection_mask(), options.selection_highlight);
     }
 }
 
@@ -1115,12 +1089,12 @@ void Graphics::update_inspector_panel() {
             .satellite_count = selection_orbit->satellite_count};
 }
 
-// The colour mode, the legend's rows and the gradient's scale, the exposure and bloom
+// The legend's rows, and the gradient and its scale
 void Graphics::update_legend_panel() {
     using namespace Constants::Graphics;
     using ColorMode = Config::Graphics::ColorMode;
     LegendDisplayedData& data = legend_panel.data();
-    data.mode = Config::Graphics::color_mode_to_string(color_mode);
+    const ColorMode color_mode = options.color_mode;
     data.rows.clear();
     for (const uint32_t g : render_groups.legend()) {
         const RenderGroup& group = render_groups.groups()[g];
@@ -1142,16 +1116,11 @@ void Graphics::update_legend_panel() {
                             : Colors::display_hue(Colors::ramp_linear(ramp, t)));
         }
     }
-    data.scale = color_mode == ColorMode::SPEED ? "0 – " + speed_text(velocity_scale)
+    data.scale = color_mode == ColorMode::SPEED ? "0 – " + LegendFormat::speed(velocity_scale)
                  : color_mode == ColorMode::DOPPLER
-                         ? "±" + speed_text(velocity_scale) + " (red recedes)"
+                         ? "±" + LegendFormat::speed(velocity_scale) + " (red recedes)"
                  : color_mode == ColorMode::DENSITY ? "low – high"
                                                     : "";
-    data.exposure_ev = exposure_ev;
-    data.locked_white = locked_white;
-    data.stretch = stretch_text(stretch_steps);
-    data.light = sunlit ? "Sunlit" : "Camera";
-    data.bloom = bloom;
 }
 
 // After the legend's visibility or the light changed: the groups as the renderer draws them, with
@@ -1176,14 +1145,14 @@ void Graphics::draw_selection_overlay() {
 
     // In front of the near plane, hidden by no body, and on screen
     const Projection projection = camera.projection();
-    if (!cached_selection_stats || !selection_show_center_of_mass
+    if (!cached_selection_stats || !options.selection_center_of_mass
             || !projection.in_front(cached_selection_stats->center_of_mass)
             || hidden_by_body(cached_selection_stats->center_of_mass)) {
         return;
     }
     const sf::Vector3<double> CoM_pos =
             projection.to_window(cached_selection_stats->center_of_mass);
-    const float marker_radius = body_diameter_pixels / 2.0f + 2.0f;
+    const float marker_radius = options.body_diameter_px / 2.0f + 2.0f;
     const sf::Vector2<double> window_size = camera.window_size();
     if (CoM_pos.x >= -marker_radius && CoM_pos.x <= window_size.x + marker_radius
             && CoM_pos.y >= -marker_radius && CoM_pos.y <= window_size.y + marker_radius) {
@@ -1205,9 +1174,9 @@ void Graphics::draw_hover_ring() {
             [index](const Disc::Disc& disc) { return disc.index == index; });
     sf::Vector2f centre = body_vertex_array[index].position;
     float diameter = named_bodies.rank(index)
-                             ? named_bodies.marker_diameter(index, body_diameter_pixels,
-                                       scale_named_by_mass)
-                             : body_diameter_pixels;
+                             ? named_bodies.marker_diameter(index, options.body_diameter_px,
+                                       options.mass_sizes)
+                             : options.body_diameter_px;
     if (disc != discs.end()) {
         const sf::Vector2<double> half = 0.5 * (disc->hi - disc->lo);
         if (!std::isfinite(half.x + half.y)) {
@@ -1379,18 +1348,6 @@ std::optional<CameraRig::ViewDrag> Graphics::grabbed_view() const {
     return rig.grabbed();
 }
 
-void Graphics::toggle_projection() {
-    apply(rig.toggle_projection());
-}
-
-void Graphics::reset_view() {
-    apply(rig.reset());
-}
-
-void Graphics::top_view() {
-    apply(rig.top_view());
-}
-
 void Graphics::set_view(const Camera::View& view) {
     apply(rig.set_view(view));
 }
@@ -1455,8 +1412,201 @@ void Graphics::selection_changed() {
     restart_paused_trails();
 }
 
-// The named bodies that are shown, as clicks and boxes take only those, from the positions' copy:
-// not before the first frame has made one
+// What a key does, but for the app's own actions
+void Graphics::perform(const Press& press) {
+    switch (press.action) {
+    case Action::TOGGLE:
+        toggle(press.option);
+        break;
+    case Action::FIND:
+        open_finder();
+        break;
+    case Action::FLIGHT:
+        apply(rig.toggle_flight());
+        commands_panel.set_flight(rig.is_flying());
+        break;
+    case Action::FOLLOW:
+        apply(rig.toggle_follow(selection()));
+        break;
+    case Action::TRACK:
+        apply(rig.toggle_track(selection()));
+        break;
+    case Action::TRAILS_FRAME:
+        apply(rig.toggle_trails_frame());
+        break;
+    case Action::CENTER:
+        apply(rig.centre_selection(selection()));
+        break;
+    case Action::FRAME:
+        apply(rig.frame_selection(selection(), selection_radius()));
+        break;
+    case Action::PROJECTION:
+        apply(rig.toggle_projection());
+        break;
+    case Action::TOP_VIEW:
+        apply(rig.top_view());
+        break;
+    case Action::RESET_VIEW:
+        apply(rig.reset());
+        break;
+    case Action::COLOR_MODE:
+        cycle_color_mode();
+        break;
+    case Action::EXPOSURE:
+        set_exposure(options.exposure_ev + press.value * Constants::Graphics::EXPOSURE_EV_STEP);
+        action_log.log(fmt::format("Exposure: {:+.1f} EV", options.exposure_ev));
+        break;
+    case Action::EXPOSURE_LOCK:
+        toggle_exposure_lock();
+        break;
+    case Action::STRETCH:
+        options.stretch_steps = std::clamp(options.stretch_steps + press.value,
+                Constants::Graphics::STRETCH_STEPS_RANGE.first,
+                Constants::Graphics::STRETCH_STEPS_RANGE.second);
+        update_legend_panel();
+        action_log.log(
+                fmt::format("Stretch: {}", LegendFormat::stretch(options.stretch_steps)));
+        break;
+    case Action::BODY_SIZE:
+        step_body_size(press.value);
+        break;
+    case Action::TRAILS_LENGTH:
+        step_trails_length(press.value);
+        break;
+    case Action::TOGGLE_GROUP:
+        if (render_groups.toggle(press.value)) {
+            update_groups();
+            const RenderGroup& group = legend_group(press.value);
+            action_log.log(
+                    fmt::format("Group {}: {}", group.name, group.visible ? "shown" : "hidden"));
+        }
+        break;
+    case Action::SOLO_GROUP:
+        if (render_groups.solo(press.value)) {
+            update_groups();
+            action_log.log(fmt::format("Showing only {}", legend_group(press.value).name));
+        }
+        break;
+    case Action::ALL_GROUPS:
+        if (render_groups.show_all()) {
+            update_groups();
+            action_log.log("Showing all groups");
+        }
+        break;
+    case Action::HUB:  // the app's (Controller::perform())
+    case Action::PAUSE:
+    case Action::TIMESTEP:
+    case Action::NONE:
+    case Action::COUNT:
+        break;
+    }
+}
+
+void Graphics::toggle(bool Options::* option) {
+    bool& on = options.*option;
+    on = !on;
+    if (option == &Options::selection_highlight) {
+        selector.set_show(on);
+        restart_paused_trails();
+    }
+    else if (option == &Options::sunlit) {
+        if (!on) {  // every particle glows again (the sized bodies' codes are written every frame)
+            for (uint32_t i = 0; i < bodies.n; i++) {
+                BodyVertex::set_size(body_vertex_array[i], Cue::SIZE_NEUTRAL);
+            }
+        }
+        update_groups();  // their albedos act while lit
+        action_log.log(fmt::format("Light: {}{}", on ? "Sunlit" : "Camera",
+                star_ranks.empty() ? " (no star in this scenario)" : ""));
+    }
+    else if (option == &Options::bloom) {
+        update_legend_panel();
+    }
+    const auto* row = std::ranges::find(TOGGLES, option, &Toggle::on);
+    if (!row->label.empty()) {
+        action_log.log(fmt::format("{}: {}", row->label, on ? "Enabled" : "Disabled"));
+    }
+}
+
+void Graphics::step_body_size(int step) {
+    using Constants::Graphics::BODY_DIAMETER_PIXELS_RANGE;
+    const int diameter_px = options.body_diameter_px + step;
+    if (diameter_px < BODY_DIAMETER_PIXELS_RANGE.first
+            || diameter_px > BODY_DIAMETER_PIXELS_RANGE.second) {
+        return;
+    }
+    options.body_diameter_px = static_cast<uint8_t>(diameter_px);
+    action_log.log(fmt::format("Body size: {} pixels", diameter_px));
+    restart_paused_trails();
+}
+
+void Graphics::step_trails_length(int step) {
+    using Seconds = std::chrono::duration<double>;
+    options.trails_fade += step * Seconds(Constants::Graphics::TRAILS_FADE_CHANGE_STEP);
+    if (options.trails_fade.count() < 0.0) {
+        options.trails_fade = Seconds::zero();
+        return;
+    }
+    action_log.log(fmt::format("Trails length: {}",
+            Log::Time::from<Log::Time::Unit::S>(options.trails_fade.count())));
+}
+
+void Graphics::cycle_color_mode() {
+    using ColorMode = Config::Graphics::ColorMode;
+    constexpr int modes = static_cast<int>(ColorMode::DENSITY) + 1;
+    options.color_mode =
+            static_cast<ColorMode>((static_cast<int>(options.color_mode) + 1) % modes);
+    velocity_scale_known = false;  // Speed and Doppler measure it differently
+    update_marker_colors();
+    update_legend_panel();
+    restart_paused_trails();
+    action_log.log(fmt::format("Colours: {}",
+            Config::Graphics::color_mode_to_string(options.color_mode)));
+}
+
+// The white point is read back from the GPU once, in absolute terms: zooming then changes only
+// what the camera gets nearer to or farther from
+void Graphics::toggle_exposure_lock() {
+    if (options.locked_white) {
+        options.locked_white = std::nullopt;
+        action_log.log("Exposure: auto");
+    }
+    else {
+        options.locked_white = static_cast<float>(renderer.read_white_point() * exposure_gain());
+        target.resetGLStates();
+        action_log.log(fmt::format("Exposure: locked at {}/px",
+                LegendFormat::white(*options.locked_white)));
+    }
+    update_legend_panel();
+}
+
+void Graphics::set_exposure(double ev) {
+    using Constants::Graphics::EXPOSURE_EV_RANGE;
+    options.exposure_ev = std::clamp(ev, EXPOSURE_EV_RANGE.first, EXPOSURE_EV_RANGE.second);
+    update_legend_panel();
+}
+
+const RenderGroup& Graphics::legend_group(uint32_t row) const {
+    return render_groups.groups()[render_groups.legend()[row]];
+}
+
+// The selection's bounding sphere's radius around its centre of mass, with the radii of the bodies
+// that have one: framed, a single body with a radius fills the view, and one without (0) keeps
+// the distance
+double Graphics::selection_radius() const {
+    const sf::Vector3<double> centre = selection().centre_of_mass;
+    double radius_m = 0.0;
+    for (const uint32_t index : selector.selected()) {
+        const auto body_radius = body_radii.find(index);
+        radius_m = std::max(radius_m,
+                std::sqrt((body_positions_cache[index] - centre).lengthSquared())
+                        + (body_radius != body_radii.end() ? body_radius->second : 0.0));
+    }
+    return radius_m;
+}
+
+// The finder's bodies are those that clicks and boxes take, from the positions' copy: not before
+// the first frame has made one
 void Graphics::open_finder() {
     if (frame == 0) {
         return;
@@ -1489,229 +1639,6 @@ bool Graphics::is_finding() const {
     return finder.is_open();
 }
 
-void Graphics::body_size_increase() {
-    auto new_body_diameter_pixels = body_diameter_pixels + 1;
-    if (new_body_diameter_pixels > Constants::Graphics::BODY_DIAMETER_PIXELS_RANGE.second) {
-        new_body_diameter_pixels = Constants::Graphics::BODY_DIAMETER_PIXELS_RANGE.second;
-    }
-    else {
-        action_log.log(fmt::format("Body size: {} pixels", new_body_diameter_pixels));
-        restart_paused_trails();
-    }
-    body_diameter_pixels = new_body_diameter_pixels;
-    config_panel.data().body_diameter_px = body_diameter_pixels;
-}
-
-void Graphics::body_size_decrease() {
-    // If decreasing further, unsigned wrap-around will be an issue
-    auto new_body_diameter_pixels = body_diameter_pixels - 1;
-    if (new_body_diameter_pixels < Constants::Graphics::BODY_DIAMETER_PIXELS_RANGE.first) {
-        new_body_diameter_pixels = Constants::Graphics::BODY_DIAMETER_PIXELS_RANGE.first;
-    }
-    else {
-        action_log.log(fmt::format("Body size: {} pixels", new_body_diameter_pixels));
-        restart_paused_trails();
-    }
-    body_diameter_pixels = new_body_diameter_pixels;
-    config_panel.data().body_diameter_px = body_diameter_pixels;
-}
-
-void Graphics::trails_length_increase() {
-    trails_fade += Constants::Graphics::TRAILS_FADE_CHANGE_STEP;
-    action_log.log(fmt::format("Trails length: {}", 
-            Log::Time::from<Log::Time::Unit::S>(trails_fade.count())));
-}
-
-void Graphics::trails_length_decrease() {
-    trails_fade -= Constants::Graphics::TRAILS_FADE_CHANGE_STEP;
-    if (trails_fade.count() < 0) {
-        trails_fade = std::chrono::duration<double>::zero();
-    }
-    else {
-        action_log.log(fmt::format("Trails length: {}", 
-                Log::Time::from<Log::Time::Unit::S>(trails_fade.count())));
-    }
-}
-
-void Graphics::toggle_grid() {
-    show_grid = !show_grid;
-    config_panel.data().grid = show_grid;
-    action_log.log(fmt::format("Grid: {}", show_grid ? "Enabled" : "Disabled"));
-}
-
-void Graphics::toggle_selection_show() {
-    selection_show = !selection_show;
-    selector.set_show(selection_show);
-    restart_paused_trails();
-    config_panel.data().selection_show = selection_show;
-    action_log.log(fmt::format("Selection overlay: {}", selection_show ? "Enabled" : "Disabled"));
-}
-
-void Graphics::toggle_selection_show_center_of_mass() {
-    selection_show_center_of_mass = !selection_show_center_of_mass;
-    config_panel.data().selection_show_center_of_mass = selection_show_center_of_mass;
-    action_log.log(fmt::format("CoM marker: {}", selection_show_center_of_mass ? "Enabled" : "Disabled"));
-}
-
-void Graphics::toggle_follow() {
-    apply(rig.toggle_follow(selection()));
-}
-
-void Graphics::toggle_track() {
-    apply(rig.toggle_track(selection()));
-}
-
-void Graphics::toggle_trails_frame() {
-    apply(rig.toggle_trails_frame());
-}
-
-void Graphics::toggle_selection_orbit() {
-    selection_show_orbit = !selection_show_orbit;
-    config_panel.data().selection_show_orbit = selection_show_orbit;
-    action_log.log(fmt::format("Selection orbit: {}",
-            selection_show_orbit ? "Enabled" : "Disabled"));
-}
-
-void Graphics::toggle_named_orbits() {
-    show_named_orbits = !show_named_orbits;
-    config_panel.data().show_named_orbits = show_named_orbits;
-    action_log.log(fmt::format("Named orbits: {}", show_named_orbits ? "Enabled" : "Disabled"));
-}
-
-void Graphics::toggle_labels() {
-    show_labels = !show_labels;
-    config_panel.data().show_labels = show_labels;
-    action_log.log(fmt::format("Labels: {}", show_labels ? "Enabled" : "Disabled"));
-}
-
-void Graphics::toggle_mass_scaled_markers() {
-    scale_named_by_mass = !scale_named_by_mass;
-    config_panel.data().scale_named_by_mass = scale_named_by_mass;
-    action_log.log(fmt::format("Mass-scaled markers: {}",
-            scale_named_by_mass ? "Enabled" : "Disabled"));
-}
-
-void Graphics::cycle_color_mode() {
-    using ColorMode = Config::Graphics::ColorMode;
-    constexpr int modes = static_cast<int>(ColorMode::DENSITY) + 1;
-    color_mode = static_cast<ColorMode>((static_cast<int>(color_mode) + 1) % modes);
-    velocity_scale_known = false;  // Speed and Doppler measure it differently
-    update_marker_colors();
-    update_legend_panel();
-    restart_paused_trails();
-    action_log.log(fmt::format("Colours: {}", Config::Graphics::color_mode_to_string(color_mode)));
-}
-
-// Locks the white point the auto exposure has reached, read back from the GPU once, in absolute
-// terms: zooming then changes only what the camera gets nearer to or farther from
-void Graphics::toggle_exposure_lock() {
-    if (locked_white) {
-        locked_white = std::nullopt;
-        action_log.log("Exposure: auto");
-    }
-    else {
-        locked_white = static_cast<float>(renderer.read_white_point() * exposure_gain());
-        target.resetGLStates();
-        action_log.log(fmt::format("Exposure: locked at {}/px", three_digits(*locked_white)));
-    }
-    update_legend_panel();
-}
-
-void Graphics::exposure_increase() {
-    set_exposure(exposure_ev + Constants::Graphics::EXPOSURE_EV_STEP);
-    action_log.log(fmt::format("Exposure: {:+.1f} EV", exposure_ev));
-}
-
-void Graphics::exposure_decrease() {
-    set_exposure(exposure_ev - Constants::Graphics::EXPOSURE_EV_STEP);
-    action_log.log(fmt::format("Exposure: {:+.1f} EV", exposure_ev));
-}
-
-void Graphics::set_exposure(double ev) {
-    using Constants::Graphics::EXPOSURE_EV_RANGE;
-    exposure_ev = std::clamp(ev, EXPOSURE_EV_RANGE.first, EXPOSURE_EV_RANGE.second);
-    update_legend_panel();
-}
-
-void Graphics::toggle_bloom() {
-    bloom = !bloom;
-    update_legend_panel();
-    action_log.log(fmt::format("Bloom: {}", bloom ? "Enabled" : "Disabled"));
-}
-
-void Graphics::stretch_increase() {
-    stretch_steps = std::min(stretch_steps + 1, Constants::Graphics::STRETCH_STEPS_RANGE.second);
-    update_legend_panel();
-    action_log.log(fmt::format("Stretch: {}", stretch_text(stretch_steps)));
-}
-
-void Graphics::stretch_decrease() {
-    stretch_steps = std::max(stretch_steps - 1, Constants::Graphics::STRETCH_STEPS_RANGE.first);
-    update_legend_panel();
-    action_log.log(fmt::format("Stretch: {}", stretch_text(stretch_steps)));
-}
-
-// Sunlit or Camera. Back to Camera, every particle glows again (the sized bodies' codes are
-// written every frame).
-void Graphics::toggle_lighting() {
-    sunlit = !sunlit;
-    if (!sunlit) {
-        for (uint32_t i = 0; i < bodies.n; i++) {
-            BodyVertex::set_size(body_vertex_array[i], Cue::SIZE_NEUTRAL);
-        }
-    }
-    update_groups();  // their albedos act while lit
-    update_legend_panel();
-    action_log.log(fmt::format("Light: {}{}", sunlit ? "Sunlit" : "Camera",
-            star_ranks.empty() ? " (no star in this scenario)" : ""));
-}
-
-void Graphics::toggle_group(uint32_t row) {
-    if (render_groups.toggle(row)) {
-        update_groups();
-        const RenderGroup& group = render_groups.groups()[render_groups.legend()[row]];
-        action_log.log(fmt::format("Group {}: {}", group.name, group.visible ? "shown" : "hidden"));
-    }
-}
-
-void Graphics::solo_group(uint32_t row) {
-    if (render_groups.solo(row)) {
-        update_groups();
-        action_log.log(fmt::format("Showing only {}",
-                render_groups.groups()[render_groups.legend()[row]].name));
-    }
-}
-
-void Graphics::show_all_groups() {
-    if (render_groups.show_all()) {
-        update_groups();
-        action_log.log("Showing all groups");
-    }
-}
-
-void Graphics::center_on_selection_center_of_mass() {
-    apply(rig.centre_selection(selection()));
-}
-
-// The selection's bounding sphere around its centre of mass, with the radii of the bodies that
-// have one: a single body with a radius fills the view, one without keeps the distance
-void Graphics::frame_selection() {
-    const sf::Vector3<double> centre = selection().centre_of_mass;
-    double radius_m = 0.0;
-    for (const uint32_t index : selector.selected()) {
-        const auto body_radius = body_radii.find(index);
-        radius_m = std::max(radius_m,
-                std::sqrt((body_positions_cache[index] - centre).lengthSquared())
-                        + (body_radius != body_radii.end() ? body_radius->second : 0.0));
-    }
-    apply(rig.frame_selection(selection(), radius_m));
-}
-
-void Graphics::toggle_flight() {
-    apply(rig.toggle_flight());
-    commands_panel.set_flight(rig.is_flying());
-}
-
 bool Graphics::is_flying() const {
     return rig.is_flying();
 }
@@ -1722,30 +1649,6 @@ void Graphics::set_flight_key(Flight::Key key, bool held) {
 
 void Graphics::release_flight_keys() {
     apply(rig.release_flight_keys());
-}
-
-void Graphics::toggle_config_panel() {
-    config_panel.set_visible(!config_panel.is_visible());
-}
-
-void Graphics::toggle_stats_panel() {
-    stats_panel.set_visible(!stats_panel.is_visible());
-}
-
-void Graphics::toggle_commands_panel() {
-    commands_panel.set_visible(!commands_panel.is_visible());
-}
-
-void Graphics::toggle_action_log_panel() {
-    action_log_panel.set_visible(!action_log_panel.is_visible());
-}
-
-void Graphics::toggle_inspector_panel() {
-    inspector_panel.set_visible(!inspector_panel.is_visible());
-}
-
-void Graphics::toggle_legend_panel() {
-    legend_panel.set_visible(!legend_panel.is_visible());
 }
 
 void Graphics::set_cursor_in_window(bool in_window) {
@@ -1810,7 +1713,7 @@ void Graphics::draw_frame() {
     cached_selection_stats = selector.has_selection() ? std::optional(selector.compute_stats())
                                                       : std::nullopt;
     apply(rig.advance({.cursor = input.cursor, .time_s = frame_time_s,
-                              .trails_fade_s = trails_fade.count()},
+                              .trails_fade_s = options.trails_fade.count()},
             selection()));
     update_discs();
     frame_times.project.resume();
@@ -1857,22 +1760,10 @@ ViewState Graphics::state() {
             .followed = rig.followed() ? ids(rig.followed()->bodies) : std::vector<std::string>(),
             .tracked = rig.tracked() ? ids(rig.tracked()->bodies) : std::vector<std::string>(),
             .hovered = hovered_body ? bodies.id(*hovered_body) : "", .finding = is_finding(),
-            .white_point = locked_white ? *locked_white
+            .white_point = options.locked_white ? *options.locked_white
                                         : renderer.read_white_point() * exposure_gain(),
-            .exposure_locked = locked_white.has_value(), .exposure_ev = exposure_ev,
-            .stretch_steps = stretch_steps, .body_diameter_px = body_diameter_pixels,
-            .trails_fade_s = trails_fade.count(), .trails_frame = rig.trails_frame(),
-            .color_mode = color_mode, .grid = show_grid, .labels = show_labels,
-            .named_orbits = show_named_orbits, .mass_sizes = scale_named_by_mass,
-            .selection_highlight = selection_show,
-            .selection_center_of_mass = selection_show_center_of_mass,
-            .selection_orbit = selection_show_orbit, .bloom = bloom, .sunlit = sunlit,
-            .commands_panel = commands_panel.is_visible(),
-            .config_panel = config_panel.is_visible(), .stats_panel = stats_panel.is_visible(),
-            .messages_panel = action_log_panel.is_visible(),
-            .inspector_panel = inspector_panel.is_visible(),
-            .legend_panel = legend_panel.is_visible(), .hidden_groups = {}, .messages = {},
-            .discs = discs.size(),
+            .trails_frame = rig.trails_frame(), .options = options, .hidden_groups = {},
+            .messages = {}, .discs = discs.size(),
             .world_trail_lines = world_trails.segments().getVertexCount() / 2, .sized_bodies = {}};
     target.resetGLStates();  // reading back is raw GL
     for (const uint32_t g : render_groups.legend()) {

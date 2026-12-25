@@ -20,8 +20,8 @@ float message_alpha(const ActionLog::Entry& entry) {
 
 ActionLogPanel::ActionLogPanel(float width) : DataPanel("", "F4", width) {}
 
-bool ActionLogPanel::is_shown() const {
-    return is_visible() && !displayed_data.empty();
+bool ActionLogPanel::has_contents() const {
+    return !displayed_data.empty();
 }
 
 // The panel fades out with its last message

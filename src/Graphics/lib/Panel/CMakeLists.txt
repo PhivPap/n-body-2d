@@ -15,6 +15,7 @@ target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/incl
 # Link libraries & Set include paths
 target_link_libraries(${PROJECT_NAME} PUBLIC lib-ui)
 target_link_libraries(${PROJECT_NAME} PUBLIC lib-graphics-action-log)
+target_link_libraries(${PROJECT_NAME} PUBLIC lib-graphics-options)
 target_link_libraries(${PROJECT_NAME} PUBLIC sfml-system sfml-graphics)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-logger)
 target_link_libraries(${PROJECT_NAME} PRIVATE lib-constants)

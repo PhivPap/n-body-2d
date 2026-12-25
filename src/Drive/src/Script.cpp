@@ -98,25 +98,24 @@ json state_json(const ViewState& s) {
                                                          : "inside"},
                 {"radius_px", body.radius_px}});
     }
-    return {{"frame", s.frame}, {"window_px", {s.window_px.x, s.window_px.y}},
+    const Options& options = s.options;
+    json state = {{"frame", s.frame}, {"window_px", {s.window_px.x, s.window_px.y}},
             {"view", view_json(s.view)}, {"flying", s.flying}, {"going", s.going},
             {"trail_resets", s.trail_resets}, {"paused", s.paused},
             {"selected", ids_json(s.selected)}, {"followed", ids_json(s.followed)},
             {"tracked", ids_json(s.tracked)}, {"hovered", s.hovered}, {"finding", s.finding},
-            {"white_point", s.white_point}, {"exposure_locked", s.exposure_locked},
-            {"exposure_ev", s.exposure_ev}, {"stretch_steps", s.stretch_steps},
-            {"body_diameter_px", s.body_diameter_px}, {"trails_fade_s", s.trails_fade_s},
+            {"white_point", s.white_point}, {"exposure_locked", options.locked_white.has_value()},
+            {"exposure_ev", options.exposure_ev}, {"stretch_steps", options.stretch_steps},
+            {"body_diameter_px", options.body_diameter_px},
+            {"trails_fade_s", options.trails_fade.count()},
             {"trails_frame", Config::Graphics::trails_frame_to_string(s.trails_frame)},
-            {"color_mode", Config::Graphics::color_mode_to_string(s.color_mode)},
-            {"grid", s.grid}, {"labels", s.labels}, {"named_orbits", s.named_orbits},
-            {"mass_sizes", s.mass_sizes}, {"selection_highlight", s.selection_highlight},
-            {"selection_center_of_mass", s.selection_center_of_mass},
-            {"selection_orbit", s.selection_orbit}, {"bloom", s.bloom}, {"sunlit", s.sunlit},
-            {"commands_panel", s.commands_panel}, {"config_panel", s.config_panel},
-            {"stats_panel", s.stats_panel}, {"messages_panel", s.messages_panel},
-            {"inspector_panel", s.inspector_panel}, {"legend_panel", s.legend_panel},
-            {"hidden_groups", s.hidden_groups}, {"messages", s.messages}, {"discs", s.discs},
-            {"world_trail_lines", s.world_trail_lines}, {"bodies", bodies}};
+            {"color_mode", Config::Graphics::color_mode_to_string(options.color_mode)}};
+    for (const Toggle& toggle : TOGGLES) {
+        state[toggle.name] = options.*toggle.on;
+    }
+    state.update({{"hidden_groups", s.hidden_groups}, {"messages", s.messages},
+            {"discs", s.discs}, {"world_trail_lines", s.world_trail_lines}, {"bodies", bodies}});
+    return state;
 }
 
 // The program that a recording's frames go to. While there is one, SIGPIPE is ignored: writing to a

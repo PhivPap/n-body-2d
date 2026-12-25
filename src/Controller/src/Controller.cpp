@@ -91,8 +91,7 @@ void Controller::handle_event(const sf::Event& event, bool shift) {
         }
     }
     else if (const auto* key_pressed = event.getIf<sf::Event::KeyPressed>()) {
-        using Action = Keys::Action;
-        const Keys::Press press = Keys::press(key_pressed->scancode, key_pressed->control);
+        const Press press = Keys::press(key_pressed->scancode, key_pressed->control);
         if ((hub.is_open() || graphics.is_finding()) && press.action != Action::HUB) {
             return;  // typed into the hub or the finder
         }
@@ -105,8 +104,7 @@ void Controller::handle_event(const sf::Event& event, bool shift) {
     }
 }
 
-void Controller::perform(Keys::Press press) {
-    using Action = Keys::Action;
+void Controller::perform(const Press& press) {
     switch (press.action) {
     case Action::HUB:
         if (graphics.is_finding()) {
@@ -115,12 +113,6 @@ void Controller::perform(Keys::Press press) {
         else {
             hub.is_open() ? hub.close() : hub.open(session.config_path);
         }
-        break;
-    case Action::FLIGHT:
-        graphics.toggle_flight();
-        break;
-    case Action::FIND:
-        graphics.open_finder();
         break;
     case Action::PAUSE:
         if (sim.get_state() == Simulation::State::PAUSED) {
@@ -132,123 +124,11 @@ void Controller::perform(Keys::Press press) {
             graphics.notify_paused();
         }
         break;
-    case Action::GRID:
-        graphics.toggle_grid();
+    case Action::TIMESTEP:
+        step_timestep(press.value);
         break;
-    case Action::SELECTION_HIGHLIGHT:
-        graphics.toggle_selection_show();
-        break;
-    case Action::SELECTION_CENTER_OF_MASS:
-        graphics.toggle_selection_show_center_of_mass();
-        break;
-    case Action::FOLLOW:
-        graphics.toggle_follow();
-        break;
-    case Action::TRACK:
-        graphics.toggle_track();
-        break;
-    case Action::TRAILS_FRAME:
-        graphics.toggle_trails_frame();
-        break;
-    case Action::CENTER:
-        graphics.center_on_selection_center_of_mass();
-        break;
-    case Action::FRAME:
-        graphics.frame_selection();
-        break;
-    case Action::PROJECTION:
-        graphics.toggle_projection();
-        break;
-    case Action::TOP_VIEW:
-        graphics.top_view();
-        break;
-    case Action::RESET_VIEW:
-        graphics.reset_view();
-        break;
-    case Action::SELECTION_ORBIT:
-        graphics.toggle_selection_orbit();
-        break;
-    case Action::NAMED_ORBITS:
-        graphics.toggle_named_orbits();
-        break;
-    case Action::LABELS:
-        graphics.toggle_labels();
-        break;
-    case Action::MASS_SIZES:
-        graphics.toggle_mass_scaled_markers();
-        break;
-    case Action::COLOR_MODE:
-        graphics.cycle_color_mode();
-        break;
-    case Action::EXPOSURE_LOCK:
-        graphics.toggle_exposure_lock();
-        break;
-    case Action::EXPOSURE_DOWN:
-        graphics.exposure_decrease();
-        break;
-    case Action::EXPOSURE_UP:
-        graphics.exposure_increase();
-        break;
-    case Action::BLOOM:
-        graphics.toggle_bloom();
-        break;
-    case Action::LIGHT:
-        graphics.toggle_lighting();
-        break;
-    case Action::TOGGLE_GROUP:
-        graphics.toggle_group(press.row);
-        break;
-    case Action::SOLO_GROUP:
-        graphics.solo_group(press.row);
-        break;
-    case Action::ALL_GROUPS:
-        graphics.show_all_groups();
-        break;
-    case Action::TIMESTEP_DOWN:
-        timestep_decrease();
-        break;
-    case Action::TIMESTEP_UP:
-        timestep_increase();
-        break;
-    case Action::TRAILS_SHORTER:
-        graphics.trails_length_decrease();
-        break;
-    case Action::TRAILS_LONGER:
-        graphics.trails_length_increase();
-        break;
-    case Action::BODY_SIZE_UP:
-        graphics.body_size_increase();
-        break;
-    case Action::BODY_SIZE_DOWN:
-        graphics.body_size_decrease();
-        break;
-    case Action::STRETCH_UP:
-        graphics.stretch_increase();
-        break;
-    case Action::STRETCH_DOWN:
-        graphics.stretch_decrease();
-        break;
-    case Action::COMMANDS_PANEL:
-        graphics.toggle_commands_panel();
-        break;
-    case Action::CONFIG_PANEL:
-        graphics.toggle_config_panel();
-        break;
-    case Action::STATS_PANEL:
-        graphics.toggle_stats_panel();
-        break;
-    case Action::ACTION_LOG_PANEL:
-        graphics.toggle_action_log_panel();
-        break;
-    case Action::INSPECTOR_PANEL:
-        graphics.toggle_inspector_panel();
-        break;
-    case Action::LEGEND_PANEL:
-        graphics.toggle_legend_panel();
-        break;
-    case Action::NONE:
-    case Action::COUNT:
-        break;
+    default:
+        graphics.perform(press);
     }
 }
 
@@ -260,23 +140,14 @@ void Controller::update_panels() {
             .timestep_s = sim.get_timestep()});
 }
 
-void Controller::timestep_increase() {
+// Up or down, by a press of its key, as far as it goes
+void Controller::step_timestep(int step) {
     const double timestep = sim.get_timestep();
-    const double new_timestep = Timestep::longer(timestep, timestep_max_s);
+    const double new_timestep = step > 0 ? Timestep::longer(timestep, timestep_max_s)
+                                         : Timestep::shorter(timestep);
     if (new_timestep == timestep) {  // the press that reached the limit still changed it
-        Log::warning("Reached maximum timestep, cannot accelerate further");
-    }
-    else {
-        sim.set_timestep(new_timestep);
-        graphics.notify_timestep_changed(timestep, new_timestep);
-    }
-}
-
-void Controller::timestep_decrease() {
-    const double timestep = sim.get_timestep();
-    const double new_timestep = Timestep::shorter(timestep);
-    if (new_timestep == timestep) {
-        Log::warning("Reached minimum timestep, cannot decelerate further");
+        Log::warning("Reached {} timestep, cannot {} further", step > 0 ? "maximum" : "minimum",
+                step > 0 ? "accelerate" : "decelerate");
     }
     else {
         sim.set_timestep(new_timestep);

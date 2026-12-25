@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "Options/Options.hpp"
 #include "Panel.hpp"
 
 
@@ -26,30 +27,25 @@ struct ConfigDisplayedData {
     double fov_deg;
     sf::Vector2<uint32_t> window_px;
     bool vsync;
-    bool grid;
     // Of the grid's lines at full weight where the camera looks at the plane; none with the eye
     // in it
     std::optional<double> grid_spacing_m;
     uint32_t max_fps;
     std::string follow;  // what the camera follows and what it tracks: "" for nothing
     std::string track;
-    bool selection_show;
-    bool selection_show_center_of_mass;
-    bool selection_show_orbit;
-    bool show_labels;
-    bool show_named_orbits;
-    uint32_t body_diameter_px;
-    bool scale_named_by_mass;
 
     bool timestep_limited() const {
         return timestep_max_s && timestep_s >= *timestep_max_s;
     }
 };
 
+// The run's settings, and of the view's `options` those that aren't in the legend
 class ConfigPanel : public DataPanel<ConfigDisplayedData> {
 public:
-    ConfigPanel(float width);
+    ConfigPanel(float width, const Options& options);
 
 private:
+    const Options& options;
+
     void draw_contents() override;
 };

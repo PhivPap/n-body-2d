@@ -27,8 +27,8 @@ public:
     // An event of the window, but its closing. `shift`: whether a Shift key is held, which a
     // press of the left button takes.
     void handle_event(const sf::Event& event, bool shift);
-    // Does what a key does (Keys::press())
-    void perform(Keys::Press press);
+    // Does what a key does (Keys::press()): the view does its own part of the actions
+    void perform(const Press& press);
     // Draws the frame, and returns the config to run next once one is picked in the hub
     std::optional<std::filesystem::path> draw_frame();
 
@@ -46,6 +46,5 @@ private:
     bool tab_held = false;  // so that its key repeats don't toggle flight again
 
     void update_panels();
-    void timestep_increase();
-    void timestep_decrease();
+    void step_timestep(int step);
 };

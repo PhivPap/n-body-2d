@@ -21,7 +21,6 @@
 
 using namespace Constants::Graphics;
 using Drive::App;
-using Keys::Action;
 using json = nlohmann::ordered_json;
 using Vec = sf::Vector3<double>;
 using Ids = std::vector<std::string>;
@@ -144,106 +143,106 @@ int difference(const sf::Image& a, const sf::Image& b) {
 }
 
 // Every key's action, each drawn (App::draw_frames() checks each frame for OpenGL errors): the
-// toggles there and back, what each of the others changes, and nothing else of the view
+// options and the other toggles there and back, what each of the others changes, and nothing else
+// of the view
 void test_actions(const fs::path& config, const std::string& selected) {
-    const std::map<Action, bool ViewState::*> toggles = {{Action::PAUSE, &ViewState::paused},
-            {Action::FLIGHT, &ViewState::flying}, {Action::FIND, &ViewState::finding},
-            {Action::GRID, &ViewState::grid},
-            {Action::SELECTION_HIGHLIGHT, &ViewState::selection_highlight},
-            {Action::SELECTION_CENTER_OF_MASS, &ViewState::selection_center_of_mass},
-            {Action::SELECTION_ORBIT, &ViewState::selection_orbit},
-            {Action::NAMED_ORBITS, &ViewState::named_orbits}, {Action::LABELS, &ViewState::labels},
-            {Action::MASS_SIZES, &ViewState::mass_sizes},
-            {Action::EXPOSURE_LOCK, &ViewState::exposure_locked},
-            {Action::BLOOM, &ViewState::bloom}, {Action::LIGHT, &ViewState::sunlit},
-            {Action::COMMANDS_PANEL, &ViewState::commands_panel},
-            {Action::CONFIG_PANEL, &ViewState::config_panel},
-            {Action::STATS_PANEL, &ViewState::stats_panel},
-            {Action::ACTION_LOG_PANEL, &ViewState::messages_panel},
-            {Action::INSPECTOR_PANEL, &ViewState::inspector_panel},
-            {Action::LEGEND_PANEL, &ViewState::legend_panel}};
     App app(config, {}, SIZE);
     app.set_steps_per_frame(20);
     app.draw_frames(3);
     app.graphics().select_body(app.body(selected));
     app.draw_frames();
-    const auto after = [&app](Action action, uint32_t row = 0) {
-        app.perform({action, row});
+    const auto after = [&app](const Press& press) {
+        app.perform(press);
         app.draw_frames(2);
         return app.state();
     };
-    std::set<Action> done;
-    for (const auto& [action, field] : toggles) {
-        const bool before = app.state().*field;
-        CHECK(after(action).*field == !before);
+    std::set<Action> done = {Action::TOGGLE};
+    for (const Toggle& toggle : TOGGLES) {
+        const Press press = Keys::toggle(toggle.on);
+        const bool before = app.state().options.*toggle.on;
+        for (const bool on : {!before, before}) {
+            const ViewState state = after(press);
+            CHECK(state.options.*toggle.on == on);
+            if (!toggle.label.empty()) {
+                CHECK(last_message(state)
+                        == fmt::format("{}: {}", toggle.label, on ? "Enabled" : "Disabled"));
+            }
+        }
+    }
+    using State = const ViewState&;
+    const std::map<Action, std::function<bool(State)>> toggles = {
+            {Action::PAUSE, [](State s) { return s.paused; }},
+            {Action::FLIGHT, [](State s) { return s.flying; }},
+            {Action::FIND, [](State s) { return s.finding; }},
+            {Action::EXPOSURE_LOCK, [](State s) { return s.options.locked_white.has_value(); }}};
+    for (const auto& [action, on] : toggles) {
+        const bool before = on(app.state());
+        CHECK(on(after({action})) == !before);
         // The finder keeps the keys: Esc closes it, a click beside it, or a pick
-        CHECK(after(action == Action::FIND ? Action::HUB : action).*field == before);
+        CHECK(on(after({action == Action::FIND ? Action::HUB : action})) == before);
         done.insert(action);
     }
-    const auto check = [&](Action action, auto changed) {
-        const ViewState before = app.state(), now = after(action);
+    const auto check = [&](const Press& press, auto changed) {
+        const ViewState before = app.state(), now = after(press);
         CHECK(changed(before, now));
         if (!changed(before, now)) {
-            fmt::println("  action {}", static_cast<int>(action));
+            fmt::println("  action {} {}", static_cast<int>(press.action), press.value);
         }
-        done.insert(action);
+        done.insert(press.action);
     };
-    using State = const ViewState&;
-    const auto ev = [](State s) { return s.exposure_ev; };
-    check(Action::EXPOSURE_UP, [&](State a, State b) { return ev(b) == ev(a) + EXPOSURE_EV_STEP; });
-    check(Action::EXPOSURE_DOWN,
-            [&](State a, State b) { return ev(b) == ev(a) - EXPOSURE_EV_STEP; });
-    check(Action::STRETCH_UP,
-            [](State a, State b) { return b.stretch_steps == a.stretch_steps + 1; });
-    check(Action::STRETCH_DOWN,
-            [](State a, State b) { return b.stretch_steps == a.stretch_steps - 1; });
-    check(Action::BODY_SIZE_UP,
-            [](State a, State b) { return b.body_diameter_px == a.body_diameter_px + 1; });
-    check(Action::BODY_SIZE_DOWN,
-            [](State a, State b) { return b.body_diameter_px == a.body_diameter_px - 1; });
-    check(Action::TRAILS_LONGER, [](State a, State b) {
-        return std::abs(b.trails_fade_s - a.trails_fade_s - 0.1) < 1e-9;
-    });
-    check(Action::TRAILS_SHORTER, [](State a, State b) {
-        return std::abs(b.trails_fade_s - a.trails_fade_s + 0.1) < 1e-9;
-    });
-    check(Action::TIMESTEP_DOWN, [](State, State b) { return last_message(b).starts_with("Dt"); });
-    check(Action::TIMESTEP_UP, [](State, State b) { return last_message(b).starts_with("Dt"); });
+    for (const int step : {1, -1}) {
+        check({Action::EXPOSURE, step}, [step](State a, State b) {
+            return b.options.exposure_ev == a.options.exposure_ev + step * EXPOSURE_EV_STEP;
+        });
+        check({Action::STRETCH, step}, [step](State a, State b) {
+            return b.options.stretch_steps == a.options.stretch_steps + step;
+        });
+        check({Action::BODY_SIZE, step}, [step](State a, State b) {
+            return b.options.body_diameter_px == a.options.body_diameter_px + step;
+        });
+        check({Action::TRAILS_LENGTH, step}, [step](State a, State b) {
+            const double longer_s = (b.options.trails_fade - a.options.trails_fade).count();
+            return std::abs(longer_s - step * 0.1) < 1e-9;
+        });
+        check({Action::TIMESTEP, -step},
+                [](State, State b) { return last_message(b).starts_with("Dt"); });
+    }
     for (int mode = 0; mode < 5; mode++) {  // and round to the first
-        check(Action::COLOR_MODE, [](State a, State b) {
-            return static_cast<int>(b.color_mode) == (static_cast<int>(a.color_mode) + 1) % 5;
+        check({Action::COLOR_MODE}, [](State a, State b) {
+            const auto number = [](State s) { return static_cast<int>(s.options.color_mode); };
+            return number(b) == (number(a) + 1) % 5;
         });
     }
-    check(Action::PROJECTION, [](State a, State b) {
+    check({Action::PROJECTION}, [](State a, State b) {
         return b.view.kind != a.view.kind && b.view.distance_m == a.view.distance_m;
     });
-    check(Action::PROJECTION, [](State a, State b) { return b.view.kind != a.view.kind; });
-    check(Action::TOP_VIEW, [](State a, State b) {
+    check({Action::PROJECTION}, [](State a, State b) { return b.view.kind != a.view.kind; });
+    check({Action::TOP_VIEW}, [](State a, State b) {
         return b.view.pitch_rad == radians(90.0) && b.view.yaw_rad == a.view.yaw_rad;
     });
-    check(Action::TRACK, [&](State, State b) { return b.tracked == Ids{selected}; });
-    check(Action::FOLLOW, [&](State, State b) { return b.followed == Ids{selected}; });
+    check({Action::TRACK}, [&](State, State b) { return b.tracked == Ids{selected}; });
+    check({Action::FOLLOW}, [&](State, State b) { return b.followed == Ids{selected}; });
     for (int frame = 0; frame < 2; frame++) {
-        check(Action::TRAILS_FRAME,
+        check({Action::TRAILS_FRAME},
                 [](State a, State b) { return b.trails_frame != a.trails_frame; });
     }
-    check(Action::RESET_VIEW, [](State, State b) {
+    check({Action::RESET_VIEW}, [](State, State b) {
         return b.followed.empty() && b.tracked.empty() && b.view.pitch_rad == radians(30.0);
     });
-    check(Action::CENTER, [&](State, State b) { return b.going && b.followed == Ids{selected}; });
-    check(Action::FRAME, [](State, State b) { return b.going; });
+    check({Action::CENTER}, [&](State, State b) { return b.going && b.followed == Ids{selected}; });
+    check({Action::FRAME}, [](State, State b) { return b.going; });
 
     // The legend's groups, if it has any: the figure-eight's particles
     const bool legend = config.stem() == "eight";
-    check(Action::TOGGLE_GROUP, [&](State, State b) { return b.hidden_groups.size() == legend; });
-    check(Action::ALL_GROUPS, [&](State, State b) { return b.hidden_groups.empty(); });
-    check(Action::SOLO_GROUP, [&](State, State b) { return b.hidden_groups.empty() != legend; });
+    check({Action::TOGGLE_GROUP}, [&](State, State b) { return b.hidden_groups.size() == legend; });
+    check({Action::ALL_GROUPS}, [&](State, State b) { return b.hidden_groups.empty(); });
+    check({Action::SOLO_GROUP}, [&](State, State b) { return b.hidden_groups.empty() != legend; });
     app.perform({Action::ALL_GROUPS});
 
     CHECK(!app.hub_is_open());
-    after(Action::HUB);
+    after({Action::HUB});
     CHECK(app.hub_is_open());
-    after(Action::HUB);
+    after({Action::HUB});
     CHECK(!app.hub_is_open());
     done.insert(Action::HUB);
     CHECK(done.size() == static_cast<size_t>(Action::COUNT) - 1);  // all but NONE
@@ -645,7 +644,7 @@ void test_windows(const Scenarios& scenarios) {
     app.draw_frames(58);  // its text cursor has blinked by now, in the frames' time
     CHECK(difference(finder, app.image()) > 50);
     type("jug");  // no toggles of J or G
-    CHECK(app.state().selection_center_of_mass && !app.state().grid);
+    CHECK(app.state().options.selection_center_of_mass && !app.state().options.grid);
     app.key("Esc");
     app.draw_frames(3);  // sooner, Dear ImGui brings the text back
     CHECK(!app.state().finding && !app.hub_is_open());
@@ -671,7 +670,7 @@ void test_windows(const Scenarios& scenarios) {
     app.drag(LEFT, {300, 500}, {400, 450}, 3);
     type("g");
     app.draw_frames(REST_FRAMES);
-    CHECK(app.state().view == view && !app.state().grid);
+    CHECK(app.state().view == view && !app.state().options.grid);
     app.key("Esc");
     app.draw_frames(2);
     CHECK(!app.hub_is_open());

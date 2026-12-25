@@ -6,6 +6,7 @@
 
 #include "Camera/Camera.hpp"
 #include "Config/Config.hpp"
+#include "Options/Options.hpp"
 #include "Render/Disc.hpp"
 #include "SFML/System/Vector2.hpp"
 
@@ -34,17 +35,8 @@ struct ViewState {
     std::string hovered;   // "" for none
     bool finding;          // the body finder is open
     double white_point;    // the light that shows white, bodies/px in absolute terms
-    bool exposure_locked;
-    double exposure_ev;
-    int stretch_steps;
-    uint8_t body_diameter_px;
-    double trails_fade_s;
     Config::Graphics::TrailsFrame trails_frame;
-    Config::Graphics::ColorMode color_mode;
-    bool grid, labels, named_orbits, mass_sizes;
-    bool selection_highlight, selection_center_of_mass, selection_orbit;
-    bool bloom, sunlit;
-    bool commands_panel, config_panel, stats_panel, messages_panel, inspector_panel, legend_panel;
+    Options options;
     std::vector<std::string> hidden_groups;  // of the legend
     std::vector<std::string> messages;       // the live ones, oldest first
     uint64_t discs, world_trail_lines;

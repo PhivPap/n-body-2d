@@ -10,7 +10,7 @@
 class ActionLogPanel : public DataPanel<std::vector<ActionLog::Entry>> {
 public:
     ActionLogPanel(float width);
-    bool is_shown() const override;
+    bool has_contents() const override;
 
 private:
     void draw_contents() override;

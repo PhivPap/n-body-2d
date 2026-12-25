@@ -12,16 +12,8 @@ Panel::Panel(std::string title, std::string key, float width)
         : title(std::move(title)), key(std::move(key)), window_id("##panel " + this->key),
           width(width) {}
 
-bool Panel::is_visible() const {
-    return visible;
-}
-
-void Panel::set_visible(bool visible) {
-    this->visible = visible;
-}
-
-bool Panel::is_shown() const {
-    return visible;
+bool Panel::has_contents() const {
+    return true;
 }
 
 sf::Vector2f Panel::get_size() const {

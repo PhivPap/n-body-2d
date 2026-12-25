@@ -371,7 +371,7 @@ void App::resize(sf::Vector2u size) {
     event(sf::Event::Resized{size});
 }
 
-void App::perform(Keys::Press press) {
+void App::perform(const Press& press) {
     controller->set_input(input);
     controller->perform(press);
 }

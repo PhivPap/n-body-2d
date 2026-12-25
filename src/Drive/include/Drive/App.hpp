@@ -83,7 +83,7 @@ public:
     void drag(sf::Mouse::Button button, sf::Vector2i from, sf::Vector2i to, uint32_t frames);
     void wheel(int steps, sf::Vector2i at);  // up, or down below 0: an event a step
     void resize(sf::Vector2u size);
-    void perform(Keys::Press press);         // what a key does, without the key
+    void perform(const Press& press);        // what a key does, without the key
 
     Graphics& graphics();
     const Bodies& bodies() const;

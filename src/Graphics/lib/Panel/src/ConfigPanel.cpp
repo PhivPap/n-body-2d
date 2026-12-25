@@ -6,7 +6,8 @@
 #include "fmt/format.h"
 
 
-ConfigPanel::ConfigPanel(float width) : DataPanel("Config", "F2", width) {}
+ConfigPanel::ConfigPanel(float width, const Options& options)
+        : DataPanel("Config", "F2", width), options(options) {}
 
 void ConfigPanel::draw_contents() {
     const ConfigDisplayedData& d = displayed_data;
@@ -57,17 +58,17 @@ void ConfigPanel::draw_contents() {
     Ui::row("Window", fmt::format("{} × {} px", d.window_px.x, d.window_px.y));
     // One row: the left column has room for no more at 1600x900
     Ui::row("Max FPS", fmt::format("{}{}", d.max_fps, d.vsync ? ", vsync" : ""));
-    Ui::flag_row("Grid", d.grid,
+    Ui::flag_row("Grid", options.grid,
             d.grid_spacing_m ? Log::Distance::from(*d.grid_spacing_m).to_string() : "");
     Ui::gap_row();
-    Ui::flag_row("Selection", d.selection_show);
-    Ui::flag_row("Centre of mass", d.selection_show_center_of_mass);
-    Ui::flag_row("Orbit", d.selection_show_orbit);
+    Ui::flag_row("Selection", options.selection_highlight);
+    Ui::flag_row("Centre of mass", options.selection_center_of_mass);
+    Ui::flag_row("Orbit", options.selection_orbit);
     Ui::gap_row();
-    Ui::flag_row("Labels", d.show_labels);
+    Ui::flag_row("Labels", options.labels);
     // One row, as for the frame rate
-    Ui::row("Body size", fmt::format("{} px{}", d.body_diameter_px,
-                                 d.scale_named_by_mass ? ", markers by mass" : ""));
-    Ui::flag_row("Named orbits", d.show_named_orbits);
+    Ui::row("Body size", fmt::format("{} px{}", options.body_diameter_px,
+                                 options.mass_sizes ? ", markers by mass" : ""));
+    Ui::flag_row("Named orbits", options.named_orbits);
     Ui::end_rows();
 }

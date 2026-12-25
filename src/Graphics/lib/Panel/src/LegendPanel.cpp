@@ -1,5 +1,7 @@
 #include "Panel/LegendPanel.hpp"
 
+#include <cmath>
+
 #include "Constants/Constants.hpp"
 #include "Ui/Format.hpp"
 #include "Ui/Ui.hpp"
@@ -29,9 +31,9 @@ std::string short_name(std::string_view name) {
     return std::string(name);
 }
 
-// A white point in bodies/px: "6.79", "401", "1016"
-std::string white_text(float white) {
-    return white < 999.5f ? fmt::format("{:.3g}", white) : fmt::format("{:.0f}", white);
+// A number with three significant digits, without an exponent from 1000 on: "4.5", "401", "1016"
+std::string three_digits(double x) {
+    return x < 999.5 ? fmt::format("{:.3g}", x) : fmt::format("{:.0f}", x);  // not "1e+03"
 }
 
 // Filled, or hollow while hidden
@@ -60,10 +62,26 @@ void gradient_bar(const std::vector<sf::Color>& gradient) {
 }  // namespace
 
 
-LegendPanel::LegendPanel(float width) : DataPanel("Colours", "V", width) {}
+std::string LegendFormat::white(double bodies_per_px) {
+    return three_digits(bodies_per_px);
+}
+
+std::string LegendFormat::stretch(int steps) {
+    const auto factor = static_cast<int>(
+            std::lround(std::pow(Constants::Graphics::STRETCH_FACTOR, std::abs(steps))));
+    return steps >= 0 ? fmt::format("x{}", factor) : fmt::format("x1/{}", factor);
+}
+
+std::string LegendFormat::speed(double m_s) {
+    const bool km = m_s >= 999.5;
+    return three_digits(km ? m_s / 1000.0 : m_s) + (km ? " km/s" : " m/s");
+}
+
+LegendPanel::LegendPanel(float width, const Options& options)
+        : DataPanel("Colours", "V", width), options(options) {}
 
 std::string_view LegendPanel::subtitle() const {
-    return displayed_data.mode;
+    return Config::Graphics::color_mode_to_string(options.color_mode);
 }
 
 void LegendPanel::draw_contents() {
@@ -104,15 +122,19 @@ void LegendPanel::draw_contents() {
         Ui::text(d.scale, Ui::fonts().mono, TEXT);
     }
     if (Ui::begin_rows("##settings")) {
-        Ui::row("Exposure", d.locked_white ? fmt::format("Locked at {}/px {:+.1f} EV",
-                                                     white_text(*d.locked_white), d.exposure_ev)
-                                           : fmt::format("Auto {:+.1f} EV", d.exposure_ev));
+        const double ev = options.exposure_ev;
+        Ui::row("Exposure", options.locked_white
+                                    ? fmt::format("Locked at {}/px {:+.1f} EV",
+                                              LegendFormat::white(*options.locked_white), ev)
+                                    : fmt::format("Auto {:+.1f} EV", ev));
         Ui::hint_right("X [ ]");
         // One row: one more and galaxy-collision's legend, with a gradient, doesn't fit under the
         // stats at 1600x900
-        Ui::row("Stretch / light", fmt::format("{} / {}", d.stretch, d.light));
+        Ui::row("Stretch / light",
+                fmt::format("{} / {}", LegendFormat::stretch(options.stretch_steps),
+                        options.sunlit ? "Sunlit" : "Camera"));
         Ui::hint_right("Ctrl Up/Down · I");
-        Ui::flag_row("Bloom", d.bloom);
+        Ui::flag_row("Bloom", options.bloom);
         Ui::hint_right("B");
         Ui::end_rows();
     }

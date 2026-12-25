@@ -14,9 +14,11 @@
 #include "Finder/BodyFinder.hpp"
 #include "Config/Config.hpp"
 #include "Constants/Constants.hpp"
+#include "Graphics/Action.hpp"
 #include "Graphics/FrameInput.hpp"
 #include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
+#include "Options/Options.hpp"
 #include "Orbit/Orbit.hpp"
 #include "Panel/ActionLogPanel.hpp"
 #include "Panel/CommandsPanel.hpp"
@@ -70,15 +72,17 @@ public:
     // The cursor and the time that what follows takes, and the next frame is drawn at
     void set_input(const FrameInput& input);
     void resize_view(sf::Vector2f new_size);  // after the target's
+    // Does what a key does to the view: all but the app's actions
+    void perform(const Press& press);
     // What moves the camera, as CameraRig has it: the wheel (`position`: the event's), a drag of
-    // the view by the cursor until it is released, and the keys
+    // the view by the cursor until it is released, the flight keys, and a script
     void zoom_view(double delta, sf::Vector2i position);
     void grab_view(CameraRig::ViewDrag kind);
     void release_view();
     std::optional<CameraRig::ViewDrag> grabbed_view() const;
-    void toggle_projection();
-    void reset_view();
-    void top_view();
+    void set_flight_key(Flight::Key key, bool held);
+    void release_flight_keys();
+    bool is_flying() const;
     void set_view(const Camera::View& view);
     // A right press released within CLICK_MAX_DRAG_PX is a click, which selects the body drawn
     // under the press (or clears the selection on empty space); dragged further, it selects a box.
@@ -86,52 +90,11 @@ public:
     void grab_select(sf::Vector2i position);
     void release_select(sf::Vector2i position);
     void select_body(uint32_t index);  // as a click on it does
-    // The body finder (Enter) over the named bodies that are shown, heaviest first, each with what
-    // it orbits: the one picked is selected, as a click selects it. Without such bodies it says so
-    // and doesn't open. While it is open the caller keeps the app's keys from it.
-    void open_finder();
+    void set_cursor_in_window(bool in_window);
+    // The body finder, which Enter opens: while it is open the caller keeps the app's keys from it
     void close_finder();
     bool is_finding() const;
-    void body_size_increase();
-    void body_size_decrease();
-    void trails_length_increase();
-    void trails_length_decrease();
-    void toggle_grid();
-    void toggle_selection_show();
-    void toggle_selection_show_center_of_mass();
-    void toggle_follow();
-    void toggle_track();
-    void toggle_trails_frame();
-    void toggle_selection_orbit();
-    void toggle_named_orbits();
-    void toggle_labels();
-    void toggle_mass_scaled_markers();
-    void cycle_color_mode();
-    void toggle_exposure_lock();
-    void exposure_increase();
-    void exposure_decrease();
     void set_exposure(double ev);  // within EXPOSURE_EV_RANGE
-    void toggle_bloom();
-    void stretch_increase();
-    void stretch_decrease();
-    void toggle_lighting();  // Sunlit, or Camera: every body glowing
-    // Legend rows, 0 for key 1; others do nothing
-    void toggle_group(uint32_t row);
-    void solo_group(uint32_t row);
-    void show_all_groups();
-    void center_on_selection_center_of_mass();
-    void frame_selection();
-    void toggle_flight();
-    bool is_flying() const;
-    void set_flight_key(Flight::Key key, bool held);
-    void release_flight_keys();
-    void toggle_config_panel();
-    void toggle_stats_panel();
-    void toggle_commands_panel();
-    void toggle_action_log_panel();
-    void toggle_inspector_panel();
-    void toggle_legend_panel();
-    void set_cursor_in_window(bool in_window);
     void notify_paused();
     void notify_resumed();
     void notify_timestep_changed(double old_dt, double new_dt);
@@ -151,20 +114,7 @@ private:
     const Config::Graphics& graphics_cfg;
     const Bodies& bodies;
     FrameInput input;
-    // Display options, changed at runtime
-    bool show_grid = graphics_cfg.show_grid;
-    bool selection_show = graphics_cfg.selection_show;
-    bool selection_show_center_of_mass = graphics_cfg.selection_show_center_of_mass;
-    bool selection_show_orbit = graphics_cfg.selection_show_orbit;
-    bool show_labels = graphics_cfg.named_bodies_show_labels;
-    bool show_named_orbits = false;  // not in the config
-    bool scale_named_by_mass = graphics_cfg.named_bodies_scale_by_mass;
-    std::chrono::duration<double> trails_fade = graphics_cfg.trails_fade;
-    Config::Graphics::ColorMode color_mode = graphics_cfg.color_mode;
-    double exposure_ev = graphics_cfg.exposure_ev;
-    std::optional<float> locked_white{};  // bodies/px in absolute terms, while locked
-    bool bloom = graphics_cfg.bloom;
-    int stretch_steps = 0;  // faint light lifted STRETCH_FACTOR times a step, not in the config
+    Options options{graphics_cfg};
     // The bodies with a radius in the Bodies section, by index, whose light their size scales, and
     // how each shows this frame
     std::vector<Cue::SizedBody> sized_bodies;
@@ -179,7 +129,6 @@ private:
     bool has_reflectors = false;     // a body that isn't a star or dark
     std::vector<Lighting::Star> lights;
     std::vector<uint8_t> reflected_codes;
-    bool sunlit = true;  // not in the config
     // Shadows (Shadow.hpp), in a universe with a star: what may cast them, kept up a few bodies a
     // frame, and this frame's
     std::optional<Shadow::Scene> shadow_scene;
@@ -253,12 +202,12 @@ private:
     sf::Text apsis_label;
     sf::Shader marker_shader{};
     PanelManager panel_manager{};
-    ConfigPanel config_panel{Constants::Graphics::CONFIG_PANEL_WIDTH};
+    ConfigPanel config_panel{Constants::Graphics::CONFIG_PANEL_WIDTH, options};
     StatsPanel stats_panel{Constants::Graphics::STATS_PANEL_WIDTH};
     CommandsPanel commands_panel{Constants::Graphics::COMMANDS_PANEL_WIDTH};
     InspectorPanel inspector_panel{Constants::Graphics::INSPECTOR_PANEL_WIDTH};
     ActionLogPanel action_log_panel{Constants::Graphics::COMMANDS_PANEL_WIDTH};
-    LegendPanel legend_panel{Constants::Graphics::LEGEND_PANEL_WIDTH};
+    LegendPanel legend_panel{Constants::Graphics::LEGEND_PANEL_WIDTH, options};
     Finder::BodyFinder finder{};
     std::vector<uint32_t> finder_bodies;  // the finder's items' bodies
     BufferedMeanCalculator<float, 60> fps_calculator{};
@@ -266,11 +215,22 @@ private:
     Times frame_times;
     uint64_t trail_resets = 0;
     RateLimiter stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
-    uint8_t body_diameter_pixels = Constants::Graphics::INIT_BODY_PIXEL_DIAMETER;
 
     // Lets the trails on screen and the config panel go along with what moved the camera
     void apply(const CameraRig::Change& change);
     CameraRig::Selection selection() const;
+    // Switches an option, says so, and does what has to happen with it
+    void toggle(bool Options::* option);
+    void step_body_size(int step);
+    void step_trails_length(int step);
+    void cycle_color_mode();
+    // Locks the white point the auto exposure has reached, or lets it go on
+    void toggle_exposure_lock();
+    // The named bodies that are shown, heaviest first, each with what it orbits: the one picked is
+    // selected, as a click selects it. Without such bodies it says so and doesn't open.
+    void open_finder();
+    const RenderGroup& legend_group(uint32_t row) const;
+    double selection_radius() const;
     void update_select_drag();
     bool is_box_selecting() const;
     void cancel_select();

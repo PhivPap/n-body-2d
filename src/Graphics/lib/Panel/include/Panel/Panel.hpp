@@ -14,10 +14,7 @@ public:
     // No title row for an empty title. `key` must be unique among the panels.
     Panel(std::string title, std::string key, float width);
     virtual ~Panel() = default;
-    bool is_visible() const;
-    void set_visible(bool visible);
-    // Visible, and with something to show
-    virtual bool is_shown() const;
+    virtual bool has_contents() const;  // something to show
     sf::Vector2f get_size() const;  // when it was last drawn, 0x0 before
     // Draws it this frame, its top-left corner at `position`
     void draw(sf::Vector2f position);
@@ -34,7 +31,6 @@ private:
     std::string key;
     std::string window_id;  // Dear ImGui's
     float width;
-    bool visible = true;
     sf::Vector2f size{};
 };
 
