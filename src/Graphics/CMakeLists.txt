@@ -18,6 +18,7 @@ add_subdirectory(${LOCAL_LIB_DIR}/Finder)
 # Add library
 add_library(${PROJECT_NAME}
     ${CMAKE_CURRENT_LIST_DIR}/src/Graphics.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/Orbits.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Picker.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Scene.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Sunlight.cpp)

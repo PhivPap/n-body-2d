@@ -15,12 +15,12 @@
 #include "Constants/Constants.hpp"
 #include "Graphics/Action.hpp"
 #include "Graphics/FrameInput.hpp"
+#include "Graphics/Orbits.hpp"
 #include "Graphics/Picker.hpp"
 #include "Graphics/Scene.hpp"
 #include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
 #include "Options/Options.hpp"
-#include "Orbit/Orbit.hpp"
 #include "Panel/ActionLogPanel.hpp"
 #include "Panel/CommandsPanel.hpp"
 #include "Panel/ConfigPanel.hpp"
@@ -143,22 +143,13 @@ private:
     // The bodies with world trails, see update_tracked_bodies(), and those that had them before
     // its last call, whose trails may take a last sample at the next frame
     std::vector<uint32_t> tracked_bodies, previously_tracked;
-    std::vector<int32_t> primaries;  // per named body, see Orbit::find_primaries
-    std::vector<Orbit::Vec> named_poles;  // per named body, its pole or zero, see Orbit::body_orbit
-    RateLimiter primaries_update_rate_limiter{Constants::Graphics::PRIMARIES_UPDATE_TIMER};
-    std::optional<Orbit::BodyOrbit> selection_orbit{};
+    Orbits orbits;
     uint64_t frame = 0;
     bool paused = false;
     std::optional<Selector::SelectionStats> cached_selection_stats{};
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
     sf::Vector2f tooltip_size{};  // when it was last drawn
-    // Orbits' segments and dashes (the selection's, every named body's), reused every frame
-    std::vector<Orbit::Segment> orbit_segments;
-    sf::VertexArray orbit_lines{sf::PrimitiveType::Lines};
-    sf::VertexArray named_orbit_lines{sf::PrimitiveType::Lines};
-    sf::CircleShape apsis_marker{Constants::Graphics::APSIS_MARKER_RADIUS_PX};
-    sf::Text apsis_label;
     sf::Shader marker_shader{};
     PanelManager panel_manager{};
     ConfigPanel config_panel{Constants::Graphics::CONFIG_PANEL_WIDTH, options};
@@ -192,8 +183,6 @@ private:
     // What follows a change of the selection: its stats, orbit, inspector, world trails
     void selection_changed();
     void update_tracked_bodies();
-    void update_primaries();
-    std::optional<Orbit::BodyOrbit> body_orbit(uint32_t index);
     double exposure_gain() const;
     void update_named_discs();
     sf::Vector3<double> reference_velocity() const;
@@ -201,12 +190,7 @@ private:
     void draw_grid();
     void draw_bodies();
     void update_marker_colors();
-    bool append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
-            sf::Color color, sf::VertexArray& lines);
-    void draw_named_orbits();
-    void draw_selection_orbit();
     void draw_named_bodies();
-    void update_selection_orbit();
     void update_inspector_panel();
     void update_legend_panel();
     void update_groups();

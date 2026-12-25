@@ -47,6 +47,7 @@ public:
     // finds it.
     std::optional<uint32_t> project(const Camera& camera, std::optional<sf::Vector2f> cursor);
     const Projection& projection() const;
+    sf::Vector2<double> window_size() const;
     const Cue::Depth& depth() const;  // the depth codes of the vertices, and what goes with them
     std::span<const Disc::Disc> discs() const;
     // What decides which bodies are drawn at their real size: the projection and the splats
@@ -103,7 +104,7 @@ private:
     Sunlight sunlight;
     // The frame's
     Projection projection_{};
-    sf::Vector2<double> window_size{};
+    sf::Vector2<double> window_size_{};
     double light_distance_m = 0.0;  // which the light is relative to, d_t (Cue.hpp)
     Cue::Depth depth_{};
     std::vector<Disc::Disc> discs_;

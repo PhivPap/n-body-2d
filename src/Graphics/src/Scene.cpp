@@ -92,7 +92,7 @@ const std::vector<Scene::Vec>& Scene::velocities() const {
 
 std::optional<uint32_t> Scene::project(const Camera& camera, std::optional<sf::Vector2f> cursor) {
     projection_ = camera.projection();
-    window_size = camera.window_size();
+    window_size_ = camera.window_size();
     light_distance_m = Cue::light_distance(camera.view().distance_m, start_distance_m);
     update_discs();
     const std::optional<uint32_t> heaviest = project_vertices(cursor);
@@ -125,7 +125,7 @@ void Scene::update_discs() {
         if (discs_.size() == Constants::Graphics::DISCS_MAX) {
             looks[k] = Disc::Look::POINT;
         }
-        else if (auto disc = Disc::make(view, body.index, centre, body.radius_m, window_size)) {
+        else if (auto disc = Disc::make(view, body.index, centre, body.radius_m, window_size_)) {
             discs_.push_back(*disc);
             disc_ranks.push_back(k);
         }
@@ -230,6 +230,10 @@ void Scene::update_sized_vertices() {
 
 const Projection& Scene::projection() const {
     return projection_;
+}
+
+sf::Vector2<double> Scene::window_size() const {
+    return window_size_;
 }
 
 const Cue::Depth& Scene::depth() const {
@@ -351,7 +355,7 @@ const Disc::Batch& Scene::batch() {
     for (size_t k = 0; k < discs_.size(); k++) {
         const Disc::Disc& disc = discs_[k];
         const bool disc_lit = lit() && sunlight.reflects(disc_ranks[k]);
-        Disc::append(batch_, disc, vertices_[disc.index], projection_, depth_, window_size,
+        Disc::append(batch_, disc, vertices_[disc.index], projection_, depth_, window_size_,
                 disc_lit);
         if (disc_lit) {
             sunlight.shadows().append_disc(batch_.shadows, disc.index, positions_[disc.index],

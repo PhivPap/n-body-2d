@@ -48,7 +48,7 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
           rig(graphics_cfg, sf::Vector2<double>(target.getSize()), bodies, scene.positions(),
                   action_log),
           selector(bodies, scene.positions(), scene.vertices()),
-          apsis_label(Text::font(), "", Constants::Graphics::APSIS_CHARACTER_SIZE) {
+          orbits(bodies, body_data, named_bodies, scene, options) {
     target.setView(sf::View(sf::FloatRect({0.f, 0.f}, sf::Vector2f(target.getSize()))));
 
     selector.set_show(options.selection_highlight);
@@ -74,10 +74,6 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
     if (!marker_shader.loadFromMemory(marker_vertex_shader, marker_fragment_shader)) {
         throw std::runtime_error("Failed to load shaders");
     }
-    constexpr float apsis_radius = Constants::Graphics::APSIS_MARKER_RADIUS_PX;
-    apsis_marker.setOrigin({apsis_radius, apsis_radius});
-    apsis_marker.setFillColor(Constants::Graphics::ORBIT_COLOR);
-    apsis_label.setFillColor(Constants::Graphics::ORBIT_COLOR);
     using Corner = PanelManager::Position;
     panel_manager.register_panel(&config_panel, Corner::TOP_LEFT, &options.config_panel);
     panel_manager.register_panel(&stats_panel, Corner::TOP_LEFT, &options.stats_panel);
@@ -130,15 +126,6 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
     update_inspector_panel();
     update_legend_panel();
 
-    // No primaries until an orbit needs them (body_orbit())
-    primaries.assign(named_bodies.indices().size(), -1);
-    named_poles.assign(named_bodies.indices().size(), {});
-    for (const Config::IndexedBodyData& entry : body_data) {
-        const auto rank = named_bodies.rank(static_cast<uint32_t>(entry.index));
-        if (entry.data.pole && rank) {
-            named_poles[*rank] = *entry.data.pole;
-        }
-    }
     update_groups();
     if (const auto rings = scene.take_rings()) {
         renderer.set_rings(*rings);
@@ -176,24 +163,6 @@ void Graphics::update_tracked_bodies() {
     tracked_bodies.erase(std::unique(tracked_bodies.begin(), tracked_bodies.end()),
             tracked_bodies.end());
     world_trails.track(tracked_bodies);
-}
-
-// Every named body's primary, which attractors are found from. Primaries change slowly.
-void Graphics::update_primaries() {
-    primaries = Orbit::find_primaries(named_bodies.indices(), bodies.mass_data(),
-            scene.positions().data());
-}
-
-// A body's orbit, with its satellites, for a named, selected or hovered body: those whose
-// velocities the frame has (Scene::copy()). Primaries are only refreshed while orbits
-// are worked out.
-std::optional<Orbit::BodyOrbit> Graphics::body_orbit(uint32_t index) {
-    if (primaries_update_rate_limiter.due(input.time_s)) {
-        update_primaries();
-    }
-    return Orbit::body_orbit(index, named_bodies.rank(index), named_bodies.indices(), primaries,
-            bodies.mass_data(), scene.positions().data(), scene.velocities().data(),
-            named_poles);
 }
 
 // The frame's light in absolute terms over its light relative to d_t (Cue.hpp): (d_ref / d_t)^2,
@@ -348,86 +317,6 @@ void Graphics::update_marker_colors() {
     }
 }
 
-// Appends an osculating orbit around its attractor's barycentre to `lines`, dashed, unless it is
-// too small to see at its focus's depth. It is traced in double precision and clipped to the
-// window, so it stays exact at any zoom. Its dashes carry their depths as the frame's depth codes
-// measure them, for the discs they pass behind (HdrRenderer::draw_lines()).
-bool Graphics::append_orbit(const Orbit::BodyOrbit& orbit, const Projection& projection,
-        sf::Color color, sf::VertexArray& lines) {
-    using namespace Constants::Graphics;
-    const Orbit::Elements& el = orbit.elements;
-    if (Orbit::extent(el) * projection.scale_at(orbit.attractor.pos) < ORBIT_MIN_SIZE_PX) {
-        return false;
-    }
-    orbit_segments.clear();
-    Orbit::trace(el, orbit.attractor.pos, projection, sf::Vector2f(camera.window_size()),
-            orbit_segments, ORBIT_TOLERANCE_PX, ORBIT_CLIP_MARGIN_PX);
-    const Orbit::DepthCode depth{.perspective = !scene.depth().orthographic,
-            .scale = !scene.depth().active        ? 0.0
-                     : scene.depth().orthographic ? scene.depth().inverse_target
-                                                : 1.0 / scene.depth().inverse_target,
-            .front_m = scene.depth().front_m};
-    Orbit::append_dashes(orbit_segments, ORBIT_DASH_PX, ORBIT_GAP_PX, color, lines, depth);
-    return true;
-}
-
-// Every named body's orbit, under the selection's, which is drawn in its own colour instead
-void Graphics::draw_named_orbits() {
-    if (!options.named_orbits) {
-        return;
-    }
-    const std::optional<uint32_t> selected =
-            options.selection_orbit && selection_orbit ? selector.selected_body() : std::nullopt;
-    const Projection& projection = scene.projection();
-    named_orbit_lines.clear();
-    for (const uint32_t index : named_bodies.indices()) {
-        if (index != selected) {
-            if (const auto orbit = body_orbit(index)) {
-                append_orbit(*orbit, projection, Constants::Graphics::NAMED_ORBIT_COLOR,
-                        named_orbit_lines);
-            }
-        }
-    }
-    renderer.draw_lines(target, named_orbit_lines, projection);
-}
-
-// The selection's orbit, with its apsides, but those that a body hides
-void Graphics::draw_selection_orbit() {
-    using namespace Constants::Graphics;
-    if (!options.selection_orbit || !selection_orbit) {
-        return;
-    }
-    const Orbit::Elements& el = selection_orbit->elements;
-    const Orbit::Vec focus = selection_orbit->attractor.pos;
-    const Projection& projection = scene.projection();
-    orbit_lines.clear();
-    if (!append_orbit(*selection_orbit, projection, ORBIT_COLOR, orbit_lines)) {
-        return;
-    }
-    renderer.draw_lines(target, orbit_lines, projection);
-    const sf::Vector2<double> window_size = camera.window_size();
-
-    const auto draw_apsis = [&](double nu, const char* name) {
-        const Orbit::Vec apsis = focus + el.position_at(nu);
-        const Orbit::Vec window_pos = projection.to_window(apsis);
-        const sf::Vector2f pos(static_cast<float>(window_pos.x), static_cast<float>(window_pos.y));
-        if (projection.in_front(apsis) && window_pos.x >= 0.0 && window_pos.x <= window_size.x
-                && window_pos.y >= 0.0 && window_pos.y <= window_size.y
-                && !scene.hides(apsis)) {
-            apsis_marker.setPosition(pos);
-            target.draw(apsis_marker);
-            const sf::Vector2f label_pos = pos + APSIS_LABEL_OFFSET_PX;
-            apsis_label.setString(name);
-            apsis_label.setPosition({std::round(label_pos.x), std::round(label_pos.y)});
-            target.draw(apsis_label);
-        }
-    };
-    draw_apsis(0.0, "Pe");
-    if (el.closed()) {
-        draw_apsis(std::numbers::pi, "Ap");
-    }
-}
-
 // Markers above the trails, so that big bodies don't paint wide trails, nearer ones over farther
 // ones, then labels
 void Graphics::draw_named_bodies() {
@@ -453,12 +342,6 @@ void Graphics::draw_named_bodies() {
     }
 }
 
-// Only a single body's orbit: bodies selected together may be far apart
-void Graphics::update_selection_orbit() {
-    const std::optional<uint32_t> body = selector.selected_body();
-    selection_orbit = body ? body_orbit(*body) : std::nullopt;
-}
-
 void Graphics::update_inspector_panel() {
     InspectorDisplayedData& data = inspector_panel.data();
     data.count = 0;
@@ -476,14 +359,15 @@ void Graphics::update_inspector_panel() {
     data.mass_kg = selection.total_mass;
     data.position_m = selection.center_of_mass;
     data.velocity_m_s = selection.weighted_velocity;
-    if (!selection_orbit) {
+    const std::optional<Orbit::BodyOrbit>& orbit = orbits.selected();
+    if (!orbit) {
         return;
     }
-    const Orbit::Elements& el = selection_orbit->elements;
+    const Orbit::Elements& el = orbit->elements;
     const auto closed = [&el](double x) { return el.closed() ? std::optional(x) : std::nullopt; };
     data.orbit = InspectorDisplayedData::Orbit{
-            .attractor = bodies.id(selection_orbit->attractor.primary),
-            .inner_count = selection_orbit->attractor.inner_count,
+            .attractor = bodies.id(orbit->attractor.primary),
+            .inner_count = orbit->attractor.inner_count,
             .distance_m = el.distance,
             .relative_speed_m_s = el.speed,
             .eccentricity = el.eccentricity,
@@ -496,11 +380,11 @@ void Graphics::update_inspector_panel() {
                                            ? std::optional(el.time_to_periapsis)
                                            : std::nullopt,
             .inclination_rad = el.inclination,
-            .equator_inclination_rad = selection_orbit->equator_inclination,
+            .equator_inclination_rad = orbit->equator_inclination,
             .ascending_node_rad = el.ascending_node,
             .argument_of_periapsis_rad = el.argument_of_periapsis,
-            .retrograde = selection_orbit->retrograde,
-            .satellite_count = selection_orbit->satellite_count};
+            .retrograde = orbit->retrograde,
+            .satellite_count = orbit->satellite_count};
 }
 
 // The legend's rows, and the gradient and its scale
@@ -640,7 +524,7 @@ void Graphics::draw_tooltip() {
         Ui::text(bodies.id(index), Ui::fonts().title, Constants::Ui::TEXT);
         if (Ui::begin_rows("##tooltip")) {
             Ui::row("Mass", InspectorFormat::mass(bodies.mass(index)));
-            if (const auto orbit = body_orbit(index)) {
+            if (const auto orbit = orbits.of(index)) {
                 Ui::row("Orbits", InspectorFormat::attractor(bodies.id(orbit->attractor.primary),
                                           orbit->attractor.inner_count));
                 Ui::row("Distance", InspectorFormat::distance(orbit->elements.distance));
@@ -805,8 +689,6 @@ void Graphics::selection_changed() {
     cached_selection_stats = selector.has_selection() ? std::optional(selector.compute_stats())
                                                       : std::nullopt;
     rig.selection_changed();
-    // The next frame works out the orbit, with velocities read with its positions
-    selection_orbit = std::nullopt;
     inspector_update_pending = true;
     update_tracked_bodies();
     restart_paused_trails();
@@ -994,7 +876,7 @@ void Graphics::open_finder() {
         return;
     }
     const std::vector<uint32_t>& named = named_bodies.indices();
-    update_primaries();
+    const std::vector<int32_t>& primaries = orbits.find_primaries();
     std::vector<Finder::Item> items;
     finder_bodies.clear();
     for (size_t rank = 0; rank < named.size(); rank++) {
@@ -1112,7 +994,7 @@ void Graphics::draw_frame() {
             body && !named_bodies.rank(*body) && body != selector.selected_body()) {
         scene.copy_velocity(*body);  // which the frame's copy didn't take
     }
-    update_selection_orbit();
+    orbits.update(selector.selected_body(), input.time_s);
     if (inspector_update_pending) {
         update_inspector_panel();
         inspector_update_pending = false;
@@ -1122,8 +1004,7 @@ void Graphics::draw_frame() {
     frame_times.render.resume();
     renderer.present(target);
     frame_times.render.pause();
-    draw_named_orbits();
-    draw_selection_orbit();
+    orbits.draw(target, renderer);
     draw_named_bodies();
     draw_ui();
     frame++;
