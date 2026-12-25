@@ -98,6 +98,11 @@ target_link_libraries(test-named-bodies PRIVATE lib-graphics-named-bodies
         lib-logger)
 add_test(NAME named-bodies COMMAND test-named-bodies)
 
+# test-trails: which bodies have world trails, and when the trails on screen start anew
+add_executable(test-trails ${CMAKE_CURRENT_LIST_DIR}/TrailsTest.cpp)
+target_link_libraries(test-trails PRIVATE lib-graphics lib-constants)
+add_test(NAME trails COMMAND test-trails)
+
 # test-app <solar-system.json>: the whole app offscreen, by its keys, its mouse and scripts as
 # n-body-drive runs them, on the committed Solar System and a small scenario of its own. Skipped
 # (77) as renderer-gl is.
@@ -109,7 +114,7 @@ add_test(NAME app COMMAND test-app ${CMAKE_SOURCE_DIR}/scenarios/solar-system.js
 set_tests_properties(app PROPERTIES SKIP_RETURN_CODE 77)
 
 set_tests_properties(config input-output kepler camera camera-rig render renderer-gl ui hub
-        controller named-bodies app PROPERTIES LABELS unit)
+        controller named-bodies trails app PROPERTIES LABELS unit)
 
 # test-cadence: when the extra forces kick and by how much, without a simulation
 add_executable(test-cadence ${CMAKE_CURRENT_LIST_DIR}/CadenceTest.cpp)

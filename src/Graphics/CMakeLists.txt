@@ -22,6 +22,7 @@ add_library(${PROJECT_NAME}
     ${CMAKE_CURRENT_LIST_DIR}/src/Picker.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Scene.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Sunlight.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/Trails.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/VelocityColors.cpp)
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/include)
 

@@ -123,39 +123,11 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
     if (const auto rings = scene.take_rings()) {
         renderer.set_rings(*rings);
     }
-    update_tracked_bodies();
 }
 
 void Graphics::set_input(const FrameInput& input) {
     this->input = input;
     action_log.set_time(input.time_s);
-}
-
-// World trails for every body of a universe of at most WORLD_TRAILS_ALL_MAX bodies, else for those
-// with a radius, which have no others, for the named bodies, and for the selected ones if there are
-// at most WORLD_TRAILS_SELECTION_MAX of them
-void Graphics::update_tracked_bodies() {
-    using namespace Constants::Graphics;
-    previously_tracked.insert(previously_tracked.end(), tracked_bodies.begin(),
-            tracked_bodies.end());
-    if (bodies.n <= WORLD_TRAILS_ALL_MAX) {
-        tracked_bodies.resize(bodies.n);
-        std::iota(tracked_bodies.begin(), tracked_bodies.end(), 0u);
-        world_trails.track(tracked_bodies);
-        return;
-    }
-    tracked_bodies = named_bodies.indices();
-    for (const Cue::SizedBody& body : scene.sized()) {
-        tracked_bodies.push_back(body.index);
-    }
-    if (selector.num_selected() <= WORLD_TRAILS_SELECTION_MAX) {
-        tracked_bodies.insert(tracked_bodies.end(), selector.selected().begin(),
-                selector.selected().end());
-    }
-    std::sort(tracked_bodies.begin(), tracked_bodies.end());
-    tracked_bodies.erase(std::unique(tracked_bodies.begin(), tracked_bodies.end()),
-            tracked_bodies.end());
-    world_trails.track(tracked_bodies);
 }
 
 // The frame's light in absolute terms over its light relative to d_t (Cue.hpp): (d_ref / d_t)^2,
@@ -205,9 +177,8 @@ void Graphics::draw_grid() {
 }
 
 // The bodies as light and their trails, in the renderer's buffers, which draw_frame() shows over
-// the grid. Trails freeze while paused. The world trails are sampled every frame, and clipped
-// beyond the reach of the widest one's light. The bodies with a radius go with their vertices'
-// colours and velocities.
+// the grid. Trails freeze while paused. The bodies with a radius go with their vertices' colours
+// and velocities.
 void Graphics::draw_bodies() {
     using ColorMode = Config::Graphics::ColorMode;
     const ColorMode color_mode = options.color_mode;
@@ -219,16 +190,10 @@ void Graphics::draw_bodies() {
     if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
         update_marker_colors();
     }
-    world_trails.update(scene.vertices(),
-            {.positions = scene.positions().data(), .velocities = scene.velocities().data(),
-                    .reference = velocity_colors.reference(),
-                    .frame_time_s = paused ? 0.0 : frame_time_s,
-                    .fade_s = options.trails_fade.count(), .sized = scene.sized()});
-    const Disc::View view = scene.disc_view();
-    const double reach_px =
-            Disc::trail_radius_px(view, std::numeric_limits<double>::infinity()) + 2.0;
-    world_trails.build(scene.vertices(), view, sf::Vector2f(camera.window_size()),
-            static_cast<float>(reach_px), color_mode, scene.depth());
+    trails.update(scene, options, velocity_colors.reference(), paused ? 0.0 : frame_time_s);
+    if (trails.take_restart()) {
+        renderer.reset_trails();
+    }
     const bool perspective = scene.projection().kind == Projection::Kind::PERSPECTIVE;
     const double gain = exposure_gain();
     const std::optional<float>& locked = options.locked_white;
@@ -247,7 +212,7 @@ void Graphics::draw_bodies() {
     scene.light(frame);
     const Disc::Batch& batch = scene.batch();
     frame_times.render.resume();
-    renderer.render(scene.vertices(), frame, world_trails.segments(), batch);
+    renderer.render(scene.vertices(), frame, trails.lines(), batch);
     frame_times.render.pause();
 }
 
@@ -544,14 +509,12 @@ void Graphics::update_camera_panel() {
 }
 
 void Graphics::apply(const CameraRig::Change& change) {
-    if (change.trails_shift != sf::Vector3<double>()) {
-        world_trails.shift(change.trails_shift);
-    }
+    trails.shift(change.trails_shift);
     if (change.trails_cleared) {
-        world_trails.clear();
+        trails.clear();
     }
     for (uint32_t k = 0; k < change.trails_resets; k++) {
-        reset_trails();
+        trails.restart();
     }
     if (change.panel) {
         update_camera_panel();
@@ -564,36 +527,22 @@ CameraRig::Selection Graphics::selection() const {
                                                      : sf::Vector3<double>()};
 }
 
-// The phosphor's trails start anew after the camera changes, but for following the selection in its
-// frame: they are drawn on screen, where every body would draw a segment across the jump. The world
-// trails then stand in for those of the tracked bodies up to this frame (the bodies with a radius
-// have no others). A resize re-creates the renderer's buffers, with raw GL.
-void Graphics::reset_trails(bool resize) {
-    trail_resets++;
-    world_trails.restart();
-    if (resize) {
-        renderer.resize(target.getSize());
-        target.resetGLStates();
-    }
-    else {
-        renderer.reset_trails();
-    }
-}
-
 // While paused, the phosphor keeps the bodies' light as it was last drawn, and light no brighter
 // doesn't replace it: a change of how they are drawn (the selection, their size, colours, groups
 // or light) would only show once the camera moved. The trails start anew then, as after a camera
 // change.
 void Graphics::restart_paused_trails() {
     if (paused) {
-        reset_trails();
+        trails.restart();
     }
 }
 
 void Graphics::resize_view(sf::Vector2f new_size) {
     rig.resize(sf::Vector2<double>(new_size));
     target.setView(sf::View(sf::Rect<float>{{0.f, 0.f}, new_size}));
-    reset_trails(true);
+    trails.restart();
+    renderer.resize(target.getSize());  // its buffers are made again, with raw GL
+    target.resetGLStates();
 }
 
 void Graphics::zoom_view(double delta, sf::Vector2i position) {
@@ -655,7 +604,7 @@ void Graphics::selection_changed() {
                                                       : std::nullopt;
     rig.selection_changed();
     inspector_update_pending = true;
-    update_tracked_bodies();
+    trails.select(selector.selected());
     restart_paused_trails();
 }
 
@@ -934,13 +883,9 @@ void Graphics::draw_frame() {
     picker.move(input.cursor, target.getSize(),
             !ImGui::GetIO().WantCaptureMouse && !rig.grabbed());
     frame_times.copy.resume();
-    // The velocities of the bodies whose orbits the frame works out, and of those tracked before,
-    // whose world trails may take a last sample this frame
-    scene.copy(tracked_bodies);
-    for (const uint32_t body : previously_tracked) {
-        scene.copy_velocity(body);
-    }
-    previously_tracked.clear();
+    // The velocities of those with world trails: among them are the bodies whose orbits the frame
+    // works out, the named and the selected ones, a single body's or a small selection's
+    scene.copy(trails.next_sampled());
     frame_times.copy.pause();
     cached_selection_stats = selector.has_selection() ? std::optional(selector.compute_stats())
                                                       : std::nullopt;
@@ -992,7 +937,7 @@ ViewState Graphics::state() {
         return ids;
     };
     ViewState state{.frame = frame, .window_px = camera.window_size(), .view = camera.view(),
-            .flying = rig.is_flying(), .going = rig.is_going(), .trail_resets = trail_resets,
+            .flying = rig.is_flying(), .going = rig.is_going(), .trail_resets = trails.restarts(),
             .paused = paused, .selected = ids(selector.selected()),
             .followed = rig.followed() ? ids(rig.followed()->bodies) : std::vector<std::string>(),
             .tracked = rig.tracked() ? ids(rig.tracked()->bodies) : std::vector<std::string>(),
@@ -1002,7 +947,7 @@ ViewState Graphics::state() {
                                         : renderer.read_white_point() * exposure_gain(),
             .trails_frame = rig.trails_frame(), .options = options, .hidden_groups = {},
             .messages = {}, .discs = scene.discs().size(),
-            .world_trail_lines = world_trails.segments().getVertexCount() / 2, .sized_bodies = {}};
+            .world_trail_lines = trails.lines().getVertexCount() / 2, .sized_bodies = {}};
     target.resetGLStates();  // reading back is raw GL
     for (const uint32_t g : render_groups.legend()) {
         if (const RenderGroup& group = render_groups.groups()[g]; !group.visible) {

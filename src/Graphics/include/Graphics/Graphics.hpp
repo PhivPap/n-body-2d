@@ -18,6 +18,7 @@
 #include "Graphics/Orbits.hpp"
 #include "Graphics/Picker.hpp"
 #include "Graphics/Scene.hpp"
+#include "Graphics/Trails.hpp"
 #include "Graphics/VelocityColors.hpp"
 #include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
@@ -34,7 +35,6 @@
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
-#include "Render/WorldTrails.hpp"
 #include "Selector/Selector.hpp"
 #include "StopWatch/StopWatch.hpp"
 
@@ -133,10 +133,7 @@ private:
     Picker picker{bodies, scene, named_bodies, options};
     std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
     std::vector<double> marker_depths;     // per named body, along the view's axis
-    WorldTrails world_trails;  // the tracked bodies', see update_tracked_bodies()
-    // The bodies with world trails, see update_tracked_bodies(), and those that had them before
-    // its last call, whose trails may take a last sample at the next frame
-    std::vector<uint32_t> tracked_bodies, previously_tracked;
+    Trails trails{bodies.n, named_bodies.indices(), scene.sized()};
     Orbits orbits;
     uint64_t frame = 0;
     bool paused = false;
@@ -157,7 +154,6 @@ private:
     BufferedMeanCalculator<float, 60> fps_calculator{};
     Stats stats{};
     Times frame_times;
-    uint64_t trail_resets = 0;
     RateLimiter stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
 
     // Lets the trails on screen and the config panel go along with what moved the camera
@@ -176,7 +172,6 @@ private:
     const RenderGroup& legend_group(uint32_t row) const;
     // What follows a change of the selection: its stats, orbit, inspector, world trails
     void selection_changed();
-    void update_tracked_bodies();
     double exposure_gain() const;
     void update_named_discs();
     void draw_grid();
@@ -192,6 +187,5 @@ private:
     void update_stats();
     void draw_ui();
     void update_camera_panel();
-    void reset_trails(bool resize = false);
     void restart_paused_trails();
 };
