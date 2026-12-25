@@ -31,7 +31,8 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
           rig(graphics_cfg, sf::Vector2<double>(target.getSize()), bodies, scene.positions(),
                   action_log),
           selector(bodies, scene.positions(), scene.vertices()),
-          orbits(bodies, body_data, named_bodies, scene, options) {
+          orbits(bodies, body_data, named_bodies, scene, options),
+          panels(cfg, options, epoch, timestep_max_s, uses_tree) {
     target.setView(sf::View(sf::FloatRect({0.f, 0.f}, sf::Vector2f(target.getSize()))));
 
     selector.set_show(options.selection_highlight);
@@ -45,58 +46,7 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
     }
     glEnable(GL_PROGRAM_POINT_SIZE);
     glEnable(GL_POINT_SPRITE);  // gl_PointCoord is undefined without it (compatibility profile)
-    using Corner = PanelManager::Position;
-    panel_manager.register_panel(&config_panel, Corner::TOP_LEFT, &options.config_panel);
-    panel_manager.register_panel(&stats_panel, Corner::TOP_LEFT, &options.stats_panel);
-    panel_manager.register_panel(&commands_panel, Corner::TOP_RIGHT, &options.commands_panel);
-    panel_manager.register_panel(&inspector_panel, Corner::TOP_RIGHT, &options.inspector_panel);
-    panel_manager.register_panel(&action_log_panel, Corner::BOTTOM_RIGHT, &options.messages_panel);
-    panel_manager.register_panel(&legend_panel, Corner::BOTTOM_LEFT, &options.legend_panel);
-
-    {
-        ConfigDisplayedData& data = config_panel.data();
-        data.timestep_s = cfg.sim.timestep;
-        data.timestep_max_s = timestep_max_s;
-        // A tree's theta, unless the GPU sums the pulls of few bodies with a mass directly
-        data.algorithm = cfg.sim.simtype_str;
-        if (cfg.sim.simtype != Config::Simulation::SimType::ALL_PAIRS && !uses_tree) {
-            data.algorithm += " (direct)";
-        }
-        data.theta = cfg.sim.theta;
-        data.show_theta = uses_tree;
-        data.softening_factor = cfg.sim.softening_factor;
-        data.softening_length_m = cfg.sim.softening_length_m;
-        data.threads = cfg.sim.threads;
-        data.show_threads = cfg.sim.simtype == Config::Simulation::SimType::BARNES_HUT;
-        const Config::Simulation::Realism& realism = cfg.sim.realism;
-        data.realism.clear();
-        for (const Config::Simulation::Realism::Option& option :
-                Config::Simulation::Realism::OPTIONS) {
-            if (realism.*option.on) {
-                data.realism.emplace_back(option.name);
-            }
-        }
-        data.extra_force_interval = realism.extra_force_interval;
-        data.fov_deg = graphics_cfg.camera.fov_deg;
-        data.vsync = graphics_cfg.vsync_enabled;
-        data.max_fps = graphics_cfg.fps;
-    }
-    update_camera_panel();
-
-    {
-        StatsDisplayedData& data = stats_panel.data();
-        data.iteration = 0;
-        data.iter_per_sec = 0;
-        data.frame = 0;
-        data.fps = 0;
-        data.elapsed_s = 0;
-        data.simulated_time_s = 0;
-        data.simulation_rate = std::numeric_limits<double>::quiet_NaN();
-        data.epoch = epoch;
-    }
-    update_inspector_panel();
-    update_legend_panel();
-
+    panels.update_camera(rig);
     update_groups();
     if (const auto rings = scene.take_rings()) {
         renderer.set_rings(*rings);
@@ -131,7 +81,7 @@ void Graphics::draw_bodies() {
     const std::optional<CameraRig::Anchor>& followed = rig.followed();
     if (velocity_colors.update(scene, render_groups,
                 followed ? std::optional(followed->at.vel) : std::nullopt, input.time_s)) {
-        update_legend_panel();
+        update_legend();
     }
     trails.update(scene, options, velocity_colors.reference(), paused ? 0.0 : frame_time_s);
     if (trails.take_restart()) {
@@ -159,84 +109,8 @@ void Graphics::draw_bodies() {
     frame_times.render.pause();
 }
 
-void Graphics::update_inspector_panel() {
-    InspectorDisplayedData& data = inspector_panel.data();
-    data.count = 0;
-    data.body.clear();
-    data.mass_kg = 0.0;
-    data.position_m = {};
-    data.velocity_m_s = {};
-    data.orbit = std::nullopt;
-    if (!cached_selection_stats) {
-        return;
-    }
-    const Selector::SelectionStats& selection = *cached_selection_stats;
-    data.count = selection.n;
-    data.body = bodies.id(selection.heaviest);
-    data.mass_kg = selection.total_mass;
-    data.position_m = selection.center_of_mass;
-    data.velocity_m_s = selection.weighted_velocity;
-    const std::optional<Orbit::BodyOrbit>& orbit = orbits.selected();
-    if (!orbit) {
-        return;
-    }
-    const Orbit::Elements& el = orbit->elements;
-    const auto closed = [&el](double x) { return el.closed() ? std::optional(x) : std::nullopt; };
-    data.orbit = InspectorDisplayedData::Orbit{
-            .attractor = bodies.id(orbit->attractor.primary),
-            .inner_count = orbit->attractor.inner_count,
-            .distance_m = el.distance,
-            .relative_speed_m_s = el.speed,
-            .eccentricity = el.eccentricity,
-            .periapsis_m = el.periapsis,
-            .semi_major_axis_m = closed(el.semi_major_axis),
-            .apoapsis_m = closed(el.apoapsis),
-            .period_s = closed(el.period),
-            .excess_speed_m_s = el.closed() ? std::nullopt : std::optional(el.excess_speed),
-            .time_to_periapsis_s = std::isfinite(el.time_to_periapsis)
-                                           ? std::optional(el.time_to_periapsis)
-                                           : std::nullopt,
-            .inclination_rad = el.inclination,
-            .equator_inclination_rad = orbit->equator_inclination,
-            .ascending_node_rad = el.ascending_node,
-            .argument_of_periapsis_rad = el.argument_of_periapsis,
-            .retrograde = orbit->retrograde,
-            .satellite_count = orbit->satellite_count};
-}
-
-// The legend's rows, and the gradient and its scale
-void Graphics::update_legend_panel() {
-    using namespace Constants::Graphics;
-    using ColorMode = Config::Graphics::ColorMode;
-    LegendDisplayedData& data = legend_panel.data();
-    const ColorMode color_mode = options.color_mode;
-    data.rows.clear();
-    for (const uint32_t g : render_groups.legend()) {
-        const RenderGroup& group = render_groups.groups()[g];
-        data.rows.push_back({.name = group.name, .count = group.count,
-                .swatch = Colors::display_hue(Colors::to_linear(group.color)),
-                .hidden = !group.visible});
-    }
-    // The bodies' colours at full brightness, as the ramps give them
-    constexpr int GRADIENT_SAMPLES = 32;
-    data.gradient.clear();
-    if (color_mode != ColorMode::WHITE && color_mode != ColorMode::GROUPS) {
-        const std::span<const sf::Color> ramp = color_mode == ColorMode::SPEED
-                                                        ? std::span<const sf::Color>(SPEED_STOPS)
-                                                        : std::span<const sf::Color>(DOPPLER_STOPS);
-        for (int k = 0; k < GRADIENT_SAMPLES; k++) {
-            const float t = static_cast<float>(k) / (GRADIENT_SAMPLES - 1);
-            data.gradient.push_back(color_mode == ColorMode::DENSITY
-                            ? Colors::ramp_display(DENSITY_STOPS, t)
-                            : Colors::display_hue(Colors::ramp_linear(ramp, t)));
-        }
-    }
-    const float velocity_scale = velocity_colors.scale();
-    data.scale = color_mode == ColorMode::SPEED ? "0 – " + LegendFormat::speed(velocity_scale)
-                 : color_mode == ColorMode::DOPPLER
-                         ? "±" + LegendFormat::speed(velocity_scale) + " (red recedes)"
-                 : color_mode == ColorMode::DENSITY ? "low – high"
-                                                    : "";
+void Graphics::update_legend() {
+    panels.update_legend(render_groups, velocity_colors.scale());
 }
 
 // After the legend's visibility or the light changed: the groups as the renderer draws them, with
@@ -245,17 +119,8 @@ void Graphics::update_legend_panel() {
 void Graphics::update_groups() {
     render_groups.set_light(graphics_cfg.reference_radius_m, scene.lit());
     renderer.set_groups(render_groups.groups());
-    update_legend_panel();
+    update_legend();
     restart_paused_trails();
-}
-
-void Graphics::update_stats() {
-    const double elapsed_s = input.time_s - stats.time_s;
-    if (elapsed_s > 0.0) {  // not at the first frame
-        fps_calculator.register_value(static_cast<float>((frame - stats.frame) / elapsed_s));
-    }
-    stats = {.time_s = input.time_s, .frame = frame, .fps = fps_calculator.get_mean<float>()};
-    action_log_panel.data() = action_log.entries();
 }
 
 void Graphics::draw_ui() {
@@ -268,33 +133,16 @@ void Graphics::draw_ui() {
     if (picker.hovered()) {
         marks.draw_ring(target, *picker.hovered());
     }
-    panel_manager.draw(sf::Vector2f(target.getSize()));
+    panels.draw(sf::Vector2f(target.getSize()));
     // Selected only, as a click selects it: going there (Z) would also make a camera that
     // follows other bodies follow it, so that one body couldn't be followed and another tracked
-    if (const auto item = finder.draw(target.getSize())) {
-        select_body(finder_bodies[*item]);
+    if (const std::optional<uint32_t> found = finder.draw(target.getSize())) {
+        select_body(*found);
     }
     if (picker.hovered() && picker.cursor()) {
         marks.draw_tooltip(*picker.hovered(), orbits.of(*picker.hovered()), *picker.cursor(),
                 sf::Vector2f(target.getSize()));
     }
-}
-
-// The config panel's camera, and the grid's spacing where it looks at the plane: what the wheel,
-// P and R change. In flight its speed replaces its distance.
-void Graphics::update_camera_panel() {
-    ConfigDisplayedData& data = config_panel.data();
-    data.projection = projection_name(camera.view().kind);
-    data.camera_distance_m = camera.view().distance_m;
-    data.flight_speed_m_s = rig.flight_speed();
-    const std::optional<double> grid_scale = GridMath::view_scale(camera.projection());
-    data.grid_spacing_m = grid_scale ? std::optional(std::pow(
-                                               Constants::Graphics::GRID_SPACING_FACTOR,
-                                               GridMath::full_level(*grid_scale)))
-                                     : std::nullopt;
-    data.window_px = sf::Vector2<uint32_t>(camera.window_size());
-    data.follow = rig.name(rig.followed());
-    data.track = rig.name(rig.tracked());
 }
 
 void Graphics::apply(const CameraRig::Change& change) {
@@ -306,7 +154,7 @@ void Graphics::apply(const CameraRig::Change& change) {
         trails.restart();
     }
     if (change.panel) {
-        update_camera_panel();
+        panels.update_camera(rig);
     }
 }
 
@@ -408,7 +256,6 @@ void Graphics::perform(const Press& press) {
         break;
     case Action::FLIGHT:
         apply(rig.toggle_flight());
-        commands_panel.set_flight(rig.is_flying());
         break;
     case Action::FOLLOW:
         apply(rig.toggle_follow(selection()));
@@ -450,7 +297,7 @@ void Graphics::perform(const Press& press) {
         options.stretch_steps = std::clamp(options.stretch_steps + press.value,
                 Constants::Graphics::STRETCH_STEPS_RANGE.first,
                 Constants::Graphics::STRETCH_STEPS_RANGE.second);
-        update_legend_panel();
+        update_legend();
         action_log.log(
                 fmt::format("Stretch: {}", LegendFormat::stretch(options.stretch_steps)));
         break;
@@ -502,7 +349,7 @@ void Graphics::toggle(bool Options::* option) {
                 scene.has_stars() ? "" : " (no star in this scenario)"));
     }
     else if (option == &Options::bloom) {
-        update_legend_panel();
+        update_legend();
     }
     const auto* row = std::ranges::find(TOGGLES, option, &Toggle::on);
     if (!row->label.empty()) {
@@ -539,7 +386,7 @@ void Graphics::cycle_color_mode() {
     options.color_mode =
             static_cast<ColorMode>((static_cast<int>(options.color_mode) + 1) % modes);
     velocity_colors.restart();
-    update_legend_panel();
+    update_legend();
     restart_paused_trails();
     action_log.log(fmt::format("Colours: {}",
             Config::Graphics::color_mode_to_string(options.color_mode)));
@@ -558,13 +405,13 @@ void Graphics::toggle_exposure_lock() {
         action_log.log(fmt::format("Exposure: locked at {}/px",
                 LegendFormat::white(*options.locked_white)));
     }
-    update_legend_panel();
+    update_legend();
 }
 
 void Graphics::set_exposure(double ev) {
     using Constants::Graphics::EXPOSURE_EV_RANGE;
     options.exposure_ev = std::clamp(ev, EXPOSURE_EV_RANGE.first, EXPOSURE_EV_RANGE.second);
-    update_legend_panel();
+    update_legend();
 }
 
 const RenderGroup& Graphics::legend_group(uint32_t row) const {
@@ -580,15 +427,13 @@ void Graphics::open_finder() {
     const std::vector<uint32_t>& named = named_bodies.indices();
     const std::vector<int32_t>& primaries = orbits.find_primaries();
     std::vector<Finder::Item> items;
-    finder_bodies.clear();
     for (size_t rank = 0; rank < named.size(); rank++) {
         if (!render_groups.visibility()[render_groups.of_body()[named[rank]]]) {
             continue;
         }
         const int32_t primary = primaries[rank];
-        items.push_back({bodies.id(named[rank]),
+        items.push_back({named[rank], bodies.id(named[rank]),
                 primary >= 0 ? std::string_view(bodies.id(named[primary])) : std::string_view()});
-        finder_bodies.push_back(named[rank]);
     }
     if (items.empty()) {
         action_log.log("Find: no named bodies shown here");
@@ -623,46 +468,36 @@ void Graphics::set_cursor_in_window(bool in_window) {
 
 void Graphics::notify_paused() {
     paused = true;
-    stats_panel.data().paused = true;
+    panels.set_paused(true);
     action_log.log("Simulation paused");
 }
 
 void Graphics::notify_resumed() {
     paused = false;
-    stats_panel.data().paused = false;
+    panels.set_paused(false);
     action_log.log("Simulation resumed");
 }
 
 void Graphics::notify_timestep_changed(double old_dt, double new_dt) {
-    config_panel.data().timestep_s = new_dt;
     using Time = Log::Time;
+    const bool longest = panels.set_timestep(new_dt);
     action_log.log(fmt::format("Dt: {} -> {}{}", Time::from<Time::Unit::S>(old_dt),
-            Time::from<Time::Unit::S>(new_dt),
-            config_panel.data().timestep_limited() ? ", the scenario's longest" : ""));
+            Time::from<Time::Unit::S>(new_dt), longest ? ", the scenario's longest" : ""));
 }
 
+// What the panels show of what goes on, at their rate
 void Graphics::update_simulation_stats(const SimulationStats& sim_stats) {
-    update_camera_panel();
-
-    {
-        StatsDisplayedData& data = stats_panel.data();
-        data.iteration = sim_stats.iteration;
-        data.iter_per_sec = sim_stats.ips;
-        data.frame = stats.frame;
-        data.fps = stats.fps;
-        data.elapsed_s = sim_stats.real_elapsed_s;
-        data.simulated_time_s = sim_stats.simulated_elapsed_s;
-        data.simulation_rate = sim_stats.ips * sim_stats.timestep_s;
-    }
-    update_inspector_panel();
-    update_legend_panel();  // the velocity scale
+    panels.update_simulation(sim_stats);
+    panels.update_camera(rig);
+    panels.update_selection(bodies, cached_selection_stats, orbits.selected());
+    update_legend();
 }
 
 void Graphics::draw_frame() {
     frame_times.frame.resume();
     target.clear(Constants::Graphics::BG_COLOR);
     if (frame == 0) {  // none before it
-        last_frame_s = stats.time_s = input.time_s;
+        last_frame_s = input.time_s;
     }
     frame_time_s = std::min(input.time_s - last_frame_s,
             std::chrono::duration<double>(Constants::Graphics::FRAME_TIME_MAX).count());
@@ -694,7 +529,7 @@ void Graphics::draw_frame() {
     }
     orbits.update(selector.selected_body(), input.time_s);
     if (inspector_update_pending) {
-        update_inspector_panel();
+        panels.update_selection(bodies, cached_selection_stats, orbits.selected());
         inspector_update_pending = false;
     }
     draw_bodies();
@@ -706,9 +541,7 @@ void Graphics::draw_frame() {
     marks.draw_named(target, selector, velocity_colors);
     draw_ui();
     frame++;
-    if (stats_update_rate_limiter.due(input.time_s)) {
-        update_stats();
-    }
+    panels.count_frame(frame, input.time_s, action_log);
     frame_times.frame.pause();
 }
 

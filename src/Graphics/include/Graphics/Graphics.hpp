@@ -7,7 +7,6 @@
 
 #include "ActionLog/ActionLog.hpp"
 #include "Body/Body.hpp"
-#include "BufferedMeanCalculator/BufferedMeanCalculator.hpp"
 #include "Camera/Projection.hpp"
 #include "CameraRig/CameraRig.hpp"
 #include "Finder/BodyFinder.hpp"
@@ -17,6 +16,7 @@
 #include "Graphics/FrameInput.hpp"
 #include "Graphics/Marks.hpp"
 #include "Graphics/Orbits.hpp"
+#include "Graphics/Panels.hpp"
 #include "Graphics/Picker.hpp"
 #include "Graphics/Scene.hpp"
 #include "Graphics/Trails.hpp"
@@ -24,15 +24,6 @@
 #include "Graphics/ViewState.hpp"
 #include "NamedBodies/NamedBodies.hpp"
 #include "Options/Options.hpp"
-#include "Panel/ActionLogPanel.hpp"
-#include "Panel/CommandsPanel.hpp"
-#include "Panel/ConfigPanel.hpp"
-#include "Panel/InspectorPanel.hpp"
-#include "Panel/LegendPanel.hpp"
-#include "Panel/Panel.hpp"
-#include "Panel/PanelManager.hpp"
-#include "Panel/StatsPanel.hpp"
-#include "RLCaller/RLCaller.hpp"
 #include "Render/Grid.hpp"
 #include "Render/HdrRenderer.hpp"
 #include "Render/RenderGroups.hpp"
@@ -42,14 +33,7 @@
 
 class Graphics {
 public:
-    // What the panels show of the simulation
-    struct SimulationStats {
-        uint64_t iteration;
-        float ips;
-        double real_elapsed_s;
-        double simulated_elapsed_s;
-        double timestep_s;
-    };
+    using SimulationStats = Panels::SimulationStats;
     // The CPU's time for the parts of all frames so far: copying the bodies' positions and
     // velocities, projecting them, the renderer's, and the whole of draw_frame()
     struct Times {
@@ -103,12 +87,6 @@ public:
     const Times& times() const;
 
 private:
-    struct Stats {
-        double time_s;
-        uint64_t frame;
-        float fps;
-    };
-
     const Config::Graphics& graphics_cfg;
     const Bodies& bodies;
     FrameInput input;
@@ -137,19 +115,9 @@ private:
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
     Marks marks{bodies, scene, render_groups, named_bodies, options};
-    PanelManager panel_manager{};
-    ConfigPanel config_panel{Constants::Graphics::CONFIG_PANEL_WIDTH, options};
-    StatsPanel stats_panel{Constants::Graphics::STATS_PANEL_WIDTH};
-    CommandsPanel commands_panel{Constants::Graphics::COMMANDS_PANEL_WIDTH};
-    InspectorPanel inspector_panel{Constants::Graphics::INSPECTOR_PANEL_WIDTH};
-    ActionLogPanel action_log_panel{Constants::Graphics::COMMANDS_PANEL_WIDTH};
-    LegendPanel legend_panel{Constants::Graphics::LEGEND_PANEL_WIDTH, options};
+    Panels panels;
     Finder::BodyFinder finder{};
-    std::vector<uint32_t> finder_bodies;  // the finder's items' bodies
-    BufferedMeanCalculator<float, 60> fps_calculator{};
-    Stats stats{};
     Times frame_times;
-    RateLimiter stats_update_rate_limiter{Constants::Graphics::STATS_UPDATE_TIMER};
 
     // Lets the trails on screen and the config panel go along with what moved the camera
     void apply(const CameraRig::Change& change);
@@ -170,11 +138,8 @@ private:
     double exposure_gain() const;
     void draw_grid();
     void draw_bodies();
-    void update_inspector_panel();
-    void update_legend_panel();
+    void update_legend();
     void update_groups();
-    void update_stats();
     void draw_ui();
-    void update_camera_panel();
     void restart_paused_trails();
 };

@@ -51,7 +51,7 @@ std::optional<uint32_t> Finder::BodyFinder::draw(sf::Vector2u window_size) {
         const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter, false)
                            || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
         if (enter && !found.empty()) {
-            picked = found[selected];
+            picked = items[found[selected]].body;
         }
     }
 
@@ -84,7 +84,7 @@ std::optional<uint32_t> Finder::BodyFinder::draw(sf::Vector2u window_size) {
             const float right = pos.x + ImGui::GetContentRegionAvail().x;
             ImGui::PushID(static_cast<int>(row));
             if (ImGui::Selectable("##row", row == selected)) {
-                picked = found[row];
+                picked = item.body;
             }
             ImGui::PopID();
             const std::string name(item.name);

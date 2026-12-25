@@ -9,8 +9,9 @@
 
 
 namespace Finder {
-// A body to find: its name, and dim beside it what it orbits, if anything
+// A body to find: its index and its name, and dim beside it what it orbits, if anything
 struct Item {
+    uint32_t body;
     std::string_view name;
     std::string_view detail;
 };
@@ -25,8 +26,7 @@ public:
     void open(std::vector<Item> items);
     void close();
     bool is_open() const;
-    // Draws it while it is open, over the window of `window_size`; the index of the item picked,
-    // if one was
+    // Draws it while it is open, over the window of `window_size`; the body picked, if one was
     std::optional<uint32_t> draw(sf::Vector2u window_size);
 
 private:

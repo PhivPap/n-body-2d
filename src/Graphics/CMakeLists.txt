@@ -20,6 +20,7 @@ add_library(${PROJECT_NAME}
     ${CMAKE_CURRENT_LIST_DIR}/src/Graphics.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Marks.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Orbits.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/Panels.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Picker.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Scene.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/Sunlight.cpp
