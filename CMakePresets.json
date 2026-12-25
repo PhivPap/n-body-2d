@@ -48,12 +48,7 @@
         },
         {"name": "no-cuda", "configurePreset": "no-cuda", "inherits": "release"},
         {"name": "debug", "configurePreset": "debug", "inherits": "release"},
-        {
-            "name": "asan",
-            "configurePreset": "asan",
-            "inherits": "release",
-            "environment": {"LSAN_OPTIONS": "suppressions=${sourceDir}/tests/lsan.supp"}
-        },
+        {"name": "asan", "configurePreset": "asan", "inherits": "release"},
         {"name": "tsan", "configurePreset": "tsan", "inherits": "release"}
     ]
 }

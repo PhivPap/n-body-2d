@@ -239,3 +239,10 @@ if(Python3_Interpreter_FOUND AND NOT python_modules_missing)
 else()
     message(STATUS "Python 3 with numpy and scipy not found: the scenario tests are left out")
 endif()
+
+# What the drivers of OpenGL and of the window system leak isn't ours
+if(NBODY_SANITIZE MATCHES "address")
+    get_property(tests DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${tests} PROPERTIES
+            ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_LIST_DIR}/lsan.supp")
+endif()
