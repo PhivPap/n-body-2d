@@ -15,6 +15,7 @@
 #include "Constants/Constants.hpp"
 #include "Graphics/Action.hpp"
 #include "Graphics/FrameInput.hpp"
+#include "Graphics/Marks.hpp"
 #include "Graphics/Orbits.hpp"
 #include "Graphics/Picker.hpp"
 #include "Graphics/Scene.hpp"
@@ -117,9 +118,6 @@ private:
     NamedBodies named_bodies{bodies, id_groups};
     RenderGroups render_groups{bodies, id_groups, graphics_cfg.group_styles};
     Scene scene;
-    // Per named body: hidden behind a disc, and how far right of its centre its own disc reaches
-    std::vector<uint8_t> named_hidden;
-    std::vector<float> named_disc_reach;
     sf::RenderTarget& target;
     HdrRenderer renderer{target.getSize()};
     Grid grid;
@@ -131,8 +129,6 @@ private:
     const Camera& camera = rig.camera();
     Selector selector;
     Picker picker{bodies, scene, named_bodies, options};
-    std::vector<sf::Color> marker_colors;  // per named body, see update_marker_colors()
-    std::vector<double> marker_depths;     // per named body, along the view's axis
     Trails trails{bodies.n, named_bodies.indices(), scene.sized()};
     Orbits orbits;
     uint64_t frame = 0;
@@ -140,8 +136,7 @@ private:
     std::optional<Selector::SelectionStats> cached_selection_stats{};
     // The selection changed: the inspector shows it once the frame has worked out its orbit
     bool inspector_update_pending = false;
-    sf::Vector2f tooltip_size{};  // when it was last drawn
-    sf::Shader marker_shader{};
+    Marks marks{bodies, scene, render_groups, named_bodies, options};
     PanelManager panel_manager{};
     ConfigPanel config_panel{Constants::Graphics::CONFIG_PANEL_WIDTH, options};
     StatsPanel stats_panel{Constants::Graphics::STATS_PANEL_WIDTH};
@@ -173,17 +168,11 @@ private:
     // What follows a change of the selection: its stats, orbit, inspector, world trails
     void selection_changed();
     double exposure_gain() const;
-    void update_named_discs();
     void draw_grid();
     void draw_bodies();
-    void update_marker_colors();
-    void draw_named_bodies();
     void update_inspector_panel();
     void update_legend_panel();
     void update_groups();
-    void draw_selection_overlay();
-    void draw_hover_ring();
-    void draw_tooltip();
     void update_stats();
     void draw_ui();
     void update_camera_panel();

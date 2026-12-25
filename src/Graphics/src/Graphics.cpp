@@ -21,23 +21,6 @@
 #include "imgui_internal.h"
 
 
-// Named bodies' markers: points as wide as their texture coordinate's x, drawn as circles
-constexpr std::string_view marker_vertex_shader = R"glsl(
-#version 130
-void main() {
-    gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
-    gl_PointSize = gl_MultiTexCoord0.x;  // the marker's diameter in pixels
-    gl_FrontColor = gl_Color;
-}
-)glsl";
-constexpr std::string_view marker_fragment_shader = R"glsl(
-#version 130
-void main() {
-    if (length(gl_PointCoord - vec2(0.5, 0.5)) > 0.5) discard;  // circle
-    gl_FragColor = gl_Color;
-}
-)glsl";
-
 Graphics::Graphics(const Config& cfg, const Bodies& bodies,
         std::span<const Config::IndexedBodyData> body_data,
         std::optional<std::chrono::sys_seconds> epoch, std::optional<double> timestep_max_s,
@@ -60,13 +43,8 @@ Graphics::Graphics(const Config& cfg, const Bodies& bodies,
         }
         Log::warning("Config::Graphics::render::groups: no body has the id or id group {}", keys);
     }
-    update_marker_colors();
-
     glEnable(GL_PROGRAM_POINT_SIZE);
     glEnable(GL_POINT_SPRITE);  // gl_PointCoord is undefined without it (compatibility profile)
-    if (!marker_shader.loadFromMemory(marker_vertex_shader, marker_fragment_shader)) {
-        throw std::runtime_error("Failed to load shaders");
-    }
     using Corner = PanelManager::Position;
     panel_manager.register_panel(&config_panel, Corner::TOP_LEFT, &options.config_panel);
     panel_manager.register_panel(&stats_panel, Corner::TOP_LEFT, &options.stats_panel);
@@ -139,36 +117,6 @@ double Graphics::exposure_gain() const {
     return ratio * ratio;
 }
 
-// The named bodies hidden behind discs, or with the eye inside them, and how far right of their
-// centres their own discs reach: their markers give way to discs as wide, their labels go right
-// of them, and hidden ones have neither (NamedBodies::set_discs())
-void Graphics::update_named_discs() {
-    const std::vector<uint32_t>& named = named_bodies.indices();
-    named_hidden.assign(named.size(), 0);
-    named_disc_reach.assign(named.size(), 0.f);
-    const std::span<const Disc::Disc> discs = scene.discs();
-    for (const Disc::Disc& disc : discs) {
-        if (const std::optional<uint32_t> rank = named_bodies.rank(disc.index)) {
-            named_disc_reach[*rank] =
-                    static_cast<float>(disc.hi.x - scene.vertices()[disc.index].position.x);
-        }
-    }
-    for (size_t rank = 0; rank < named.size() && !discs.empty(); rank++) {
-        const Projection::Vec c = scene.projection().to_camera(scene.positions()[named[rank]]);
-        named_hidden[rank] = std::any_of(discs.begin(), discs.end(), [&](const Disc::Disc& disc) {
-            return disc.index != named[rank] && Disc::hides(disc, scene.projection(), c);
-        });
-    }
-    for (size_t k = 0; k < scene.sized().size(); k++) {
-        if (scene.look(k) == Disc::Look::INSIDE) {
-            if (const std::optional<uint32_t> rank = named_bodies.rank(scene.sized()[k].index)) {
-                named_hidden[*rank] = 1;
-            }
-        }
-    }
-    named_bodies.set_discs(named_hidden, named_disc_reach);
-}
-
 // The reference grid in the x-y plane, behind the frame's discs: the bodies' light covers it
 void Graphics::draw_grid() {
     if (options.grid) {
@@ -180,15 +128,10 @@ void Graphics::draw_grid() {
 // the grid. Trails freeze while paused. The bodies with a radius go with their vertices' colours
 // and velocities.
 void Graphics::draw_bodies() {
-    using ColorMode = Config::Graphics::ColorMode;
-    const ColorMode color_mode = options.color_mode;
     const std::optional<CameraRig::Anchor>& followed = rig.followed();
     if (velocity_colors.update(scene, render_groups,
                 followed ? std::optional(followed->at.vel) : std::nullopt, input.time_s)) {
         update_legend_panel();
-    }
-    if (color_mode == ColorMode::SPEED || color_mode == ColorMode::DOPPLER) {
-        update_marker_colors();
     }
     trails.update(scene, options, velocity_colors.reference(), paused ? 0.0 : frame_time_s);
     if (trails.take_restart()) {
@@ -197,7 +140,7 @@ void Graphics::draw_bodies() {
     const bool perspective = scene.projection().kind == Projection::Kind::PERSPECTIVE;
     const double gain = exposure_gain();
     const std::optional<float>& locked = options.locked_white;
-    HdrRenderer::Frame frame{.color_mode = color_mode,
+    HdrRenderer::Frame frame{.color_mode = options.color_mode,
             .body_diameter_px = options.body_diameter_px,
             .trails_fade_s = options.trails_fade.count(), .paused = paused,
             .frame_time_s = frame_time_s, .velocity_scale = velocity_colors.scale(),
@@ -214,61 +157,6 @@ void Graphics::draw_bodies() {
     frame_times.render.resume();
     renderer.render(scene.vertices(), frame, trails.lines(), batch);
     frame_times.render.pause();
-}
-
-// Named markers wear their bodies' colours at full brightness: their group's, the ramp's at their
-// speed or their velocity along the line of sight (read with their positions), or white
-void Graphics::update_marker_colors() {
-    using namespace Constants::Graphics;
-    using ColorMode = Config::Graphics::ColorMode;
-    const ColorMode color_mode = options.color_mode;
-    const std::vector<uint32_t>& named = named_bodies.indices();
-    marker_colors.assign(named.size(), NAMED_BODY_COLOR);
-    const sf::Vector3<double> reference = velocity_colors.reference();
-    const float velocity_scale = velocity_colors.scale();
-    const Projection projection = camera.projection();
-    for (size_t rank = 0; rank < named.size(); rank++) {
-        const uint32_t index = named[rank];
-        const sf::Vector3<double> v = scene.velocities()[index] - reference;
-        if (color_mode == ColorMode::GROUPS) {
-            const RenderGroup& group = render_groups.groups()[render_groups.of_body()[index]];
-            marker_colors[rank] = Colors::display_hue(Colors::to_linear(group.color));
-        }
-        else if (color_mode == ColorMode::SPEED) {
-            const auto t = static_cast<float>(v.length() / velocity_scale);
-            marker_colors[rank] = Colors::display_hue(Colors::ramp_linear(SPEED_STOPS, t));
-        }
-        else if (color_mode == ColorMode::DOPPLER) {
-            const double receding = v.dot(projection.line_of_sight(scene.positions()[index]));
-            const auto t = static_cast<float>(0.5 + 0.5 * receding / velocity_scale);
-            marker_colors[rank] = Colors::display_hue(Colors::ramp_linear(DOPPLER_STOPS, t));
-        }
-    }
-}
-
-// Markers above the trails, so that big bodies don't paint wide trails, nearer ones over farther
-// ones, then labels
-void Graphics::draw_named_bodies() {
-    const float base_px = options.body_diameter_px;
-    const Projection projection = camera.projection();
-    const std::vector<uint32_t>& named = named_bodies.indices();
-    marker_depths.resize(named.size());
-    for (size_t rank = 0; rank < named.size(); rank++) {
-        marker_depths[rank] = projection.to_camera(scene.positions()[named[rank]]).z;
-    }
-    named_bodies.draw_markers(target, marker_shader, scene.vertices(), base_px,
-            options.mass_sizes, marker_colors, marker_depths, selector.selection_mask(),
-            options.selection_highlight);
-    if (options.labels) {
-        // A selected body that isn't named has a label too, unless a body hides it
-        std::optional<uint32_t> selected = selector.selected_body();
-        if (selected && !named_bodies.rank(*selected)
-                && scene.hides(scene.positions()[*selected], selected)) {
-            selected = std::nullopt;
-        }
-        named_bodies.draw_labels(target, scene.vertices(), base_px, options.mass_sizes,
-                selected, selector.selection_mask(), options.selection_highlight);
-    }
 }
 
 void Graphics::update_inspector_panel() {
@@ -361,115 +249,6 @@ void Graphics::update_groups() {
     restart_paused_trails();
 }
 
-void Graphics::draw_selection_overlay() {
-    if (const std::optional<sf::FloatRect> box = picker.box()) {
-        sf::RectangleShape selector(box->size);
-        selector.setPosition(box->position);
-        selector.setFillColor(sf::Color(255, 0, 0, 64));
-        selector.setOutlineColor(Constants::Graphics::SELECT_COLOR);
-        selector.setOutlineThickness(1.f);
-        target.draw(selector);
-    }
-
-    // In front of the near plane, hidden by no body, and on screen
-    const Projection projection = camera.projection();
-    if (!cached_selection_stats || !options.selection_center_of_mass
-            || !projection.in_front(cached_selection_stats->center_of_mass)
-            || scene.hides(cached_selection_stats->center_of_mass)) {
-        return;
-    }
-    const sf::Vector3<double> CoM_pos =
-            projection.to_window(cached_selection_stats->center_of_mass);
-    const float marker_radius = options.body_diameter_px / 2.0f + 2.0f;
-    const sf::Vector2<double> window_size = camera.window_size();
-    if (CoM_pos.x >= -marker_radius && CoM_pos.x <= window_size.x + marker_radius
-            && CoM_pos.y >= -marker_radius && CoM_pos.y <= window_size.y + marker_radius) {
-        sf::CircleShape CoM_marker(marker_radius);
-        CoM_marker.setOrigin({marker_radius, marker_radius});
-        CoM_marker.setPosition({static_cast<float>(CoM_pos.x), static_cast<float>(CoM_pos.y)});
-        CoM_marker.setFillColor(sf::Color(0, 255, 0, 255));
-        target.draw(CoM_marker);
-    }
-}
-
-// Around the hovered body's marker, or its splat, or its disc (its silhouette's bounds' circle)
-void Graphics::draw_hover_ring() {
-    if (!picker.hovered()) {
-        return;
-    }
-    const uint32_t index = *picker.hovered();
-    const std::span<const Disc::Disc> discs = scene.discs();
-    const auto disc = std::find_if(discs.begin(), discs.end(),
-            [index](const Disc::Disc& disc) { return disc.index == index; });
-    sf::Vector2f centre = scene.vertices()[index].position;
-    float diameter = named_bodies.rank(index)
-                             ? named_bodies.marker_diameter(index, options.body_diameter_px,
-                                       options.mass_sizes)
-                             : options.body_diameter_px;
-    if (disc != discs.end()) {
-        const sf::Vector2<double> half = 0.5 * (disc->hi - disc->lo);
-        if (!std::isfinite(half.x + half.y)) {
-            return;  // it reaches the eye's plane: no ring would go round it
-        }
-        centre = sf::Vector2f(0.5 * (disc->lo + disc->hi));
-        diameter = std::max(diameter, 2.f * static_cast<float>(std::max(half.x, half.y)));
-    }
-    using namespace Constants::Graphics;
-    const float radius = diameter / 2.f + HOVER_MARGIN_PX;
-    // A polygon of n corners is r (1 - cos(pi / n)), about r pi^2 / (2 n^2), from its circle
-    const float corners = std::numbers::pi_v<float>
-            * std::sqrt(radius / (2.f * HOVER_RING_ERROR_PX));
-    sf::CircleShape ring(radius, static_cast<size_t>(std::clamp(corners, HOVER_RING_CORNERS.first,
-            HOVER_RING_CORNERS.second)));
-    ring.setOrigin({radius, radius});
-    ring.setPosition(centre);
-    ring.setFillColor(sf::Color::Transparent);
-    ring.setOutlineColor(HOVER_COLOR);
-    ring.setOutlineThickness(1.5f);
-    target.draw(ring);
-}
-
-// The hovered body's id, mass, and what it orbits or else its speed, next to the cursor
-void Graphics::draw_tooltip() {
-    using Constants::Graphics::TOOLTIP_OFFSET_PX;
-    if (!picker.hovered() || !picker.cursor()) {
-        return;
-    }
-    const uint32_t index = *picker.hovered();
-    const sf::Vector2f cursor = *picker.cursor();
-    // Below right of the cursor, or left of it or above it if it doesn't fit there, by its size
-    // when it was last drawn
-    const sf::Vector2f window_size(target.getSize());
-    sf::Vector2f pos = cursor + sf::Vector2f(TOOLTIP_OFFSET_PX, TOOLTIP_OFFSET_PX);
-    if (pos.x + tooltip_size.x > window_size.x) {
-        pos.x = cursor.x - TOOLTIP_OFFSET_PX - tooltip_size.x;
-    }
-    if (pos.y + tooltip_size.y > window_size.y) {
-        pos.y = cursor.y - TOOLTIP_OFFSET_PX - tooltip_size.y;
-    }
-    ImGui::SetNextWindowPos({std::round(pos.x), std::round(pos.y)});
-    if (ImGui::Begin("##tooltip", nullptr, Ui::OVERLAY_FLAGS | ImGuiWindowFlags_AlwaysAutoResize)) {
-        // Over the panels, also those first shown after it
-        ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
-        Ui::text(bodies.id(index), Ui::fonts().title, Constants::Ui::TEXT);
-        if (Ui::begin_rows("##tooltip")) {
-            Ui::row("Mass", InspectorFormat::mass(bodies.mass(index)));
-            if (const auto orbit = orbits.of(index)) {
-                Ui::row("Orbits", InspectorFormat::attractor(bodies.id(orbit->attractor.primary),
-                                          orbit->attractor.inner_count));
-                Ui::row("Distance", InspectorFormat::distance(orbit->elements.distance));
-                Ui::row("Rel. speed", InspectorFormat::speed(orbit->elements.speed));
-            }
-            else {
-                Ui::row("Speed", InspectorFormat::speed(bodies.vel(index).length()));
-            }
-            Ui::end_rows();
-        }
-    }
-    tooltip_size = ImGui::GetWindowSize();
-    ImGui::End();
-}
-
 void Graphics::update_stats() {
     const double elapsed_s = input.time_s - stats.time_s;
     if (elapsed_s > 0.0) {  // not at the first frame
@@ -480,15 +259,25 @@ void Graphics::update_stats() {
 }
 
 void Graphics::draw_ui() {
-    draw_selection_overlay();
-    draw_hover_ring();
+    if (const std::optional<sf::FloatRect> box = picker.box()) {
+        marks.draw_box(target, *box);
+    }
+    if (cached_selection_stats && options.selection_center_of_mass) {
+        marks.draw_centre_of_mass(target, cached_selection_stats->center_of_mass);
+    }
+    if (picker.hovered()) {
+        marks.draw_ring(target, *picker.hovered());
+    }
     panel_manager.draw(sf::Vector2f(target.getSize()));
     // Selected only, as a click selects it: going there (Z) would also make a camera that
     // follows other bodies follow it, so that one body couldn't be followed and another tracked
     if (const auto item = finder.draw(target.getSize())) {
         select_body(finder_bodies[*item]);
     }
-    draw_tooltip();
+    if (picker.hovered() && picker.cursor()) {
+        marks.draw_tooltip(*picker.hovered(), orbits.of(*picker.hovered()), *picker.cursor(),
+                sf::Vector2f(target.getSize()));
+    }
 }
 
 // The config panel's camera, and the grid's spacing where it looks at the plane: what the wheel,
@@ -750,7 +539,6 @@ void Graphics::cycle_color_mode() {
     options.color_mode =
             static_cast<ColorMode>((static_cast<int>(options.color_mode) + 1) % modes);
     velocity_colors.restart();
-    update_marker_colors();
     update_legend_panel();
     restart_paused_trails();
     action_log.log(fmt::format("Colours: {}",
@@ -898,7 +686,7 @@ void Graphics::draw_frame() {
     if (const auto rings = scene.take_rings()) {
         renderer.set_rings(*rings);
     }
-    update_named_discs();
+    marks.hide_behind_discs();
     picker.hover(near_cursor);
     if (const auto body = picker.hovered();
             body && !named_bodies.rank(*body) && body != selector.selected_body()) {
@@ -915,7 +703,7 @@ void Graphics::draw_frame() {
     renderer.present(target);
     frame_times.render.pause();
     orbits.draw(target, renderer);
-    draw_named_bodies();
+    marks.draw_named(target, selector, velocity_colors);
     draw_ui();
     frame++;
     if (stats_update_rate_limiter.due(input.time_s)) {
